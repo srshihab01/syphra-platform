@@ -110,7 +110,7 @@ export function renderAppShellHtml(): string {
         <i class="fas fa-exclamation-triangle animate-pulse"></i>
       </div>
       <h3 class="font-extrabold text-lg">Something went wrong</h3>
-      <p class="text-xs text-[var(--sy-text-secondary)] max-w-xs leading-relaxed">Initialization took longer than 15 seconds. Check your connection and retry.</p>
+      <p id="loader-error-message" class="text-xs text-[var(--sy-text-secondary)] max-w-xs leading-relaxed">Initialization took longer than 15 seconds. Check your connection and retry.</p>
       <button id="btn-loader-retry" onclick="retryAppLoading()" class="bg-blue-600 hover:bg-blue-700 text-white font-extrabold px-6 py-3 rounded-2xl text-xs transition active:scale-95 shadow-lg">
         <i class="fas fa-sync-alt mr-1.5"></i> Retry Connection
       </button>

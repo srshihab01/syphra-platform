@@ -70,6 +70,15 @@ describe('Netlify Functions Security Boundaries', () => {
 
     const postReq = new Request('http://localhost:3000/api/firebase-config', { method: 'POST' });
     expect((await firebaseConfigHandler(postReq)).status).toBe(405);
+
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const fbCfgSrc = fs.readFileSync(path.resolve('netlify/functions/firebase-config.ts'), 'utf8');
+    expect(fbCfgSrc).not.toContain('securityHelpers');
+    expect(fbCfgSrc).not.toContain('firebase-admin');
+    const netlifyToml = fs.readFileSync(path.resolve('netlify.toml'), 'utf8');
+    expect(netlifyToml).toContain('NODE_VERSION = "22"');
+    expect(netlifyToml).toContain('AWS_LAMBDA_JS_RUNTIME = "nodejs22.x"');
   });
 
   it('/api/media-sign returns configured:false cleanly when Cloudinary env is unset', async () => {

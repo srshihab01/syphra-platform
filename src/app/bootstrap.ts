@@ -845,6 +845,10 @@ export async function bootstrapSyphraApp(): Promise<void> {
     await initFirebaseClient();
   } catch (err) {
     console.error('Failed to initialize Firebase client from /api/firebase-config:', err);
+    const errMsgEl = document.getElementById('loader-error-message');
+    if (errMsgEl) {
+      errMsgEl.textContent = 'Unable to load app configuration. Please check your connection and retry.';
+    }
     document.getElementById('loader-normal-container')?.classList.add('hidden');
     document.getElementById('loader-error-container')?.classList.remove('hidden');
     return;

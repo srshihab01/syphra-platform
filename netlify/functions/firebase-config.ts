@@ -1,4 +1,15 @@
-import { jsonResponse } from './shared/securityHelpers.ts';
+const JSON_HEADERS: Record<string, string> = {
+  'Content-Type': 'application/json; charset=utf-8',
+  'Cache-Control': 'no-store',
+  'X-Content-Type-Options': 'nosniff',
+};
+
+function jsonResponse(status: number, body: Record<string, unknown>): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: JSON_HEADERS,
+  });
+}
 
 export interface SyphraFirebaseWebConfig {
   apiKey: string;

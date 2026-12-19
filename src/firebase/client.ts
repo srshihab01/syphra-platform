@@ -25,6 +25,22 @@ let initPromise: Promise<FirebaseApp> | null = null;
 
 const CONFIG_CACHE_KEY = 'syphra_fb_cfg_v1';
 
+async function fetchConfigFromEndpoint(url: string): Promise<FirebaseWebConfig> {
+  const res = await fetch(url, { cache: 'default' });
+  if (!res.ok) {
+    throw new Error(`Failed to load Firebase configuration (${res.status}) from ${url}`);
+  }
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    throw new Error(`Invalid Firebase configuration response type from ${url}`);
+  }
+  const cfg = (await res.json()) as Partial<FirebaseWebConfig>;
+  if (!cfg?.apiKey || !cfg?.projectId || !cfg?.appId) {
+    throw new Error(`Incomplete Firebase configuration returned from ${url}`);
+  }
+  return cfg as FirebaseWebConfig;
+}
+
 async function loadFirebaseWebConfig(): Promise<FirebaseWebConfig> {
   if (typeof sessionStorage !== 'undefined') {
     try {
@@ -40,11 +56,13 @@ async function loadFirebaseWebConfig(): Promise<FirebaseWebConfig> {
     }
   }
 
-  const res = await fetch('/api/firebase-config', { cache: 'default' });
-  if (!res.ok) {
-    throw new Error(`Failed to load Firebase configuration (${res.status})`);
+  let cfg: FirebaseWebConfig;
+  try {
+    cfg = await fetchConfigFromEndpoint('/api/firebase-config');
+  } catch {
+    cfg = await fetchConfigFromEndpoint('/.netlify/functions/firebase-config');
   }
-  const cfg = (await res.json()) as FirebaseWebConfig;
+
   if (typeof sessionStorage !== 'undefined') {
     try {
       sessionStorage.setItem(CONFIG_CACHE_KEY, JSON.stringify(cfg));
