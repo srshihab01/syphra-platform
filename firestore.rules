@@ -1,0 +1,204 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: deny everything unless explicitly matched below
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        (request.auth.token.email == 'admin@nexgen.com' && request.auth.token.email_verified == true)
+      );
+    }
+
+    // Validation helpers
+    function isValidNotification(data) {
+      return data.keys().hasAll(['recipientUid', 'type', 'title', 'body', 'read', 'createdAt'])
+        && data.keys().hasOnly([
+          'recipientUid', 'type', 'title', 'body', 'actorUid', 'actorName', 'actorPfp', 'targetId', 'read', 'createdAt'
+        ])
+        && data.recipientUid is string && data.recipientUid.size() >= 1 && data.recipientUid.size() <= 128
+        && data.type in ['reaction', 'comment', 'follow', 'verification', 'security', 'system']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.body is string && data.body.size() >= 1 && data.body.size() <= 500
+        && (!('actorUid' in data) || (data.actorUid is string && data.actorUid.size() <= 128))
+        && (!('actorName' in data) || (data.actorName is string && data.actorName.size() <= 120))
+        && (!('actorPfp' in data) || (data.actorPfp is string && data.actorPfp.size() <= 512))
+        && (!('targetId' in data) || (data.targetId is string && data.targetId.size() <= 128))
+        && data.read is bool
+        && (data.createdAt is int || data.createdAt is timestamp);
+    }
+
+    function isValidSupportTicket(data) {
+      return data.keys().hasAll(['uid', 'subject', 'category', 'message', 'status', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'subject', 'category', 'message', 'status', 'createdAt'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.subject is string && data.subject.size() >= 3 && data.subject.size() <= 120
+        && data.category in ['general', 'account', 'security', 'verification']
+        && data.message is string && data.message.size() >= 8 && data.message.size() <= 1500
+        && data.status in ['open', 'reviewing', 'resolved', 'closed']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidReport(data) {
+      return data.keys().hasAll(['reporterUid', 'targetType', 'targetId', 'reason', 'details', 'status', 'createdAt'])
+        && data.keys().hasOnly([
+          'reporterUid', 'targetType', 'targetId', 'reason', 'details', 'status', 'reviewedBy', 'reviewedAt', 'createdAt'
+        ])
+        && data.reporterUid is string && data.reporterUid.size() >= 1 && data.reporterUid.size() <= 128
+        && data.targetType in ['user', 'post', 'message', 'group', 'bug']
+        && data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128
+        && data.reason is string && data.reason.size() >= 2 && data.reason.size() <= 80
+        && data.details is string && data.details.size() >= 6 && data.details.size() <= 1500
+        && data.status in ['open', 'reviewing', 'resolved', 'dismissed']
+        && (!('reviewedBy' in data) || (data.reviewedBy is string && data.reviewedBy.size() <= 128))
+        && (!('reviewedAt' in data) || data.reviewedAt is int)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidReelMeta(data) {
+      return data.keys().hasAll(['postId', 'authorUid', 'caption', 'url', 'thumbnail', 'visibility', 'createdAt'])
+        && data.keys().hasOnly(['postId', 'authorUid', 'caption', 'url', 'thumbnail', 'visibility', 'createdAt'])
+        && data.postId is string && data.postId.size() >= 1 && data.postId.size() <= 128
+        && data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128
+        && data.caption is string && data.caption.size() <= 1000
+        && data.url is string && data.url.size() >= 1 && data.url.size() <= 1000
+        && data.thumbnail is string && data.thumbnail.size() <= 1000
+        && data.visibility == 'public'
+        && data.createdAt is timestamp;
+    }
+
+    // Server-only collections (accessed strictly via Firebase Admin SDK)
+    match /admins/{uid} {
+      allow read, write: if false;
+    }
+
+    match /user_security_secrets/{uid} {
+      allow read, write: if false;
+    }
+
+    match /rate_limits/{bucketId} {
+      allow read, write: if false;
+    }
+
+    // System feature flags (read single known doc only; writes via Admin SDK)
+    match /system_settings/{settingId} {
+      allow get: if isSignedIn() && isValidId(settingId) && settingId == 'feature_limits';
+      allow list, create, update, delete: if false;
+    }
+
+    // Notifications (recipient-only read & mark-as-read; created server-side)
+    match /notifications/{notifId} {
+      allow get: if isSignedIn() && isValidId(notifId) && (existing().recipientUid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().recipientUid == request.auth.uid || isAdmin());
+      allow create, delete: if false;
+      allow update: if isSignedIn() && isValidId(notifId) && isValidNotification(incoming()) && (
+        isAdmin() || (
+          existing().recipientUid == request.auth.uid
+          && existing().read == false
+          && incoming().diff(existing()).affectedKeys().hasOnly(['read'])
+          && incoming().read == true
+          && incoming().recipientUid == existing().recipientUid
+          && incoming().createdAt == existing().createdAt
+        )
+      );
+    }
+
+    // Support tickets (creator can submit & inspect own tickets; admins can triage)
+    match /support_tickets/{ticketId} {
+      allow get: if isSignedIn() && isValidId(ticketId) && (existing().uid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().uid == request.auth.uid || isAdmin());
+      allow create: if isSignedIn()
+        && isValidId(ticketId)
+        && isValidSupportTicket(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().status == 'open'
+        && incoming().createdAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(ticketId)
+        && isValidSupportTicket(incoming())
+        && isAdmin()
+        && existing().status != 'closed'
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status'])
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if false;
+    }
+
+    // Safety & bug reports (creator can create & inspect own reports; admins can triage)
+    match /reports/{reportId} {
+      allow get: if isSignedIn() && isValidId(reportId) && (existing().reporterUid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().reporterUid == request.auth.uid || isAdmin());
+      allow create: if isSignedIn()
+        && isValidId(reportId)
+        && isValidReport(incoming())
+        && incoming().reporterUid == request.auth.uid
+        && incoming().status == 'open'
+        && incoming().createdAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(reportId)
+        && isValidReport(incoming())
+        && isAdmin()
+        && existing().status != 'resolved'
+        && existing().status != 'dismissed'
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedBy', 'reviewedAt'])
+        && incoming().reporterUid == existing().reporterUid
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if false;
+    }
+
+    // Device sessions (server-written; user may view own sessions)
+    match /user_sessions/{sessionId} {
+      allow get: if isSignedIn() && isValidId(sessionId) && (existing().uid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().uid == request.auth.uid || isAdmin());
+      allow create, update, delete: if false;
+    }
+
+    // Security audit log (server-written; user may view own security events)
+    match /security_events/{eventId} {
+      allow get: if isSignedIn() && isValidId(eventId) && (existing().uid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().uid == request.auth.uid || isAdmin());
+      allow create, update, delete: if false;
+    }
+
+    // Reel metadata index (public to signed-in users; author creates/deletes own)
+    match /reels_meta/{reelId} {
+      allow get: if isSignedIn() && isValidId(reelId) && existing().visibility == 'public';
+      allow list: if isSignedIn() && existing().visibility == 'public';
+      allow create: if isSignedIn()
+        && isValidId(reelId)
+        && isValidReelMeta(incoming())
+        && incoming().authorUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(reelId)
+        && isValidReelMeta(incoming())
+        && existing().authorUid == request.auth.uid
+        && incoming().diff(existing()).affectedKeys().hasOnly(['caption', 'thumbnail'])
+        && incoming().authorUid == existing().authorUid
+        && incoming().postId == existing().postId
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isSignedIn() && isValidId(reelId) && (existing().authorUid == request.auth.uid || isAdmin());
+    }
+  }
+}

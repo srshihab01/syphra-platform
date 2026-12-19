@@ -1,0 +1,2668 @@
+import { get, limitToLast, onValue, push, query as rtdbQuery, ref, remove, set, update } from 'firebase/database';
+import { addDoc, collection, serverTimestamp } from 'firebase/firestore';
+import { appState } from '../app/state';
+import { isFeatureAllowed } from '../auth/auth';
+import { fetchResolvedShareChats, openAppMediaModal } from '../chat/chat';
+import { closeBottomSheet, openBottomSheet, registerSheetCloseHandler } from '../components/bottomSheet';
+import { openConfirmSheet } from '../components/confirmModal';
+import { registerCustomSelectHandler, setCustomSelectValue } from '../components/customSelect';
+import { showToast } from '../components/toast';
+import { clearSyphraVideoContainer, mountSyphraVideoPlayer } from '../components/videoPlayer';
+import { firestore, rtdb } from '../firebase/client';
+import { extractModerationFrames, scheduleThreePassSafetyCheck } from '../moderation/safetyGuard';
+import { pushAppNotification } from '../notifications/notifications';
+import { getStoryRingState, getStoryRingWrapperClasses } from '../stories/storyRing';
+import { apiFetch } from '../services/api';
+import type {
+  CommentRecord,
+  PostPollData,
+  PostRecord,
+  PostReelAudio,
+  ProfileVisibility,
+  UserProfile,
+} from '../types/models';
+import { captureVideoThumbnail, uploadMediaFile } from '../utils/media';
+import { requireOnline, runLockedAction } from '../utils/network';
+import { rankFeedItemsWithAI, recordFeedInteraction } from '../utils/ranking';
+import { attachAutoGrowTextarea, autoGrowTextarea } from '../utils/textarea';
+import {
+  buildAvatarFallback,
+  escapeHtml,
+  formatRichPostText,
+  getRelativeTimeString,
+  getVerifiedBadgeMarkup,
+  linkifyText,
+  sanitizeUrl,
+} from '../utils/sanitize';
+import { isPostSavedInAnyCollection, openSaveToCollectionSheet } from './collections';
+import {
+  buildValidatedPollPayload,
+  CREATE_POST_MAX_CAPTION,
+  CREATE_POST_MAX_PHOTOS,
+  CREATE_POST_TITLES,
+  getPostFeelingMeta,
+  isCreatePostSubmittable,
+  POPULAR_LOCATIONS,
+  POST_EMOJI_CHOICES,
+  POST_FEELING_OPTIONS,
+  REEL_AUDIO_PRESETS,
+  stripFeelingEmoji,
+} from './postCreatorConfig';
+
+const POST_REACTIONS = ['❤️', '👍', '😂', '😮', '😢', '🔥', '🥰'] as const;
+const HIDDEN_POSTS_STORAGE_KEY = 'syphra_hidden_posts';
+const HOME_FOLLOW_PREF_KEY = 'syphra_show_home_follow';
+let activeReportPostTarget: { postId: string; authorUid: string } | null = null;
+let selectedPostReportReason = 'nudity';
+let postReactionOutsideBound = false;
+let subscribedFollowsUid = '';
+
+export function isHomeFollowButtonEnabled(): boolean {
+  return typeof localStorage === 'undefined' || localStorage.getItem(HOME_FOLLOW_PREF_KEY) !== 'false';
+}
+
+export function syncHomeFollowButtonVisibility(): void {
+  const showFollow = isHomeFollowButtonEnabled();
+  document.querySelectorAll<HTMLElement>('[data-feed-follow-wrap]').forEach((wrap) => {
+    wrap.className = showFollow ? 'inline-flex items-center gap-1.5' : 'hidden';
+  });
+}
+
+export function syncFollowStateAcrossUI(targetUid?: string): void {
+  syncHomeFollowButtonVisibility();
+  document.querySelectorAll<HTMLButtonElement>('[data-feed-follow-uid]').forEach((btn) => {
+    const uid = btn.dataset.feedFollowUid || '';
+    if (targetUid && uid !== targetUid) return;
+    const isFollowing = Boolean(uid && appState.followingUidSet.has(uid));
+    btn.textContent = isFollowing ? 'Following' : 'Follow';
+    btn.classList.toggle('text-blue-500', !isFollowing);
+    btn.classList.toggle('text-[var(--sy-text-muted)]', isFollowing);
+    btn.setAttribute('aria-pressed', isFollowing ? 'true' : 'false');
+  });
+
+  const activeViewingUid = appState.viewingProfileUid;
+  if (activeViewingUid && (!targetUid || activeViewingUid === targetUid)) {
+    const upBtn = document.getElementById('up-follow-btn');
+    if (upBtn) {
+      const isFollowing = appState.followingUidSet.has(activeViewingUid);
+      if (isFollowing) {
+        upBtn.innerHTML = '<i class="fas fa-user-check text-blue-500"></i> Following';
+        upBtn.classList.remove('bg-blue-600', 'hover:bg-blue-700', 'text-white');
+        upBtn.classList.add('bg-[var(--sy-surface)]', 'text-[var(--sy-text)]', 'border', 'border-[var(--sy-border)]');
+      } else {
+        upBtn.innerHTML = '<i class="fas fa-user-plus"></i> Follow';
+        upBtn.classList.add('bg-blue-600', 'hover:bg-blue-700', 'text-white');
+        upBtn.classList.remove('bg-[var(--sy-surface)]', 'text-[var(--sy-text)]', 'border', 'border-[var(--sy-border)]');
+      }
+    }
+  }
+}
+
+export function subscribeMyFollowsRealtime(uid?: string): void {
+  const myUid = uid || appState.myData?.uid;
+  if (!myUid || !rtdb) return;
+  if (subscribedFollowsUid === myUid) return;
+  subscribedFollowsUid = myUid;
+
+  const unsub = onValue(ref(rtdb, `follows/${myUid}`), (snap) => {
+    const val = snap.exists() ? (snap.val() as Record<string, boolean>) : {};
+    appState.followingUidSet = new Set(Object.keys(val).filter((k) => Boolean(val[k])));
+    syncFollowStateAcrossUI();
+  });
+  appState.listeners.register('follows:me', unsub);
+}
+
+export function normalizePostVisibility(raw?: string): ProfileVisibility {
+  if (raw === 'contacts' || raw === 'private') return raw;
+  return 'public';
+}
+
+export function formatPostVisibilityLabel(vis?: ProfileVisibility): string {
+  const normalized = normalizePostVisibility(vis);
+  if (normalized === 'private') return 'Only Me';
+  if (normalized === 'contacts') return 'Contacts';
+  return 'Public';
+}
+
+export function formatCreatePostPrivacyLabel(vis?: ProfileVisibility): string {
+  const normalized = normalizePostVisibility(vis);
+  if (normalized === 'private') return 'Only Me';
+  if (normalized === 'contacts') return 'Contacts';
+  return 'Public';
+}
+
+export function toggleCreatePostPrivacyMenu(force?: boolean): void {
+  const menu = document.getElementById('create-post-privacy-menu');
+  if (!menu) return;
+  const shouldOpen = typeof force === 'boolean' ? force : menu.classList.contains('hidden');
+  menu.classList.toggle('hidden', !shouldOpen);
+}
+
+export function selectCreatePostPrivacy(rawValue: string): void {
+  toggleCreatePostPrivacyMenu(false);
+  syncPostVisibilityPickerUi(rawValue);
+}
+
+export function syncPostVisibilityPickerUi(rawValue: string): void {
+  const vis = normalizePostVisibility(rawValue);
+  appState.createPostVisibility = vis;
+  setCustomSelectValue('post-visibility-select', vis);
+
+  const iconClass =
+    vis === 'private'
+      ? 'fas fa-lock text-amber-400'
+      : vis === 'contacts'
+        ? 'fas fa-user-friends text-emerald-400'
+        : 'fas fa-globe-americas text-sky-400';
+
+  const homeIcon = document.getElementById('home-composer-visibility-icon');
+  if (homeIcon) homeIcon.className = iconClass;
+
+  const modalLabel = document.getElementById('create-post-visibility-label');
+  if (modalLabel) modalLabel.textContent = formatCreatePostPrivacyLabel(vis);
+
+  const modalIcon = document.getElementById('create-post-visibility-icon');
+  if (modalIcon) modalIcon.className = iconClass;
+
+  document.querySelectorAll<HTMLButtonElement>('[data-create-privacy-opt]').forEach((btn) => {
+    const active = btn.dataset.createPrivacyOpt === vis;
+    btn.classList.toggle('bg-blue-600/12', active);
+    btn.classList.toggle('text-blue-500', active);
+  });
+}
+
+export async function fetchActiveContactUidSet(myUid: string): Promise<Set<string>> {
+  if (!myUid || !rtdb) return new Set<string>();
+  try {
+    const snap = await get(ref(rtdb, `user_chats/${myUid}`));
+    const contacts = new Set<string>();
+    if (snap.exists()) {
+      const val = snap.val() as Record<string, Record<string, unknown> | null>;
+      Object.entries(val).forEach(([partnerId, meta]) => {
+        if (!partnerId || partnerId.startsWith('-') || !meta || typeof meta !== 'object') return;
+        if (meta.deleted === true) return;
+        contacts.add(partnerId);
+      });
+    }
+    appState.contactUidSet = contacts;
+    return contacts;
+  } catch {
+    return appState.contactUidSet || new Set<string>();
+  }
+}
+
+export function canViewerAccessPostVisibility(
+  post: Pick<PostRecord, 'authorUid' | 'visibility'>,
+  myUid: string,
+  contactUidSet: Set<string>,
+): boolean {
+  if (!post.authorUid) return false;
+  if (myUid && post.authorUid === myUid) return true;
+  const vis = normalizePostVisibility(post.visibility);
+  if (vis === 'public') return true;
+  if (vis === 'contacts') return contactUidSet.has(post.authorUid);
+  return false;
+}
+
+function readHiddenPostIds(): Set<string> {
+  try {
+    const raw = localStorage.getItem(HIDDEN_POSTS_STORAGE_KEY);
+    if (!raw) return new Set();
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? new Set(arr.map(String)) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function writeHiddenPostIds(ids: Set<string>): void {
+  try {
+    localStorage.setItem(HIDDEN_POSTS_STORAGE_KEY, JSON.stringify(Array.from(ids).slice(-200)));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+function formatCaptionWithHashtags(rawText: string): string {
+  return formatRichPostText(rawText);
+}
+
+async function toggleFeedFollowAuthor(targetUid: string, targetName: string): Promise<void> {
+  if (!requireOnline()) return;
+  const myUid = appState.myData?.uid;
+  if (!myUid || !targetUid || targetUid === myUid || !rtdb) return;
+
+  await runLockedAction(`feed:follow:${targetUid}`, async () => {
+    const followRef = ref(rtdb, `follows/${myUid}/${targetUid}`);
+    const followerRef = ref(rtdb, `followers/${targetUid}/${myUid}`);
+    const snap = await get(followRef);
+    const nextFollowing = !snap.exists();
+
+    if (nextFollowing) {
+      appState.followingUidSet.add(targetUid);
+      syncFollowStateAcrossUI(targetUid);
+      await Promise.all([set(followRef, true), set(followerRef, true)]);
+      showToast(`Following ${targetName}`, 'success');
+      void pushAppNotification({
+        recipientUid: targetUid,
+        type: 'follow',
+        title: 'New Follower',
+        body: `${appState.myData?.name || 'Someone'} started following you.`,
+        targetId: myUid,
+      });
+    } else {
+      appState.followingUidSet.delete(targetUid);
+      syncFollowStateAcrossUI(targetUid);
+      await Promise.all([remove(followRef), remove(followerRef)]);
+      showToast(`Unfollowed ${targetName}`, 'info');
+    }
+  });
+}
+
+export interface PostsHooks {
+  onOpenUserProfile?: (uid: string) => void;
+  onOpenChatFromShare?: (partnerUid: string, partnerName: string, partnerPfp: string) => void;
+}
+
+let postsHooks: PostsHooks = {};
+let activeCreateMode: 'text' | 'image' | 'video' | 'reel' = 'text';
+let selectedPostFiles: File[] = [];
+let selectedPostObjectUrls: string[] = [];
+let selectedPostVideoThumb = '';
+let selectedPostMediaKind: 'image' | 'video' | null = null;
+let selectedPostFeeling = '';
+let selectedPostLocation = '';
+let activeCreateTool: 'emoji' | 'feeling' | 'location' | 'poll' | null = null;
+let pollDraftEnabled = false;
+let pollDraftQuestion = '';
+let pollDraftOptions: string[] = ['', ''];
+let selectedReelAudio: PostReelAudio | null = REEL_AUDIO_PRESETS[0];
+let videoObserver: IntersectionObserver | null = null;
+let feedInitialised = false;
+
+export type EnrichedFeedPost = PostRecord & {
+  author: UserProfile;
+  likesCount: number;
+  commentsCount: number;
+};
+
+export const INITIAL_HOME_FEED_BATCH = 5;
+export const HOME_FEED_CHUNK_SIZE = 6;
+const FEED_CACHE_TTL_MS = 45_000;
+let cachedFeedPosts: EnrichedFeedPost[] | null = null;
+let cachedFeedComplete = false;
+let cachedFeedAt = 0;
+let homeFeedLoadToken = 0;
+let postDetailToken = 0;
+let sharePostToken = 0;
+const inFlightProfileLoads = new Map<string, Promise<UserProfile | null>>();
+
+export function invalidateFeedCache(): void {
+  cachedFeedPosts = null;
+  cachedFeedComplete = false;
+  cachedFeedAt = 0;
+  homeFeedLoadToken += 1;
+}
+
+export function configurePostsHooks(hooks: PostsHooks): void {
+  postsHooks = { ...postsHooks, ...hooks };
+}
+
+export async function getCachedUserProfile(uid: string): Promise<UserProfile | null> {
+  if (!uid) return null;
+  if (appState.myData?.uid === uid) return appState.myData;
+  const cached = appState.usersCache.get(uid);
+  if (cached) return cached;
+
+  const existing = inFlightProfileLoads.get(uid);
+  if (existing) return existing;
+
+  const pending = (async () => {
+    try {
+      const snap = await get(ref(rtdb, `users/${uid}`));
+      if (!snap.exists()) return null;
+      const profile = snap.val() as UserProfile;
+      appState.usersCache.set(uid, profile);
+      if (typeof Image !== 'undefined') {
+        const cover = sanitizeUrl(profile.coverPhoto);
+        if (cover) {
+          const img = new Image();
+          img.src = cover;
+        }
+      }
+      return profile;
+    } catch {
+      return null;
+    } finally {
+      inFlightProfileLoads.delete(uid);
+    }
+  })();
+
+  inFlightProfileLoads.set(uid, pending);
+  return pending;
+}
+
+export function pauseAllFeedVideos(): void {
+  document.querySelectorAll<HTMLVideoElement>('video.sy-feed-video, video.sy-reel-video').forEach((vid) => {
+    try {
+      vid.pause();
+    } catch {
+      // ignore
+    }
+  });
+}
+
+function setupVideoViewportObserver(): void {
+  videoObserver?.disconnect();
+  if (typeof IntersectionObserver === 'undefined') return;
+
+  videoObserver = new IntersectionObserver(
+    (entries) => {
+      entries.forEach((entry) => {
+        const video = entry.target as HTMLVideoElement;
+        if (entry.isIntersecting && entry.intersectionRatio >= 0.65) {
+          void video.play().catch(() => undefined);
+        } else {
+          video.pause();
+        }
+      });
+    },
+    { threshold: [0.35, 0.65] },
+  );
+
+  document.querySelectorAll<HTMLVideoElement>('video.sy-feed-video').forEach((v) => {
+    videoObserver?.observe(v);
+  });
+}
+
+export function rankAndSortFeed(
+  posts: Array<PostRecord & { author: UserProfile; likesCount: number; commentsCount: number }>,
+): Array<PostRecord & { author: UserProfile; likesCount: number; commentsCount: number }> {
+  return rankFeedItemsWithAI(posts, {
+    mode: 'home',
+    myUid: appState.myData?.uid,
+    followingSet: appState.followingUidSet,
+  });
+}
+
+async function enrichPostBatch(posts: PostRecord[]): Promise<EnrichedFeedPost[]> {
+  return Promise.all(
+    posts.map(async (post) => {
+      const [author, rxSnap, cmSnap] = await Promise.all([
+        getCachedUserProfile(post.authorUid),
+        get(ref(rtdb, `post_reactions/${post.authorUid}_${post.postId}`)),
+        get(ref(rtdb, `post_comments/${post.authorUid}_${post.postId}`)),
+      ]);
+      const resolvedAuthor: UserProfile = author || {
+        uid: post.authorUid,
+        name: 'Syphra User',
+        username: post.authorUid.slice(0, 6),
+        phone: '',
+        email: '',
+        bio: '',
+        pfp: buildAvatarFallback('Syphra User'),
+        joined: post.time,
+      };
+      const likesCount = rxSnap.exists() ? Object.keys(rxSnap.val() || {}).length : 0;
+      const commentsCount = cmSnap.exists() ? Object.keys(cmSnap.val() || {}).length : 0;
+      return { ...post, author: resolvedAuthor, likesCount, commentsCount };
+    }),
+  );
+}
+
+function parseCandidatePosts(rawByAuthor: Record<string, Record<string, Partial<PostRecord>>>, maxCount = 30): PostRecord[] {
+  const candidatePosts: PostRecord[] = [];
+  for (const [authorUid, userPosts] of Object.entries(rawByAuthor)) {
+    if (!userPosts || typeof userPosts !== 'object') continue;
+    for (const [postId, data] of Object.entries(userPosts)) {
+      if (!data || !data.time) continue;
+      const mediaUrls = Array.isArray(data.mediaUrls)
+        ? data.mediaUrls.filter((u): u is string => typeof u === 'string' && Boolean(sanitizeUrl(u)))
+        : undefined;
+      const post: PostRecord = {
+        postId,
+        authorUid,
+        caption: data.caption || '',
+        type: (data.type as PostRecord['type']) || (data.url || mediaUrls?.length ? 'image' : 'text'),
+        url: data.url || mediaUrls?.[0] || '',
+        mediaUrls: mediaUrls && mediaUrls.length > 0 ? mediaUrls : undefined,
+        thumbnail: data.thumbnail || '',
+        time: Number(data.time) || Date.now(),
+        isReel: Boolean(data.isReel || data.type === 'reel'),
+        visibility: normalizePostVisibility(data.visibility),
+        feeling: typeof data.feeling === 'string' ? data.feeling : undefined,
+        location: typeof data.location === 'string' ? data.location : undefined,
+        poll: data.poll && typeof data.poll === 'object' ? data.poll : null,
+        reelAudio: data.reelAudio && typeof data.reelAudio === 'object' ? data.reelAudio : null,
+      };
+      candidatePosts.push(post);
+      appState.postsRegistry[`${authorUid}_${postId}`] = post;
+    }
+  }
+  candidatePosts.sort((a, b) => b.time - a.time);
+  return candidatePosts.slice(0, maxCount);
+}
+
+export async function fetchAllFeedPosts(
+  maxUsers = 60,
+  forceRefresh = false,
+): Promise<EnrichedFeedPost[]> {
+  const now = Date.now();
+  const myUid = appState.myData?.uid || '';
+  const contactSet = myUid ? await fetchActiveContactUidSet(myUid) : new Set<string>();
+
+  if (!forceRefresh && cachedFeedComplete && cachedFeedPosts && now - cachedFeedAt < FEED_CACHE_TTL_MS) {
+    return cachedFeedPosts.filter((p) => canViewerAccessPostVisibility(p, myUid, contactSet));
+  }
+
+  const snap = await get(rtdbQuery(ref(rtdb, 'posts'), limitToLast(maxUsers)));
+  if (!snap.exists()) {
+    cachedFeedPosts = [];
+    cachedFeedComplete = true;
+    cachedFeedAt = Date.now();
+    return [];
+  }
+
+  const visiblePosts = parseCandidatePosts(snap.val() as Record<string, Record<string, Partial<PostRecord>>>, 45)
+    .filter((p) => canViewerAccessPostVisibility(p, myUid, contactSet))
+    .slice(0, 35);
+  const enriched = await enrichPostBatch(visiblePosts);
+  const ranked = rankAndSortFeed(enriched);
+  cachedFeedPosts = ranked;
+  cachedFeedComplete = true;
+  cachedFeedAt = Date.now();
+  return ranked;
+}
+
+export function spawnFloatingReactionBurst(
+  anchorEl: HTMLElement | null,
+  emoji: string,
+  hostContainer?: HTMLElement | null,
+): void {
+  if (typeof document === 'undefined') return;
+  const host = hostContainer || document.body;
+  const rect = anchorEl?.getBoundingClientRect();
+  const baseX = rect && rect.width > 0 ? rect.left + rect.width / 2 : (typeof window !== 'undefined' ? window.innerWidth / 2 : 180);
+  const baseY = rect && rect.height > 0 ? rect.top : (typeof window !== 'undefined' ? window.innerHeight * 0.72 : 420);
+
+  const offsets = [-30, -16, 0, 16, -22, 22];
+  offsets.forEach((drift, idx) => {
+    const particle = document.createElement('span');
+    particle.className = 'sy-story-float-emoji';
+    particle.textContent = emoji;
+    particle.style.left = `${Math.round(baseX - 12)}px`;
+    particle.style.top = `${Math.round(baseY - 8)}px`;
+    particle.style.setProperty('--sy-drift-x', `${drift}px`);
+    particle.style.animationDelay = `${idx * 45}ms`;
+    host.appendChild(particle);
+    setTimeout(() => {
+      particle.remove();
+    }, 1250);
+  });
+}
+
+function spawnPostHeartBurst(targetWrap: HTMLElement): void {
+  const heart = document.createElement('i');
+  heart.className = 'fas fa-heart sy-post-dbltap-heart';
+  targetWrap.appendChild(heart);
+  setTimeout(() => {
+    heart.remove();
+  }, 750);
+}
+
+export function closeAllPostReactionPickers(): void {
+  document.querySelectorAll<HTMLElement>('[data-feed-reaction-tray]').forEach((tray) => {
+    tray.classList.add('hidden');
+  });
+}
+
+function ensureOutsidePostReactionCloseBound(): void {
+  if (postReactionOutsideBound || typeof document === 'undefined') return;
+  postReactionOutsideBound = true;
+  document.addEventListener('pointerdown', (ev) => {
+    const target = ev.target as HTMLElement | null;
+    if (target?.closest('[data-feed-reaction-tray]') || target?.closest('[data-feed-like-wrap]')) return;
+    closeAllPostReactionPickers();
+  });
+}
+
+async function voteOnPostPoll(postId: string, authorUid: string, optionId: string): Promise<void> {
+  if (!requireOnline()) return;
+  const uid = appState.myData?.uid;
+  if (!uid || !rtdb) return;
+  await set(ref(rtdb, `post_polls/${authorUid}_${postId}/${uid}`), optionId);
+}
+
+function buildFeedCardElement(item: EnrichedFeedPost, myUid: string): HTMLElement {
+  const card = document.createElement('article');
+  card.className =
+    'sy-feed-card relative w-full bg-[var(--sy-surface)] pt-4 pb-3.5 transition-colors select-none';
+  card.dataset.feedItemId = item.postId;
+  const safePfp = sanitizeUrl(item.author.pfp, buildAvatarFallback(item.author.name));
+  const badge = item.author.isVerified ? getVerifiedBadgeMarkup(14) : '';
+  const cleanMediaUrls = (item.mediaUrls || [])
+    .map((u) => sanitizeUrl(u))
+    .filter((u): u is string => Boolean(u));
+  const safeMediaUrl = sanitizeUrl(item.url) || cleanMediaUrls[0] || '';
+  const safeThumb = sanitizeUrl(item.thumbnail);
+  const compositeKey = `${item.authorUid}_${item.postId}`;
+  const isSelf = item.authorUid === myUid;
+  const isSaved = isPostSavedInAnyCollection(item.postId);
+
+  let mediaMarkup = '';
+  if ((item.type === 'video' || item.type === 'reel') && safeMediaUrl) {
+    const audioBadge =
+      item.isReel && item.reelAudio && item.reelAudio.title
+        ? `<span class="absolute bottom-3 left-3 z-20 px-2.5 py-1 rounded-full bg-black/55 backdrop-blur-md border border-white/15 text-white text-[10px] font-bold pointer-events-none max-w-[75%] truncate"><i class="fas fa-music mr-1 text-sky-400"></i>${escapeHtml(item.reelAudio.title)}</span>`
+        : '';
+    mediaMarkup = `
+      <div data-post-media-wrap data-feed-video-host class="relative w-full overflow-hidden bg-[var(--sy-surface-muted)] select-none min-h-[210px]">
+        ${item.isReel ? '<span class="absolute top-3 left-3 z-20 px-2.5 py-1 rounded-full bg-black/55 backdrop-blur-md border border-white/15 text-white text-[10px] font-extrabold tracking-wide pointer-events-none"><i class="fas fa-clapperboard mr-1 text-blue-400"></i>Reel</span>' : ''}
+        ${audioBadge}
+      </div>`;
+  } else if (item.type === 'image' && cleanMediaUrls.length > 1) {
+    const visibleUrls = cleanMediaUrls.slice(0, 4);
+    const extraCount = cleanMediaUrls.length - visibleUrls.length;
+    mediaMarkup = `
+      <div data-post-media-wrap class="relative w-full overflow-hidden bg-[var(--sy-surface-muted)] select-none grid grid-cols-2 gap-0.5">
+        ${visibleUrls
+          .map((u, idx) => {
+            const isLastMore = idx === visibleUrls.length - 1 && extraCount > 0;
+            return `
+              <div class="relative aspect-square overflow-hidden cursor-pointer" data-feed-grid-photo="${escapeHtml(u)}">
+                <img src="${escapeHtml(u)}" alt="" loading="lazy" class="w-full h-full object-cover block">
+                ${isLastMore ? `<div class="absolute inset-0 bg-black/55 flex items-center justify-center text-white text-lg font-black">+${extraCount}</div>` : ''}
+              </div>`;
+          })
+          .join('')}
+      </div>`;
+  } else if (item.type === 'image' && safeMediaUrl) {
+    mediaMarkup = `
+      <div data-post-media-wrap class="relative w-full overflow-hidden bg-[var(--sy-surface-muted)] select-none cursor-pointer">
+        <img src="${escapeHtml(safeMediaUrl)}" alt="" loading="lazy" class="w-full max-h-[520px] object-cover block">
+      </div>`;
+  }
+
+  const rawCaption = (item.caption || '').trim();
+  const isLongCaption = rawCaption.length > 155;
+  const previewCaption = isLongCaption ? `${rawCaption.slice(0, 152).trimEnd()}...` : rawCaption;
+  const captionTextClass = safeMediaUrl
+    ? 'text-[12px] leading-relaxed font-medium break-words whitespace-pre-wrap text-[var(--sy-text)]'
+    : 'text-[12.5px] leading-relaxed font-medium break-words whitespace-pre-wrap text-[var(--sy-text)]';
+
+  const captionMarkup = rawCaption
+    ? `
+      <div class="px-4 pb-3 flex items-stretch gap-3">
+        <span data-caption-accent-bar class="w-[3px] shrink-0 rounded-full bg-[var(--sy-caption-bar)] my-0.5"></span>
+        <div class="flex-1 min-w-0">
+          <p data-feed-caption-text class="${captionTextClass}">${formatCaptionWithHashtags(previewCaption)}</p>
+          ${
+            isLongCaption
+              ? `<button type="button" data-feed-see-more class="mt-1 text-[12px] font-bold text-blue-500 hover:underline">See more</button>`
+              : ''
+          }
+        </div>
+      </div>`
+    : '';
+
+  const pollMarkup =
+    item.poll && item.poll.options?.length >= 2
+      ? `
+      <div data-feed-poll-box="${escapeHtml(item.postId)}" class="mx-4 mb-3 p-3 rounded-2xl bg-[var(--sy-bg)] border border-[var(--sy-border)] space-y-2">
+        <p class="text-xs font-extrabold text-[var(--sy-text)]">${escapeHtml(item.poll.question)}</p>
+        <div data-feed-poll-options class="space-y-1.5">
+          ${item.poll.options
+            .map(
+              (opt) => `
+              <button type="button" data-poll-opt-id="${escapeHtml(opt.id)}" class="w-full relative overflow-hidden px-3 py-2 rounded-xl border border-[var(--sy-border)] bg-[var(--sy-surface)] text-left text-xs font-bold flex items-center justify-between gap-2 transition hover:border-blue-500">
+                <span data-poll-fill class="absolute inset-y-0 left-0 bg-blue-600/15 transition-all duration-300" style="width:0%"></span>
+                <span class="relative z-10 truncate">${escapeHtml(opt.text)}</span>
+                <span data-poll-pct class="relative z-10 text-[10px] font-extrabold text-[var(--sy-text-muted)] shrink-0">0%</span>
+              </button>`,
+            )
+            .join('')}
+        </div>
+        <p data-feed-poll-total class="text-[10px] font-semibold text-[var(--sy-text-muted)]">0 votes</p>
+      </div>`
+      : '';
+
+  const visibilityIcon =
+    item.visibility === 'contacts'
+      ? '<i class="fas fa-user-friends text-[10px]" title="Contacts" aria-label="Contacts"></i>'
+      : item.visibility === 'private'
+        ? '<i class="fas fa-lock text-[10px]" title="Only Me" aria-label="Only Me"></i>'
+        : '<i class="fas fa-globe-americas text-[10px]" title="Public" aria-label="Public"></i>';
+  const metaParts: string[] = [
+    escapeHtml(getRelativeTimeString(item.time)),
+    item.isReel ? `Reel • ${visibilityIcon}` : visibilityIcon,
+  ];
+  if (item.feeling) {
+    const feelingMeta = getPostFeelingMeta(item.feeling);
+    metaParts.push(`<i class="${escapeHtml(feelingMeta.icon)} text-[9px] mr-1"></i>Feeling ${escapeHtml(feelingMeta.label)}`);
+  }
+  if (item.location) metaParts.push(`<i class="fas fa-map-marker-alt text-[9px] mr-0.5 text-rose-500"></i>${escapeHtml(item.location)}`);
+
+  const reactionTrayButtons = POST_REACTIONS.map(
+    (emoji) =>
+      `<button type="button" data-tray-emoji="${emoji}" class="w-8 h-8 rounded-full hover:bg-[var(--sy-surface-muted)] active:scale-125 transition text-lg flex items-center justify-center">${emoji}</button>`,
+  ).join('');
+
+  const authorRingState = getStoryRingState(item.authorUid);
+  const authorRingClasses = getStoryRingWrapperClasses(authorRingState, 'feed');
+
+  card.innerHTML = `
+    <div class="px-4 pb-2.5 flex items-center justify-between gap-3">
+      <div class="flex items-center gap-2.5 min-w-0 flex-1">
+        <button type="button" onclick="viewUserProfile('${escapeHtml(item.authorUid)}')" data-story-ring-uid="${escapeHtml(item.authorUid)}" data-story-ring-variant="feed" data-story-ring-state="${authorRingState}" class="w-10 h-10 rounded-full shrink-0 ${authorRingClasses}">
+          <img src="${escapeHtml(safePfp)}" alt="" class="w-full h-full rounded-full object-cover border border-[var(--sy-surface)] bg-[var(--sy-surface-muted)]" loading="lazy">
+        </button>
+        <div class="min-w-0 flex-1">
+          <div class="flex items-center gap-1.5 flex-wrap">
+            <button type="button" onclick="viewUserProfile('${escapeHtml(item.authorUid)}')" class="text-[14px] font-extrabold truncate flex items-center gap-0.5 hover:text-blue-500 transition text-left">${escapeHtml(item.author.name)}${badge}</button>
+            ${
+              !isSelf
+                ? (() => {
+                    const isFollowing = appState.followingUidSet.has(item.authorUid);
+                    const showFollow = isHomeFollowButtonEnabled();
+                    return `<span data-feed-follow-wrap class="${showFollow ? 'inline-flex items-center gap-1.5' : 'hidden'}"><span class="text-[var(--sy-text-muted)] text-xs">•</span><button type="button" data-feed-follow-uid="${escapeHtml(item.authorUid)}" aria-pressed="${isFollowing ? 'true' : 'false'}" class="text-[12.5px] font-bold ${isFollowing ? 'text-[var(--sy-text-muted)]' : 'text-blue-500'} hover:underline shrink-0">${isFollowing ? 'Following' : 'Follow'}</button></span>`;
+                  })()
+                : ''
+            }
+          </div>
+          <p class="text-[11px] text-[var(--sy-text-muted)] font-medium truncate">${metaParts.join(' • ')}</p>
+        </div>
+      </div>
+      <button type="button" onclick="openPostOptionsSheet('${escapeHtml(item.postId)}','${escapeHtml(item.authorUid)}')" class="w-9 h-9 rounded-full hover:bg-[var(--sy-surface-muted)] text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] flex items-center justify-center transition shrink-0" aria-label="Post options">
+        <i class="fas fa-ellipsis-h text-xs"></i>
+      </button>
+    </div>
+    ${captionMarkup}
+    ${pollMarkup}
+    ${mediaMarkup}
+    <div class="px-4 pt-3 flex items-center justify-between gap-2 text-xs font-bold text-[var(--sy-text-secondary)]">
+      <div class="flex items-center gap-2">
+        <div data-feed-like-wrap class="relative inline-flex items-center">
+          <div id="feed-reaction-tray-${escapeHtml(item.postId)}" data-feed-reaction-tray class="hidden absolute bottom-full left-0 mb-2 bg-[var(--sy-surface)] border border-[var(--sy-border)] rounded-full px-2 py-1 shadow-2xl flex items-center gap-0.5 z-40 sy-story-reaction-tray">
+            ${reactionTrayButtons}
+          </div>
+          <button type="button" id="feed-like-btn-${escapeHtml(item.postId)}" class="px-3.5 py-1.5 rounded-full bg-[var(--sy-surface-muted)] hover:bg-rose-500/10 flex items-center gap-1.5 transition active:scale-95">
+            <span id="feed-like-icon-${escapeHtml(item.postId)}"><i class="far fa-heart"></i></span>
+            <span id="feed-like-count-${escapeHtml(item.postId)}">${item.likesCount}</span>
+          </button>
+        </div>
+        <button type="button" onclick="openPostDetail('${escapeHtml(item.postId)}','${escapeHtml(item.authorUid)}')" class="px-3.5 py-1.5 rounded-full bg-[var(--sy-surface-muted)] hover:bg-blue-600/10 flex items-center gap-1.5 transition active:scale-95">
+          <i class="far fa-comment"></i> <span>${item.commentsCount}</span>
+        </button>
+        <button type="button" onclick="openSharePostSheet('${escapeHtml(item.postId)}','${escapeHtml(item.authorUid)}')" class="px-3.5 py-1.5 rounded-full bg-[var(--sy-surface-muted)] hover:bg-blue-600/10 flex items-center gap-1.5 transition active:scale-95">
+          <i class="fas fa-share-alt text-[11px]"></i> <span>Share</span>
+        </button>
+      </div>
+      <button type="button" data-feed-bookmark="${escapeHtml(item.postId)}" aria-label="Save post" class="w-9 h-9 rounded-full bg-[var(--sy-surface-muted)] hover:bg-blue-600/10 flex items-center justify-center transition active:scale-90 ${isSaved ? 'text-blue-500' : ''}">
+        <i class="${isSaved ? 'fas' : 'far'} fa-bookmark text-xs"></i>
+      </button>
+    </div>`;
+
+  const followBtn = card.querySelector<HTMLButtonElement>(`[data-feed-follow-uid="${item.authorUid}"]`);
+  if (followBtn) {
+    followBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      void toggleFeedFollowAuthor(item.authorUid, item.author.name);
+    });
+  }
+
+  const seeMoreBtn = card.querySelector<HTMLButtonElement>('[data-feed-see-more]');
+  const captionEl = card.querySelector<HTMLElement>('[data-feed-caption-text]');
+  if (seeMoreBtn && captionEl && isLongCaption) {
+    let expanded = false;
+    seeMoreBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      expanded = !expanded;
+      captionEl.innerHTML = formatCaptionWithHashtags(expanded ? rawCaption : previewCaption);
+      seeMoreBtn.textContent = expanded ? 'See less' : 'See more';
+    });
+  }
+
+  const bookmarkBtn = card.querySelector<HTMLButtonElement>('[data-feed-bookmark]');
+  if (bookmarkBtn) {
+    bookmarkBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      openSaveToCollectionSheet(item.postId, item.authorUid);
+    });
+  }
+
+  const pollBox = card.querySelector<HTMLElement>(`[data-feed-poll-box="${item.postId}"]`);
+  if (pollBox && item.poll) {
+    pollBox.querySelectorAll<HTMLButtonElement>('[data-poll-opt-id]').forEach((btn) => {
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const optId = btn.dataset.pollOptId;
+        if (optId) void voteOnPostPoll(item.postId, item.authorUid, optId);
+      });
+    });
+
+    if (rtdb) {
+      const unsubPoll = onValue(ref(rtdb, `post_polls/${compositeKey}`), (pSnap) => {
+        const votesMap = (pSnap.val() as Record<string, string>) || {};
+        const entries = Object.entries(votesMap);
+        const totalVotes = entries.length;
+        const myChoice = votesMap[myUid];
+        const totalEl = pollBox.querySelector<HTMLElement>('[data-feed-poll-total]');
+        if (totalEl) totalEl.textContent = `${totalVotes} ${totalVotes === 1 ? 'vote' : 'votes'}`;
+
+        pollBox.querySelectorAll<HTMLButtonElement>('[data-poll-opt-id]').forEach((btn) => {
+          const optId = btn.dataset.pollOptId || '';
+          const count = entries.filter(([, v]) => v === optId).length;
+          const pct = totalVotes > 0 ? Math.round((count / totalVotes) * 100) : 0;
+          const fillEl = btn.querySelector<HTMLElement>('[data-poll-fill]');
+          const pctEl = btn.querySelector<HTMLElement>('[data-poll-pct]');
+          if (fillEl) fillEl.style.width = `${pct}%`;
+          if (pctEl) pctEl.textContent = `${pct}%`;
+          btn.classList.toggle('border-blue-500', myChoice === optId);
+        });
+      });
+      appState.listeners.register(`feed:poll:${compositeKey}`, unsubPoll);
+    }
+  }
+
+  const likeBtn = card.querySelector<HTMLButtonElement>(`#feed-like-btn-${item.postId}`);
+  const reactionTray = card.querySelector<HTMLElement>(`#feed-reaction-tray-${item.postId}`);
+
+  if (likeBtn) {
+    let pressTimer: ReturnType<typeof setTimeout> | null = null;
+    let suppressNextLikeClick = false;
+    const clearPress = () => {
+      if (pressTimer) {
+        clearTimeout(pressTimer);
+        pressTimer = null;
+      }
+    };
+    likeBtn.addEventListener('pointerdown', (ev) => {
+      if (ev.button === 2) return;
+      clearPress();
+      suppressNextLikeClick = false;
+      pressTimer = setTimeout(() => {
+        suppressNextLikeClick = true;
+        closeAllPostReactionPickers();
+        reactionTray?.classList.remove('hidden');
+      }, 320);
+    });
+    likeBtn.addEventListener('pointerup', clearPress);
+    likeBtn.addEventListener('pointercancel', clearPress);
+    likeBtn.addEventListener('pointerleave', clearPress);
+    likeBtn.addEventListener('contextmenu', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      clearPress();
+      closeAllPostReactionPickers();
+      reactionTray?.classList.remove('hidden');
+    });
+    likeBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      if (suppressNextLikeClick) {
+        suppressNextLikeClick = false;
+        return;
+      }
+      closeAllPostReactionPickers();
+      void togglePostReaction(item.postId, item.authorUid, '❤️', likeBtn);
+    });
+  }
+
+  if (reactionTray) {
+    reactionTray.querySelectorAll<HTMLButtonElement>('[data-tray-emoji]').forEach((emojiBtn) => {
+      emojiBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const emoji = emojiBtn.dataset.trayEmoji || '❤️';
+        closeAllPostReactionPickers();
+        void togglePostReaction(item.postId, item.authorUid, emoji, likeBtn, true);
+      });
+    });
+  }
+
+  const mediaWrap = card.querySelector<HTMLElement>('[data-post-media-wrap]');
+  const triggerDoubleTapLike = () => {
+    spawnPostHeartBurst(mediaWrap || card);
+    spawnFloatingReactionBurst(likeBtn, '❤️');
+    void togglePostReaction(item.postId, item.authorUid, '❤️', likeBtn, true);
+  };
+
+  if (mediaWrap) {
+    if ((item.type === 'video' || item.type === 'reel') && safeMediaUrl) {
+      const topBadge = mediaWrap.querySelector('span')?.outerHTML || '';
+      const extraBadges = Array.from(mediaWrap.querySelectorAll('span'))
+        .map((s) => s.outerHTML)
+        .join('');
+      mountSyphraVideoPlayer(mediaWrap, {
+        src: safeMediaUrl,
+        poster: safeThumb,
+        videoClass: 'sy-feed-video w-full max-h-[500px] object-cover',
+        wrapperClass: 'w-full',
+        loop: true,
+        muted: true,
+        preload: 'metadata',
+        showTimeLabel: false,
+        unmuteOnUserTap: true,
+      });
+      if (extraBadges || topBadge) {
+        mediaWrap.querySelector('[data-sy-video-player]')?.insertAdjacentHTML('beforeend', extraBadges || topBadge);
+      }
+    } else if (item.type === 'image') {
+      const gridTiles = mediaWrap.querySelectorAll<HTMLElement>('[data-feed-grid-photo]');
+      if (gridTiles.length > 0) {
+        gridTiles.forEach((tile) => {
+          tile.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            const photoUrl = tile.dataset.feedGridPhoto || safeMediaUrl;
+            openAppMediaModal('image', photoUrl, 'Photo');
+          });
+        });
+      } else {
+        let lastTap = 0;
+        let singleTapTimer: ReturnType<typeof setTimeout> | null = null;
+
+        mediaWrap.addEventListener('dblclick', (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (singleTapTimer) {
+            clearTimeout(singleTapTimer);
+            singleTapTimer = null;
+          }
+          triggerDoubleTapLike();
+        });
+
+        mediaWrap.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const now = Date.now();
+          if (now - lastTap < 270) {
+            if (singleTapTimer) {
+              clearTimeout(singleTapTimer);
+              singleTapTimer = null;
+            }
+            lastTap = 0;
+            triggerDoubleTapLike();
+          } else {
+            lastTap = now;
+            singleTapTimer = setTimeout(() => {
+              singleTapTimer = null;
+              void openPostDetail(item.postId, item.authorUid);
+            }, 280);
+          }
+        });
+      }
+    }
+  }
+
+  let lastCardTap = 0;
+  card.addEventListener('dblclick', (ev) => {
+    const target = ev.target as HTMLElement | null;
+    if (target?.closest('button, a, input, textarea, select, video, [data-feed-reaction-tray], [data-post-media-wrap]')) return;
+    ev.preventDefault();
+    triggerDoubleTapLike();
+  });
+  card.addEventListener('click', (ev) => {
+    const target = ev.target as HTMLElement | null;
+    if (target?.closest('button, a, input, textarea, select, video, [data-feed-reaction-tray], [data-post-media-wrap]')) return;
+    const now = Date.now();
+    if (now - lastCardTap < 280) {
+      lastCardTap = 0;
+      triggerDoubleTapLike();
+    } else {
+      lastCardTap = now;
+    }
+  });
+
+  if (rtdb) {
+    const unsubRx = onValue(ref(rtdb, `post_reactions/${compositeKey}`), (rxSnap) => {
+      const val = (rxSnap.val() as Record<string, string | boolean>) || {};
+      const total = Object.keys(val).length;
+      const myReaction = val[myUid];
+      const countEl = document.getElementById(`feed-like-count-${item.postId}`);
+      const iconEl = document.getElementById(`feed-like-icon-${item.postId}`);
+      const btnEl = document.getElementById(`feed-like-btn-${item.postId}`);
+      if (countEl) countEl.textContent = String(total);
+      if (iconEl && btnEl) {
+        if (myReaction) {
+          const resolvedEmoji = typeof myReaction === 'string' ? myReaction : '❤️';
+          iconEl.textContent = resolvedEmoji;
+          btnEl.dataset.myReaction = resolvedEmoji;
+          btnEl.classList.add('text-rose-500', 'bg-rose-500/15');
+          btnEl.classList.remove('bg-[var(--sy-surface-muted)]');
+        } else {
+          iconEl.innerHTML = '<i class="far fa-heart"></i>';
+          delete btnEl.dataset.myReaction;
+          btnEl.classList.remove('text-rose-500', 'bg-rose-500/15');
+          btnEl.classList.add('bg-[var(--sy-surface-muted)]');
+        }
+      }
+    });
+    appState.listeners.register(`feed:rx:${compositeKey}`, unsubRx);
+  }
+
+  return card;
+}
+
+export function appendFeedCards(container: HTMLElement, items: EnrichedFeedPost[], myUid: string): void {
+  ensureOutsidePostReactionCloseBound();
+  const hiddenSet = readHiddenPostIds();
+  const frag = document.createDocumentFragment();
+  items.forEach((item) => {
+    if (hiddenSet.has(item.postId)) return;
+    frag.appendChild(buildFeedCardElement(item, myUid));
+  });
+  container.appendChild(frag);
+}
+
+export function prependFeedCard(container: HTMLElement, item: EnrichedFeedPost, myUid: string): void {
+  ensureOutsidePostReactionCloseBound();
+  const hiddenSet = readHiddenPostIds();
+  if (hiddenSet.has(item.postId)) return;
+  if (container.querySelector('.fa-newspaper')) {
+    container.innerHTML = '';
+  }
+  const existing = container.querySelector(`[data-feed-item-id="${item.postId}"]`);
+  existing?.remove();
+  const card = buildFeedCardElement(item, myUid);
+  container.prepend(card);
+}
+
+export async function loadHomeFeed(forceRefresh = false): Promise<void> {
+  const container = document.getElementById('home-feed-container');
+  const myUid = appState.myData?.uid;
+  if (!container || !myUid) return;
+
+  subscribeMyFollowsRealtime(myUid);
+  const currentToken = ++homeFeedLoadToken;
+
+  if (!feedInitialised || forceRefresh) {
+    container.innerHTML = `<div class="py-10 text-center text-xs font-bold text-[var(--sy-text-muted)]"><i class="fas fa-spinner fa-spin mr-1.5"></i> Loading feed...</div>`;
+  }
+
+  try {
+    const now = Date.now();
+    const useCache =
+      !forceRefresh && cachedFeedComplete && cachedFeedPosts && now - cachedFeedAt < FEED_CACHE_TTL_MS;
+
+    let contactSet: Set<string>;
+    let snap: Awaited<ReturnType<typeof get>> | null = null;
+
+    if (useCache && cachedFeedPosts) {
+      contactSet = await fetchActiveContactUidSet(myUid);
+      if (currentToken !== homeFeedLoadToken) return;
+      feedInitialised = true;
+      appState.listeners.unregisterByPrefix('feed:rx:');
+      const visibleCached = cachedFeedPosts.filter((p) => canViewerAccessPostVisibility(p, myUid, contactSet));
+      if (visibleCached.length === 0) {
+        container.innerHTML = `
+          <div class="text-center py-14 px-6 bg-[var(--sy-surface)] border border-[var(--sy-border)] rounded-2xl space-y-2">
+            <i class="fas fa-newspaper text-2xl text-blue-500"></i>
+            <p class="text-sm font-black">No posts yet</p>
+            <p class="text-xs text-[var(--sy-text-secondary)]">Create the first post or reel to share with the community.</p>
+          </div>`;
+        return;
+      }
+      container.innerHTML = '';
+      appendFeedCards(container, visibleCached, myUid);
+      setupVideoViewportObserver();
+      return;
+    }
+
+    [contactSet, snap] = await Promise.all([
+      fetchActiveContactUidSet(myUid),
+      get(rtdbQuery(ref(rtdb, 'posts'), limitToLast(45))),
+    ]);
+    if (currentToken !== homeFeedLoadToken) return;
+
+    feedInitialised = true;
+    appState.listeners.unregisterByPrefix('feed:rx:');
+
+    if (!snap.exists()) {
+      cachedFeedPosts = [];
+      cachedFeedComplete = true;
+      cachedFeedAt = Date.now();
+      container.innerHTML = `
+        <div class="text-center py-14 px-6 bg-[var(--sy-surface)] border border-[var(--sy-border)] rounded-2xl space-y-2">
+          <i class="fas fa-newspaper text-2xl text-blue-500"></i>
+          <p class="text-sm font-black">No posts yet</p>
+          <p class="text-xs text-[var(--sy-text-secondary)]">Create the first post or reel to share with the community.</p>
+        </div>`;
+      return;
+    }
+
+    const candidates = parseCandidatePosts(snap.val() as Record<string, Record<string, Partial<PostRecord>>>, 45)
+      .filter((p) => canViewerAccessPostVisibility(p, myUid, contactSet))
+      .slice(0, 30);
+    if (candidates.length === 0) {
+      cachedFeedPosts = [];
+      cachedFeedComplete = true;
+      cachedFeedAt = Date.now();
+      container.innerHTML = `
+        <div class="text-center py-14 px-6 bg-[var(--sy-surface)] border border-[var(--sy-border)] rounded-2xl space-y-2">
+          <i class="fas fa-newspaper text-2xl text-blue-500"></i>
+          <p class="text-sm font-black">No posts yet</p>
+          <p class="text-xs text-[var(--sy-text-secondary)]">Create the first post or reel to share with the community.</p>
+        </div>`;
+      return;
+    }
+
+    // Phase 1: Immediately enrich & render the first 5 posts for instant Home Feed paint
+    const initialRaw = candidates.slice(0, INITIAL_HOME_FEED_BATCH);
+    const remainingRaw = candidates.slice(INITIAL_HOME_FEED_BATCH);
+
+    const initialEnriched = rankAndSortFeed(await enrichPostBatch(initialRaw));
+    if (currentToken !== homeFeedLoadToken) return;
+
+    container.innerHTML = '';
+    appendFeedCards(container, initialEnriched, myUid);
+    setupVideoViewportObserver();
+
+    const collected: EnrichedFeedPost[] = [...initialEnriched];
+    cachedFeedPosts = collected;
+    cachedFeedComplete = remainingRaw.length === 0;
+    cachedFeedAt = Date.now();
+
+    // Phase 2: Gently load remaining posts in background chunks without blocking initial interaction
+    if (remainingRaw.length > 0) {
+      void (async () => {
+        for (let i = 0; i < remainingRaw.length; i += HOME_FEED_CHUNK_SIZE) {
+          await new Promise((r) => setTimeout(r, 85));
+          if (currentToken !== homeFeedLoadToken) return;
+          const chunk = remainingRaw.slice(i, i + HOME_FEED_CHUNK_SIZE);
+          const enrichedChunk = rankAndSortFeed(await enrichPostBatch(chunk));
+          if (currentToken !== homeFeedLoadToken) return;
+
+          collected.push(...enrichedChunk);
+          cachedFeedPosts = collected;
+          cachedFeedAt = Date.now();
+          appendFeedCards(container, enrichedChunk, myUid);
+          setupVideoViewportObserver();
+        }
+        if (currentToken === homeFeedLoadToken) {
+          cachedFeedComplete = true;
+          cachedFeedAt = Date.now();
+        }
+      })();
+    }
+  } catch (err) {
+    console.error('Load home feed error:', err);
+    container.innerHTML = `<p class="text-center text-xs text-red-500 py-8">Failed to load feed. Pull down to refresh.</p>`;
+  }
+}
+
+export async function togglePostReaction(
+  postId: string,
+  authorUid: string,
+  emoji = '❤️',
+  anchorBtn?: HTMLElement | null,
+  onlyAdd = false,
+): Promise<void> {
+  if (!requireOnline()) return;
+  const uid = appState.myData?.uid;
+  if (!uid) return;
+
+  const targetBtn = anchorBtn || document.getElementById(`feed-like-btn-${postId}`);
+  const currentLocal = targetBtn?.dataset.myReaction || '';
+  if (onlyAdd || currentLocal !== emoji) {
+    spawnFloatingReactionBurst(targetBtn, emoji);
+  }
+
+  if (!rtdb) return;
+  const rxRef = ref(rtdb, `post_reactions/${authorUid}_${postId}/${uid}`);
+  const existing = await get(rxRef);
+  if (existing.exists() && existing.val() === emoji) {
+    if (!onlyAdd) {
+      await remove(rxRef);
+    }
+  } else {
+    await set(rxRef, emoji);
+    const postMeta = appState.postsRegistry[`${authorUid}_${postId}`];
+    recordFeedInteraction({
+      postId,
+      authorUid,
+      caption: postMeta?.caption,
+      type: postMeta?.isReel ? 'reel' : postMeta?.type,
+      weight: 3,
+    });
+    if (authorUid !== uid) {
+      void pushAppNotification({
+        recipientUid: authorUid,
+        type: 'reaction',
+        title: 'Post Reaction',
+        body: `${appState.myData?.name || 'Someone'} reacted ${emoji} to your post.`,
+        targetId: `post:${authorUid}:${postId}`,
+      });
+    }
+  }
+}
+
+export function openPostReactionPicker(event: Event, postId: string, _authorUid: string): void {
+  event.preventDefault();
+  event.stopPropagation();
+  closeAllPostReactionPickers();
+  document.getElementById(`feed-reaction-tray-${postId}`)?.classList.remove('hidden');
+}
+
+function revokeSelectedPostUrls(): void {
+  selectedPostObjectUrls.forEach((url) => {
+    try {
+      URL.revokeObjectURL(url);
+    } catch {
+      // ignore
+    }
+  });
+  selectedPostObjectUrls = [];
+}
+
+export function updateCreatePostSubmitState(): void {
+  const capEl = document.getElementById('create-post-caption') as HTMLTextAreaElement | null;
+  const counterEl = document.getElementById('create-post-char-count');
+  const btn = document.getElementById('btn-publish-post') as HTMLButtonElement | null;
+  const caption = capEl?.value ?? '';
+  if (counterEl) {
+    counterEl.textContent = `${caption.length}/${CREATE_POST_MAX_CAPTION}`;
+  }
+  const canPost = isCreatePostSubmittable({
+    mode: activeCreateMode,
+    caption,
+    fileCount: selectedPostFiles.length,
+    pollQuestion: pollDraftEnabled ? pollDraftQuestion : '',
+    pollOptions: pollDraftEnabled ? pollDraftOptions : [],
+  });
+  if (btn) {
+    btn.disabled = !canPost;
+  }
+}
+
+function renderCreatePostBadges(): void {
+  const box = document.getElementById('create-post-active-badges');
+  if (!box) return;
+  const chips: string[] = [];
+  if (selectedPostFeeling) {
+    const feelingMeta = getPostFeelingMeta(selectedPostFeeling);
+    chips.push(`
+      <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-500/12 text-amber-500 text-[10px] font-bold">
+        <i class="${escapeHtml(feelingMeta.icon)} text-[10px]"></i>
+        <span>Feeling ${escapeHtml(feelingMeta.label)}</span>
+        <button type="button" onclick="clearCreatePostFeeling()" aria-label="Remove feeling" class="hover:opacity-75 ml-0.5"><i class="fas fa-times text-[9px]"></i></button>
+      </span>`);
+  }
+  if (selectedPostLocation) {
+    chips.push(`
+      <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-500/12 text-rose-500 text-[10px] font-bold">
+        <i class="fas fa-map-marker-alt text-[9px]"></i>
+        <span class="truncate max-w-[140px]">${escapeHtml(selectedPostLocation)}</span>
+        <button type="button" onclick="clearCreatePostLocation()" aria-label="Remove location" class="hover:opacity-75 ml-0.5"><i class="fas fa-times text-[9px]"></i></button>
+      </span>`);
+  }
+  if (pollDraftEnabled && pollDraftQuestion.trim()) {
+    chips.push(`
+      <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-500/12 text-blue-500 text-[10px] font-bold">
+        <i class="fas fa-poll text-[9px]"></i>
+        <span>Poll Active</span>
+        <button type="button" onclick="clearCreatePostPoll()" aria-label="Remove poll" class="hover:opacity-75 ml-0.5"><i class="fas fa-times text-[9px]"></i></button>
+      </span>`);
+  }
+  box.innerHTML = chips.join('');
+  box.classList.toggle('hidden', chips.length === 0);
+}
+
+function renderReelAudioTrackSelector(): void {
+  const wrap = document.getElementById('create-post-reel-audio-list');
+  if (!wrap) return;
+  wrap.innerHTML = REEL_AUDIO_PRESETS.map((track) => {
+    const active = selectedReelAudio?.id === track.id;
+    return `
+      <button type="button" onclick="selectCreatePostReelAudio('${escapeHtml(track.id)}')" class="shrink-0 px-3 py-2 rounded-xl border text-left transition ${
+        active
+          ? 'border-blue-500 bg-blue-600/12 text-blue-500'
+          : 'border-[var(--sy-border)] bg-[var(--sy-bg)] text-[var(--sy-text-secondary)] hover:bg-[var(--sy-surface-muted)]'
+      }">
+        <p class="text-[11px] font-extrabold truncate"><i class="fas fa-music mr-1 text-[10px]"></i>${escapeHtml(track.title)}</p>
+        <p class="text-[9px] text-[var(--sy-text-muted)] font-semibold">${escapeHtml(track.artist || 'Syphra')} • ${escapeHtml(track.bpmHint)}</p>
+      </button>`;
+  }).join('');
+}
+
+export function selectCreatePostReelAudio(trackId: string): void {
+  const track = REEL_AUDIO_PRESETS.find((t) => t.id === trackId) || REEL_AUDIO_PRESETS[0];
+  selectedReelAudio = track;
+  renderReelAudioTrackSelector();
+}
+
+function renderCreatePostToolPanel(): void {
+  const panel = document.getElementById('create-post-tool-panel');
+  document.querySelectorAll<HTMLButtonElement>('[data-post-tool]').forEach((btn) => {
+    const isAct = btn.dataset.postTool === activeCreateTool;
+    btn.classList.toggle('bg-blue-600/15', isAct);
+    btn.classList.toggle('ring-1', isAct);
+    btn.classList.toggle('ring-blue-500/40', isAct);
+  });
+
+  if (!panel) return;
+  if (!activeCreateTool) {
+    panel.innerHTML = '';
+    panel.classList.add('hidden');
+    return;
+  }
+
+  panel.classList.remove('hidden');
+
+  if (activeCreateTool === 'emoji') {
+    panel.innerHTML = `
+      <div class="p-2.5 rounded-2xl bg-[var(--sy-bg)] border border-[var(--sy-border)]">
+        <div class="flex items-center justify-between mb-2">
+          <span class="text-[10px] font-extrabold uppercase tracking-wider text-[var(--sy-text-muted)]">Insert Emoji</span>
+          <button type="button" onclick="toggleCreatePostTool('emoji')" class="text-[10px] font-bold text-[var(--sy-text-muted)] hover:text-[var(--sy-text)]">Close</button>
+        </div>
+        <div class="grid grid-cols-8 gap-1">
+          ${POST_EMOJI_CHOICES.map((e) => `<button type="button" onclick="insertPostEmoji('${e}')" class="h-8 rounded-lg hover:bg-[var(--sy-surface-muted)] text-base flex items-center justify-center transition active:scale-110">${e}</button>`).join('')}
+        </div>
+      </div>`;
+    return;
+  }
+
+  if (activeCreateTool === 'feeling') {
+    panel.innerHTML = `
+      <div class="p-2.5 rounded-2xl bg-[var(--sy-bg)] border border-[var(--sy-border)] space-y-2">
+        <div class="flex items-center justify-between">
+          <span class="text-[10px] font-extrabold uppercase tracking-wider text-[var(--sy-text-muted)]">How are you feeling?</span>
+          <div class="flex items-center gap-2">
+            ${selectedPostFeeling ? '<button type="button" onclick="clearCreatePostFeeling()" class="text-[10px] font-bold text-rose-500">Clear</button>' : ''}
+            <button type="button" onclick="toggleCreatePostTool('feeling')" class="text-[10px] font-bold text-[var(--sy-text-muted)]">Close</button>
+          </div>
+        </div>
+        <div class="grid grid-cols-3 gap-1.5">
+          ${POST_FEELING_OPTIONS.map((f) => {
+            const active = stripFeelingEmoji(selectedPostFeeling).toLowerCase() === f.label.toLowerCase();
+            return `<button type="button" onclick="selectCreatePostFeeling('${escapeHtml(f.label)}')" class="px-2 py-2 rounded-xl border text-[11px] font-bold flex items-center gap-1.5 transition ${
+              active ? 'border-blue-500 bg-blue-600/12 text-blue-500' : 'border-[var(--sy-border)] bg-[var(--sy-surface)] hover:bg-[var(--sy-surface-muted)]'
+            }"><i class="${escapeHtml(f.icon)} text-xs w-4 text-center shrink-0"></i><span class="truncate">${escapeHtml(f.label)}</span></button>`;
+          }).join('')}
+        </div>
+      </div>`;
+    return;
+  }
+
+  if (activeCreateTool === 'location') {
+    panel.innerHTML = `
+      <div class="p-2.5 rounded-2xl bg-[var(--sy-bg)] border border-[var(--sy-border)] space-y-2">
+        <div class="flex items-center justify-between">
+          <span class="text-[10px] font-extrabold uppercase tracking-wider text-[var(--sy-text-muted)]">Add Location</span>
+          <div class="flex items-center gap-2">
+            ${selectedPostLocation ? '<button type="button" onclick="clearCreatePostLocation()" class="text-[10px] font-bold text-rose-500">Clear</button>' : ''}
+            <button type="button" onclick="toggleCreatePostTool('location')" class="text-[10px] font-bold text-[var(--sy-text-muted)]">Close</button>
+          </div>
+        </div>
+        <div class="flex gap-1.5">
+          <input id="create-post-location-input" type="text" value="${escapeHtml(selectedPostLocation)}" placeholder="Type a city or place..." class="flex-1 px-3 py-2 rounded-xl bg-[var(--sy-surface)] border border-[var(--sy-border)] text-xs font-semibold outline-none focus:border-blue-500">
+          <button type="button" id="btn-apply-post-location" class="px-3 py-2 rounded-xl bg-blue-600 text-white text-[11px] font-bold shrink-0">Apply</button>
+        </div>
+        <div class="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
+          ${POPULAR_LOCATIONS.map(
+            (loc) => `<button type="button" onclick="selectCreatePostLocation('${escapeHtml(loc)}')" class="px-2.5 py-1 rounded-full border border-[var(--sy-border)] bg-[var(--sy-surface)] hover:border-blue-500 text-[10px] font-bold transition">${escapeHtml(loc)}</button>`,
+          ).join('')}
+        </div>
+      </div>`;
+    const locInput = document.getElementById('create-post-location-input') as HTMLInputElement | null;
+    document.getElementById('btn-apply-post-location')?.addEventListener('click', () => {
+      const v = locInput?.value.trim() || '';
+      if (v) selectCreatePostLocation(v);
+    });
+    return;
+  }
+
+  if (activeCreateTool === 'poll') {
+    pollDraftEnabled = true;
+    panel.innerHTML = `
+      <div class="p-3 rounded-2xl bg-[var(--sy-bg)] border border-[var(--sy-border)] space-y-2">
+        <div class="flex items-center justify-between">
+          <span class="text-[10px] font-extrabold uppercase tracking-wider text-blue-500"><i class="fas fa-poll mr-1"></i>Create Poll</span>
+          <button type="button" onclick="clearCreatePostPoll()" class="text-[10px] font-bold text-rose-500">Remove Poll</button>
+        </div>
+        <input id="create-post-poll-question" type="text" maxlength="140" value="${escapeHtml(pollDraftQuestion)}" placeholder="Ask a question..." class="w-full px-3 py-2 rounded-xl bg-[var(--sy-surface)] border border-[var(--sy-border)] text-xs font-bold outline-none focus:border-blue-500">
+        <div class="space-y-1.5">
+          ${pollDraftOptions
+            .map(
+              (opt, idx) => `
+              <div class="flex items-center gap-1.5">
+                <input data-poll-draft-idx="${idx}" type="text" maxlength="60" value="${escapeHtml(opt)}" placeholder="Option ${idx + 1}" class="flex-1 px-3 py-1.5 rounded-xl bg-[var(--sy-surface)] border border-[var(--sy-border)] text-xs font-semibold outline-none focus:border-blue-500">
+                ${
+                  pollDraftOptions.length > 2
+                    ? `<button type="button" onclick="removeCreatePostPollOption(${idx})" aria-label="Remove option" class="w-7 h-7 rounded-lg bg-rose-500/10 text-rose-500 text-xs flex items-center justify-center shrink-0"><i class="fas fa-times"></i></button>`
+                    : ''
+                }
+              </div>`,
+            )
+            .join('')}
+        </div>
+        ${
+          pollDraftOptions.length < 4
+            ? `<button type="button" onclick="addCreatePostPollOption()" class="w-full py-1.5 rounded-xl border border-dashed border-[var(--sy-border)] text-[11px] font-bold text-blue-500 hover:bg-blue-600/5">+ Add Option</button>`
+            : ''
+        }
+      </div>`;
+
+    const qInput = document.getElementById('create-post-poll-question') as HTMLInputElement | null;
+    qInput?.addEventListener('input', () => {
+      pollDraftQuestion = qInput.value;
+      renderCreatePostBadges();
+      updateCreatePostSubmitState();
+    });
+    panel.querySelectorAll<HTMLInputElement>('[data-poll-draft-idx]').forEach((el) => {
+      el.addEventListener('input', () => {
+        const idx = Number(el.dataset.pollDraftIdx);
+        if (Number.isInteger(idx) && idx >= 0 && idx < pollDraftOptions.length) {
+          pollDraftOptions[idx] = el.value;
+          updateCreatePostSubmitState();
+        }
+      });
+    });
+    updateCreatePostSubmitState();
+  }
+}
+
+export function toggleCreatePostTool(tool: 'emoji' | 'feeling' | 'location' | 'poll'): void {
+  activeCreateTool = activeCreateTool === tool ? null : tool;
+  if (tool === 'poll' && activeCreateTool === 'poll') {
+    pollDraftEnabled = true;
+  }
+  renderCreatePostToolPanel();
+}
+
+export function insertPostEmoji(emoji: string): void {
+  const capEl = document.getElementById('create-post-caption') as HTMLTextAreaElement | null;
+  if (!capEl) return;
+  const start = capEl.selectionStart ?? capEl.value.length;
+  const end = capEl.selectionEnd ?? capEl.value.length;
+  const nextVal = capEl.value.slice(0, start) + emoji + capEl.value.slice(end);
+  capEl.value = nextVal.slice(0, CREATE_POST_MAX_CAPTION);
+  const caret = Math.min(capEl.value.length, start + emoji.length);
+  capEl.focus();
+  try {
+    capEl.setSelectionRange(caret, caret);
+  } catch {
+    // ignore
+  }
+  updateCreatePostSubmitState();
+}
+
+export function selectCreatePostFeeling(val: string): void {
+  selectedPostFeeling = stripFeelingEmoji(val);
+  activeCreateTool = null;
+  renderCreatePostBadges();
+  renderCreatePostToolPanel();
+}
+
+export function clearCreatePostFeeling(): void {
+  selectedPostFeeling = '';
+  renderCreatePostBadges();
+  if (activeCreateTool === 'feeling') renderCreatePostToolPanel();
+}
+
+export function selectCreatePostLocation(val: string): void {
+  selectedPostLocation = val.trim().slice(0, 80);
+  activeCreateTool = null;
+  renderCreatePostBadges();
+  renderCreatePostToolPanel();
+}
+
+export function clearCreatePostLocation(): void {
+  selectedPostLocation = '';
+  renderCreatePostBadges();
+  if (activeCreateTool === 'location') renderCreatePostToolPanel();
+}
+
+export function addCreatePostPollOption(): void {
+  if (pollDraftOptions.length >= 4) return;
+  pollDraftOptions.push('');
+  renderCreatePostToolPanel();
+}
+
+export function removeCreatePostPollOption(idx: number): void {
+  if (pollDraftOptions.length <= 2) return;
+  pollDraftOptions.splice(idx, 1);
+  renderCreatePostToolPanel();
+  updateCreatePostSubmitState();
+}
+
+export function clearCreatePostPoll(): void {
+  pollDraftEnabled = false;
+  pollDraftQuestion = '';
+  pollDraftOptions = ['', ''];
+  if (activeCreateTool === 'poll') activeCreateTool = null;
+  renderCreatePostBadges();
+  renderCreatePostToolPanel();
+  updateCreatePostSubmitState();
+}
+
+function renderCreatePostMediaPreview(): void {
+  const preview = document.getElementById('create-post-media-preview');
+  const clearBtn = document.getElementById('btn-clear-post-media');
+  const addMoreBtn = document.getElementById('btn-add-more-photos');
+  const chooseBtnLabel = document.getElementById('create-post-choose-label');
+  const thumbSec = document.getElementById('video-thumbnail-section');
+
+  if (chooseBtnLabel) {
+    if (activeCreateMode === 'image') {
+      chooseBtnLabel.textContent = selectedPostFiles.length > 0 ? 'Replace Photos' : 'Select Photos';
+    } else if (activeCreateMode === 'reel') {
+      chooseBtnLabel.textContent = selectedPostFiles.length > 0 ? 'Replace Reel' : 'Select 9:16 Video';
+    } else {
+      chooseBtnLabel.textContent = selectedPostFiles.length > 0 ? 'Replace Video' : 'Select Video';
+    }
+  }
+
+  clearBtn?.classList.toggle('hidden', selectedPostFiles.length === 0);
+  addMoreBtn?.classList.toggle(
+    'hidden',
+    !(activeCreateMode === 'image' && selectedPostFiles.length > 0 && selectedPostFiles.length < CREATE_POST_MAX_PHOTOS),
+  );
+
+  if (!preview) {
+    updateCreatePostSubmitState();
+    return;
+  }
+
+  revokeSelectedPostUrls();
+  clearSyphraVideoContainer(preview);
+
+  if (selectedPostFiles.length === 0) {
+    preview.innerHTML = '';
+    preview.classList.add('hidden');
+    thumbSec?.classList.add('hidden');
+    updateCreatePostSubmitState();
+    return;
+  }
+
+  preview.classList.remove('hidden');
+
+  if (selectedPostMediaKind === 'video') {
+    const file = selectedPostFiles[0];
+    const objUrl = URL.createObjectURL(file);
+    selectedPostObjectUrls.push(objUrl);
+
+    const isReel = activeCreateMode === 'reel';
+    thumbSec?.classList.toggle('hidden', isReel);
+
+    const vidEl = mountSyphraVideoPlayer(preview, {
+      src: objUrl,
+      videoId: 'create-post-preview-video',
+      videoClass: isReel
+        ? 'block w-full h-full object-cover'
+        : 'block w-auto max-w-full max-h-[260px] object-contain',
+      wrapperClass: isReel
+        ? 'sy-reel-stage-9x16 w-[180px] mx-auto rounded-2xl overflow-hidden bg-zinc-950'
+        : 'w-fit max-w-full mx-auto rounded-2xl',
+      muted: false,
+      loop: isReel,
+      preload: 'metadata',
+    });
+
+    if (vidEl && !isReel) {
+      vidEl.addEventListener(
+        'loadeddata',
+        async () => {
+          try {
+            if (vidEl.duration > 1) vidEl.currentTime = Math.min(1, vidEl.duration / 2);
+            selectedPostVideoThumb = await captureVideoThumbnail(vidEl);
+            const thumbBox = document.getElementById('thumbnail-preview-container');
+            if (thumbBox && selectedPostVideoThumb) {
+              thumbBox.innerHTML = `<img src="${escapeHtml(selectedPostVideoThumb)}" alt="" class="w-full h-full object-cover">`;
+            }
+          } catch {
+            // ignore
+          }
+        },
+        { once: true },
+      );
+    }
+    updateCreatePostSubmitState();
+    return;
+  }
+
+  thumbSec?.classList.add('hidden');
+  const isSingle = selectedPostFiles.length === 1;
+  preview.innerHTML = `
+    <div id="create-post-photo-grid" class="${isSingle ? 'grid grid-cols-1 w-full' : 'grid grid-cols-2 gap-1.5 w-full'}">
+      ${selectedPostFiles
+        .map((f, idx) => {
+          const objUrl = URL.createObjectURL(f);
+          selectedPostObjectUrls.push(objUrl);
+          return `
+            <div class="relative rounded-xl overflow-hidden border border-[var(--sy-border)] ${isSingle ? 'max-h-[260px]' : 'aspect-square'}">
+              <img src="${escapeHtml(objUrl)}" alt="" data-post-preview-idx="${idx}" class="w-full h-full ${isSingle ? 'max-h-[260px] object-contain' : 'object-cover'} block cursor-pointer">
+              <button type="button" onclick="removeCreatePostPhotoAt(${idx})" aria-label="Remove photo" class="absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-black/70 text-white text-[10px] flex items-center justify-center shadow hover:bg-red-600 transition">
+                <i class="fas fa-times"></i>
+              </button>
+            </div>`;
+        })
+        .join('')}
+    </div>`;
+
+  preview.querySelectorAll<HTMLImageElement>('img[data-post-preview-idx]').forEach((img) => {
+    img.addEventListener('click', () => {
+      openAppMediaModal('image', img.src, 'Photo Preview');
+    });
+  });
+
+  updateCreatePostSubmitState();
+}
+
+export function removeCreatePostPhotoAt(idx: number): void {
+  if (idx < 0 || idx >= selectedPostFiles.length) return;
+  selectedPostFiles.splice(idx, 1);
+  if (selectedPostFiles.length === 0) {
+    selectedPostMediaKind = null;
+  }
+  renderCreatePostMediaPreview();
+}
+
+export function setCreatePostMode(mode: 'text' | 'image' | 'video' | 'reel'): void {
+  const prevKind = selectedPostMediaKind;
+  activeCreateMode = mode;
+
+  const titleEl = document.getElementById('create-post-title');
+  if (titleEl) titleEl.textContent = CREATE_POST_TITLES[mode];
+
+  document.querySelectorAll<HTMLButtonElement>('[data-create-mode]').forEach((btn) => {
+    const active = btn.dataset.createMode === mode;
+    btn.className = active
+      ? 'py-2 rounded-xl bg-blue-600 text-white flex items-center justify-center gap-1.5 transition'
+      : 'py-2 rounded-xl text-[var(--sy-text-secondary)] flex items-center justify-center gap-1.5 transition';
+  });
+
+  const chooseIcon = document.getElementById('create-post-choose-icon');
+  if (chooseIcon) {
+    chooseIcon.className =
+      mode === 'reel'
+        ? 'fas fa-clapperboard text-blue-500'
+        : mode === 'video'
+          ? 'fas fa-film text-blue-500'
+          : 'fas fa-images text-blue-500';
+  }
+
+  if (mode === 'text' || (mode === 'image' && prevKind === 'video') || ((mode === 'video' || mode === 'reel') && prevKind === 'image')) {
+    if (selectedPostFiles.length > 0 && mode !== 'text') {
+      clearCreatePostMedia();
+    }
+  }
+
+  const mediaBox = document.getElementById('create-post-media-box');
+  mediaBox?.classList.toggle('hidden', mode === 'text');
+
+  const reelAudioBox = document.getElementById('create-post-reel-audio-box');
+  reelAudioBox?.classList.toggle('hidden', mode !== 'reel');
+  if (mode === 'reel') {
+    if (!selectedReelAudio) selectedReelAudio = REEL_AUDIO_PRESETS[0];
+    renderReelAudioTrackSelector();
+  }
+
+  renderCreatePostMediaPreview();
+}
+
+export function clearCreatePostMedia(): void {
+  selectedPostFiles = [];
+  selectedPostVideoThumb = '';
+  selectedPostMediaKind = null;
+  revokeSelectedPostUrls();
+
+  const preview = document.getElementById('create-post-media-preview');
+  if (preview) {
+    clearSyphraVideoContainer(preview);
+    preview.innerHTML = '';
+    preview.classList.add('hidden');
+  }
+  const thumbBox = document.getElementById('thumbnail-preview-container');
+  if (thumbBox) thumbBox.innerHTML = '';
+  document.getElementById('btn-clear-post-media')?.classList.add('hidden');
+  document.getElementById('btn-add-more-photos')?.classList.add('hidden');
+  document.getElementById('video-thumbnail-section')?.classList.add('hidden');
+  updateCreatePostSubmitState();
+}
+
+let createPostViewportCleanup: (() => void) | null = null;
+
+function bindCreatePostViewportSync(): void {
+  createPostViewportCleanup?.();
+  const page = document.getElementById('sheet-create-post');
+  const vv = typeof window !== 'undefined' ? window.visualViewport : null;
+  if (!page || !vv) return;
+
+  const sync = () => {
+    if (page.classList.contains('hidden')) return;
+    page.style.height = `${Math.round(vv.height)}px`;
+    page.style.top = `${Math.round(vv.offsetTop)}px`;
+    page.style.bottom = 'auto';
+  };
+
+  vv.addEventListener('resize', sync);
+  vv.addEventListener('scroll', sync);
+  sync();
+
+  createPostViewportCleanup = () => {
+    vv.removeEventListener('resize', sync);
+    vv.removeEventListener('scroll', sync);
+    page.style.height = '';
+    page.style.top = '';
+    page.style.bottom = '';
+  };
+}
+
+export function closeCreatePostPage(): void {
+  const page = document.getElementById('sheet-create-post');
+  toggleCreatePostPrivacyMenu(false);
+  const preview = document.getElementById('create-post-media-preview');
+  preview?.querySelectorAll<HTMLVideoElement>('video').forEach((v) => v.pause());
+  createPostViewportCleanup?.();
+  createPostViewportCleanup = null;
+  page?.classList.add('hidden');
+  if (!appState.isDrawerOpen && !document.querySelector('[data-bottom-sheet]:not(.hidden)')) {
+    document.body.classList.remove('overflow-hidden');
+  }
+}
+
+export async function openPostSelectorModal(initialMode: 'text' | 'image' | 'video' | 'reel' = 'text'): Promise<void> {
+  const check = await isFeatureAllowed('post');
+  if (!check.allowed) {
+    showToast(check.msg || 'Posting is currently disabled.', 'warning');
+    return;
+  }
+
+  clearCreatePostMedia();
+  selectedPostFeeling = '';
+  selectedPostLocation = '';
+  activeCreateTool = null;
+  pollDraftEnabled = false;
+  pollDraftQuestion = '';
+  pollDraftOptions = ['', ''];
+  selectedReelAudio = REEL_AUDIO_PRESETS[0];
+  toggleCreatePostPrivacyMenu(false);
+
+  const authorPfp = document.getElementById('create-post-author-pfp') as HTMLImageElement | null;
+  const authorName = document.getElementById('create-post-author-name');
+  if (authorPfp) {
+    authorPfp.src = sanitizeUrl(appState.myData?.pfp, buildAvatarFallback(appState.myData?.name));
+  }
+  if (authorName) {
+    authorName.textContent = appState.myData?.name || 'Syphra User';
+  }
+
+  const capEl = document.getElementById('create-post-caption') as HTMLTextAreaElement | null;
+  if (capEl) {
+    capEl.value = '';
+    const firstName = (appState.myData?.name || 'Friend').split(' ')[0];
+    capEl.placeholder = `What's on your mind, ${firstName}?`;
+  }
+  document.getElementById('post-upload-progress-wrap')?.classList.add('hidden');
+  syncPostVisibilityPickerUi(appState.createPostVisibility);
+  renderCreatePostBadges();
+  renderCreatePostToolPanel();
+  setCreatePostMode(initialMode);
+  updateCreatePostSubmitState();
+
+  const page = document.getElementById('sheet-create-post');
+  page?.classList.remove('hidden');
+  document.body.classList.add('overflow-hidden');
+  const scrollBody = document.getElementById('create-post-scroll-body');
+  if (scrollBody) scrollBody.scrollTop = 0;
+  bindCreatePostViewportSync();
+}
+
+export function triggerPostMediaPicker(appendMode = false): void {
+  const input = document.getElementById('post-file-input') as HTMLInputElement | null;
+  if (!input) return;
+  input.dataset.appendMode = appendMode ? 'true' : 'false';
+  input.multiple = activeCreateMode === 'image';
+  input.accept =
+    activeCreateMode === 'image'
+      ? 'image/*'
+      : activeCreateMode === 'video' || activeCreateMode === 'reel'
+        ? 'video/*'
+        : 'image/*,video/*';
+  input.click();
+}
+
+export function handlePostFileSelected(event: Event): void {
+  const input = event.target as HTMLInputElement;
+  const fileList = Array.from(input.files || []);
+  input.value = '';
+  if (fileList.length === 0) return;
+
+  const isAppend = input.dataset.appendMode === 'true' && activeCreateMode === 'image';
+  input.dataset.appendMode = 'false';
+
+  const firstFile = fileList[0];
+  const isVideo = firstFile.type.startsWith('video/');
+
+  if (isVideo) {
+    selectedPostFiles = [firstFile];
+    selectedPostVideoThumb = '';
+    selectedPostMediaKind = 'video';
+    if (activeCreateMode === 'image' || activeCreateMode === 'text') {
+      activeCreateMode = 'video';
+      const titleEl = document.getElementById('create-post-title');
+      if (titleEl) titleEl.textContent = CREATE_POST_TITLES.video;
+    }
+    renderCreatePostMediaPreview();
+    return;
+  }
+
+  const imageFiles = fileList.filter((f) => f.type.startsWith('image/'));
+  if (imageFiles.length === 0) return;
+
+  selectedPostMediaKind = 'image';
+  selectedPostVideoThumb = '';
+  const merged = isAppend ? [...selectedPostFiles, ...imageFiles] : imageFiles;
+  if (merged.length > CREATE_POST_MAX_PHOTOS) {
+    showToast(`Maximum ${CREATE_POST_MAX_PHOTOS} photos allowed per post.`, 'info');
+  }
+  selectedPostFiles = merged.slice(0, CREATE_POST_MAX_PHOTOS);
+
+  if (activeCreateMode !== 'image') {
+    setCreatePostMode('image');
+    return;
+  }
+  renderCreatePostMediaPreview();
+}
+
+export function setupPostMediaHelpers(): void {
+  registerCustomSelectHandler('post-visibility-select', (value) => {
+    syncPostVisibilityPickerUi(value);
+  });
+  syncPostVisibilityPickerUi(appState.createPostVisibility);
+
+  document.querySelectorAll<HTMLButtonElement>('[data-create-mode]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const m = btn.dataset.createMode as 'text' | 'image' | 'video' | 'reel' | undefined;
+      if (m) setCreatePostMode(m);
+    });
+  });
+
+  const capEl = document.getElementById('create-post-caption') as HTMLTextAreaElement | null;
+  capEl?.addEventListener('input', () => {
+    if (capEl.value.length > CREATE_POST_MAX_CAPTION) {
+      capEl.value = capEl.value.slice(0, CREATE_POST_MAX_CAPTION);
+    }
+    updateCreatePostSubmitState();
+  });
+
+  document.getElementById('post-file-input')?.addEventListener('change', handlePostFileSelected);
+  attachAutoGrowTextarea('pd-comment-input', 110);
+
+  document.getElementById('btn-auto-thumbnail')?.addEventListener('click', async () => {
+    const vidEl = document.getElementById('create-post-preview-video') as HTMLVideoElement | null;
+    if (!vidEl) return;
+    selectedPostVideoThumb = await captureVideoThumbnail(vidEl);
+    const thumbBox = document.getElementById('thumbnail-preview-container');
+    if (thumbBox && selectedPostVideoThumb) {
+      thumbBox.innerHTML = `<img src="${escapeHtml(selectedPostVideoThumb)}" alt="" class="w-full h-full object-cover">`;
+    }
+    showToast('Thumbnail snapshot captured', 'success');
+  });
+
+  document.getElementById('btn-custom-thumbnail')?.addEventListener('click', () => {
+    document.getElementById('thumbnail-file-input')?.click();
+  });
+
+  document.getElementById('thumbnail-file-input')?.addEventListener('change', async (ev) => {
+    const file = (ev.target as HTMLInputElement).files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        selectedPostVideoThumb = reader.result;
+        const thumbBox = document.getElementById('thumbnail-preview-container');
+        if (thumbBox) {
+          thumbBox.innerHTML = `<img src="${escapeHtml(selectedPostVideoThumb)}" alt="" class="w-full h-full object-cover">`;
+        }
+      }
+    };
+    reader.readAsDataURL(file);
+  });
+
+  // Pull-to-refresh on Home feed
+  const tabHome = document.getElementById('tab-home');
+  const pullSpinner = document.getElementById('pull-spinner');
+  if (tabHome && pullSpinner) {
+    let startY = 0;
+    let pulling = false;
+    tabHome.addEventListener(
+      'touchstart',
+      (e) => {
+        if (tabHome.scrollTop === 0) {
+          startY = e.touches[0].clientY;
+          pulling = true;
+        }
+      },
+      { passive: true },
+    );
+    tabHome.addEventListener(
+      'touchmove',
+      (e) => {
+        if (!pulling) return;
+        const delta = e.touches[0].clientY - startY;
+        if (delta > 50) {
+          pullSpinner.style.opacity = '1';
+        }
+      },
+      { passive: true },
+    );
+    tabHome.addEventListener('touchend', () => {
+      if (pullSpinner.style.opacity === '1') {
+        void loadHomeFeed(true).finally(() => {
+          pullSpinner.style.opacity = '0';
+        });
+      }
+      pulling = false;
+    });
+  }
+}
+
+export async function submitUnifiedPost(): Promise<void> {
+  const uid = appState.myData?.uid;
+  const myProfile = appState.myData;
+  if (!uid || !myProfile) return;
+  if (!requireOnline()) return;
+
+  const capInput = document.getElementById('create-post-caption') as HTMLTextAreaElement | null;
+  const caption = (capInput?.value.trim() ?? '').slice(0, CREATE_POST_MAX_CAPTION);
+  const btn = document.getElementById('btn-publish-post') as HTMLButtonElement | null;
+  const progWrap = document.getElementById('post-upload-progress-wrap');
+  const progBar = document.getElementById('post-upload-progress-bar');
+  const progPct = document.getElementById('post-upload-progress-pct');
+
+  const pollPayload: PostPollData | null = pollDraftEnabled
+    ? buildValidatedPollPayload(pollDraftQuestion, pollDraftOptions)
+    : null;
+  if (pollDraftEnabled && !pollPayload) {
+    showToast('Enter a poll question and at least 2 options.', 'warning');
+    return;
+  }
+
+  if (
+    !isCreatePostSubmittable({
+      mode: activeCreateMode,
+      caption,
+      fileCount: selectedPostFiles.length,
+      pollQuestion: pollDraftEnabled ? pollDraftQuestion : '',
+      pollOptions: pollDraftEnabled ? pollDraftOptions : [],
+    })
+  ) {
+    showToast(activeCreateMode === 'text' ? 'Please write something or add a poll.' : 'Please select media first.', 'warning');
+    return;
+  }
+
+  const snapMode = activeCreateMode;
+  const snapFiles = [...selectedPostFiles];
+  const snapKind = selectedPostMediaKind === 'video' ? 'video' : 'image';
+  const snapThumb = selectedPostVideoThumb || '';
+  const snapFeeling = selectedPostFeeling;
+  const snapLocation = selectedPostLocation;
+  const snapReelAudio = snapMode === 'reel' ? selectedReelAudio : null;
+  const snapVisibility = normalizePostVisibility(appState.createPostVisibility);
+
+  // Close creator immediately and publish silently in background
+  closeCreatePostPage();
+  clearCreatePostMedia();
+  if (capInput) capInput.value = '';
+  selectedPostFeeling = '';
+  selectedPostLocation = '';
+  pollDraftEnabled = false;
+  pollDraftQuestion = '';
+  pollDraftOptions = ['', ''];
+  activeCreateTool = null;
+
+  void runLockedAction('post:publish', async () => {
+    if (btn) btn.disabled = true;
+    const setProgress = (pct: number) => {
+      progWrap?.classList.remove('hidden');
+      if (progBar) progBar.style.width = `${pct}%`;
+      if (progPct) progPct.textContent = `${pct}%`;
+    };
+
+    try {
+      setProgress(15);
+      const firstFile = snapFiles[0] || null;
+      const sampledFramesPromise = firstFile
+        ? extractModerationFrames(firstFile, snapKind).catch(() => [] as string[])
+        : Promise.resolve([] as string[]);
+
+      let mediaUrl = '';
+      let mediaUrls: string[] = [];
+      let postType: PostRecord['type'] = snapMode;
+
+      if (snapFiles.length > 0) {
+        let completed = 0;
+        const uploads = await Promise.all(
+          snapFiles.map(async (file) => {
+            const res = await uploadMediaFile(file, snapKind, {
+              folder: snapMode === 'reel' ? 'syphra/reels' : 'syphra/posts',
+            });
+            completed += 1;
+            setProgress(20 + Math.round((completed / snapFiles.length) * 65));
+            return res.url;
+          }),
+        );
+        mediaUrls = uploads.filter(Boolean);
+        mediaUrl = mediaUrls[0] || '';
+        if (snapMode !== 'reel') {
+          postType = snapKind;
+        }
+      } else {
+        setProgress(60);
+      }
+
+      setProgress(90);
+      const sampledFrames = await sampledFramesPromise;
+      const newPostRef = push(ref(rtdb, `posts/${uid}`));
+      const now = Date.now();
+      const payload: Record<string, unknown> = {
+        caption,
+        type: postType,
+        url: mediaUrl,
+        thumbnail: snapThumb,
+        isReel: snapMode === 'reel',
+        visibility: snapVisibility,
+        time: now,
+      };
+      if (mediaUrls.length > 1) payload.mediaUrls = mediaUrls;
+      if (snapFeeling) payload.feeling = snapFeeling;
+      if (snapLocation) payload.location = snapLocation;
+      if (pollPayload) payload.poll = pollPayload;
+      if (snapReelAudio) payload.reelAudio = snapReelAudio;
+
+      await set(newPostRef, payload);
+      setProgress(100);
+
+      if ((snapMode === 'reel' || postType === 'video') && newPostRef.key) {
+        void addDoc(collection(firestore, 'reels_meta'), {
+          postId: newPostRef.key,
+          authorUid: uid,
+          caption,
+          url: mediaUrl,
+          thumbnail: snapThumb,
+          visibility: snapVisibility,
+          createdAt: serverTimestamp(),
+        }).catch(() => undefined);
+      }
+
+      const postId = newPostRef.key || `post_${now}`;
+      const newPostRecord: EnrichedFeedPost = {
+        postId,
+        authorUid: uid,
+        caption,
+        type: postType,
+        url: mediaUrl,
+        mediaUrls: mediaUrls.length > 1 ? mediaUrls : undefined,
+        thumbnail: snapThumb,
+        time: now,
+        isReel: snapMode === 'reel',
+        visibility: snapVisibility,
+        feeling: snapFeeling || undefined,
+        location: snapLocation || undefined,
+        poll: pollPayload,
+        reelAudio: snapReelAudio,
+        author: myProfile,
+        likesCount: 0,
+        commentsCount: 0,
+      };
+      appState.postsRegistry[`${uid}_${postId}`] = newPostRecord;
+      cachedFeedPosts = [newPostRecord, ...(cachedFeedPosts || [])];
+      cachedFeedAt = Date.now();
+
+      const feedContainer = document.getElementById('home-feed-container');
+      if (feedContainer) {
+        prependFeedCard(feedContainer, newPostRecord, uid);
+        setupVideoViewportObserver();
+      }
+
+      showToast(snapMode === 'reel' ? 'Reel published!' : 'Post published!', 'success');
+      void pushAppNotification({
+        recipientUid: uid,
+        type: 'system',
+        title: snapMode === 'reel' ? 'Reel Published' : 'Post Published',
+        body: caption ? caption.slice(0, 75) : 'Your post is now live on the feed.',
+        targetId: `post:${uid}:${postId}`,
+      });
+
+      if (newPostRef.key) {
+        void scheduleThreePassSafetyCheck({
+          kind: snapMode === 'reel' ? 'reel' : 'post',
+          uid,
+          itemId: newPostRef.key,
+          mediaType: mediaUrl ? snapKind : 'text',
+          mediaUrl,
+          caption,
+          sampledFrames,
+          onFlagged: () => {
+            invalidateFeedCache();
+            void loadHomeFeed(true);
+          },
+        });
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to publish post.', 'error');
+    } finally {
+      progWrap?.classList.add('hidden');
+      if (progBar) progBar.style.width = '0%';
+      updateCreatePostSubmitState();
+    }
+  });
+}
+
+export async function openPostDetail(postId: string, authorUid: string): Promise<void> {
+  const token = ++postDetailToken;
+  appState.listeners.unregister('postdetail:rx');
+  appState.listeners.unregister('postdetail:comments');
+
+  appState.currentDetailPostId = postId;
+  appState.currentDetailAuthorUid = authorUid;
+
+  const myUid = appState.myData?.uid;
+  const key = `${authorUid}_${postId}`;
+
+  const pfpEl = document.getElementById('pd-user-img') as HTMLImageElement | null;
+  const nameEl = document.getElementById('pd-user-name');
+  const timeEl = document.getElementById('pd-time');
+  const capEl = document.getElementById('pd-caption');
+  const mediaEl = document.getElementById('pd-media-container');
+  const editBtn = document.getElementById('pd-edit-btn');
+  const delBtn = document.getElementById('pd-delete-btn');
+  const countEl = document.getElementById('pd-like-count');
+  const iconEl = document.getElementById('pd-like-icon');
+  const cmContainer = document.getElementById('pd-comments-container');
+
+  // Clear previous post & comments DOM immediately before any async fetch
+  pauseAllFeedVideos();
+  if (pfpEl) pfpEl.src = buildAvatarFallback('User');
+  if (nameEl) nameEl.textContent = 'Loading...';
+  if (timeEl) timeEl.textContent = '...';
+  if (capEl) capEl.textContent = '';
+  if (mediaEl) {
+    clearSyphraVideoContainer(mediaEl);
+    mediaEl.classList.add('hidden');
+  }
+  editBtn?.classList.add('hidden');
+  delBtn?.classList.add('hidden');
+  if (countEl) countEl.textContent = '0';
+  if (iconEl) iconEl.className = 'far fa-heart';
+  if (cmContainer) {
+    cmContainer.innerHTML = `<p class="text-center text-[var(--sy-text-muted)] text-xs py-4 font-semibold"><i class="fas fa-spinner fa-spin mr-1.5"></i>Loading comments...</p>`;
+  }
+
+  registerSheetCloseHandler('sheet-post-detail', () => {
+    postDetailToken += 1;
+    appState.listeners.unregister('postdetail:rx');
+    appState.listeners.unregister('postdetail:comments');
+    if (cmContainer) cmContainer.innerHTML = '';
+    if (mediaEl) {
+      clearSyphraVideoContainer(mediaEl);
+      mediaEl.classList.add('hidden');
+    }
+  });
+
+  openBottomSheet('sheet-post-detail');
+
+  let post: PostRecord | undefined = appState.postsRegistry[key];
+  if (!post) {
+    if (!rtdb) return;
+    const snap = await get(ref(rtdb, `posts/${authorUid}/${postId}`));
+    if (token !== postDetailToken) return;
+    if (!snap.exists()) {
+      closeBottomSheet('sheet-post-detail');
+      showToast('Post not found.', 'error');
+      return;
+    }
+    post = { postId, authorUid, ...(snap.val() as Omit<PostRecord, 'postId' | 'authorUid'>) };
+    appState.postsRegistry[key] = post;
+  }
+
+  if (myUid && post.authorUid !== myUid && normalizePostVisibility(post.visibility) !== 'public') {
+    const contactSet = await fetchActiveContactUidSet(myUid);
+    if (token !== postDetailToken) return;
+    if (!canViewerAccessPostVisibility(post, myUid, contactSet)) {
+      closeBottomSheet('sheet-post-detail');
+      showToast('You do not have permission to view this post.', 'warning');
+      return;
+    }
+  }
+
+  const author = await getCachedUserProfile(authorUid);
+  if (token !== postDetailToken) return;
+
+  if (pfpEl) pfpEl.src = sanitizeUrl(author?.pfp, buildAvatarFallback(author?.name || 'User'));
+  if (nameEl) {
+    nameEl.innerHTML = `${escapeHtml(author?.name || 'Syphra User')}${author?.isVerified ? getVerifiedBadgeMarkup(14) : ''}`;
+  }
+  if (timeEl) timeEl.textContent = getRelativeTimeString(post.time);
+  if (capEl) capEl.innerHTML = post.caption ? formatRichPostText(post.caption) : '';
+
+  const isOwner = myUid === authorUid;
+  editBtn?.classList.toggle('hidden', !isOwner);
+  delBtn?.classList.toggle('hidden', !isOwner);
+
+  if (mediaEl) {
+    const safeUrl = sanitizeUrl(post.url);
+    const safeThumb = sanitizeUrl(post.thumbnail);
+    if (!safeUrl) {
+      clearSyphraVideoContainer(mediaEl);
+      mediaEl.classList.add('hidden');
+    } else {
+      mediaEl.classList.remove('hidden');
+      if (post.type === 'video' || post.type === 'reel') {
+        mountSyphraVideoPlayer(mediaEl, {
+          src: safeUrl,
+          poster: safeThumb,
+          videoClass: 'block w-auto max-w-full max-h-[260px] object-contain',
+          wrapperClass: 'w-fit max-w-full mx-auto rounded-2xl',
+          muted: false,
+          preload: 'metadata',
+        });
+      } else {
+        mediaEl.innerHTML = `<img src="${escapeHtml(safeUrl)}" alt="" class="block w-auto max-w-full max-h-[260px] object-contain rounded-2xl cursor-pointer">`;
+        mediaEl.querySelector('img')?.addEventListener('click', () => {
+          openAppMediaModal('image', safeUrl, 'Photo');
+        });
+      }
+    }
+  }
+
+  const likeBtn = document.getElementById('pd-like-btn-action');
+  if (likeBtn) {
+    likeBtn.onclick = () => void togglePostReaction(postId, authorUid, '❤️');
+  }
+
+  const unsubRx = onValue(ref(rtdb, `post_reactions/${key}`), (snap) => {
+    if (token !== postDetailToken) return;
+    const data = (snap.val() as Record<string, string | boolean>) || {};
+    if (countEl) countEl.textContent = String(Object.keys(data).length);
+    if (iconEl && myUid) {
+      iconEl.className = data[myUid] ? 'fas fa-heart text-red-500' : 'far fa-heart';
+    }
+  });
+  appState.listeners.register('postdetail:rx', unsubRx);
+
+  const unsubCm = onValue(ref(rtdb, `post_comments/${key}`), (snap) => {
+    if (token !== postDetailToken || !cmContainer) return;
+    if (!snap.exists()) {
+      cmContainer.innerHTML = `<p class="text-center text-[var(--sy-text-muted)] text-xs py-4 font-semibold">No comments yet.</p>`;
+      return;
+    }
+
+    const entries = Object.entries(snap.val() as Record<string, Omit<CommentRecord, 'commentId'>>).sort(
+      (a, b) => a[1].time - b[1].time,
+    );
+
+    cmContainer.innerHTML = entries
+      .map(([cId, c]) => {
+        const avatar = sanitizeUrl(c.pfp, buildAvatarFallback(c.name));
+        const badge = c.isVerified ? getVerifiedBadgeMarkup(12) : '';
+        const canDel = myUid === c.uid || myUid === authorUid;
+        return `
+          <div class="flex items-start gap-2.5 p-2.5 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)]">
+            <img src="${escapeHtml(avatar)}" alt="" class="w-7 h-7 rounded-full object-cover shrink-0">
+            <div class="flex-1 min-w-0">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-[11px] font-black truncate flex items-center">${escapeHtml(c.name)}${badge}</span>
+                <span class="text-[9px] text-[var(--sy-text-muted)] shrink-0">${escapeHtml(getRelativeTimeString(c.time))}</span>
+              </div>
+              <p class="text-xs text-[var(--sy-text-secondary)] break-words whitespace-pre-wrap mt-0.5">${linkifyText(c.text)}</p>
+            </div>
+            ${canDel ? `<button type="button" onclick="deletePostComment('${escapeHtml(cId)}')" class="text-red-500 text-[10px] p-1"><i class="fas fa-trash"></i></button>` : ''}
+          </div>`;
+      })
+      .join('');
+  });
+  appState.listeners.register('postdetail:comments', unsubCm);
+}
+
+export async function submitPostComment(): Promise<void> {
+  if (!requireOnline()) return;
+  const user = appState.myData;
+  const postId = appState.currentDetailPostId;
+  const authorUid = appState.currentDetailAuthorUid;
+  const input = document.getElementById('pd-comment-input') as HTMLTextAreaElement | null;
+  const text = input?.value.trim() ?? '';
+  if (!user || !postId || !authorUid || !text) return;
+
+  await runLockedAction(`post:comment:${postId}`, async () => {
+    await push(ref(rtdb, `post_comments/${authorUid}_${postId}`), {
+      uid: user.uid,
+      name: user.name,
+      pfp: user.pfp,
+      text,
+      isVerified: Boolean(user.isVerified),
+      time: Date.now(),
+    });
+    if (input) {
+      input.value = '';
+      autoGrowTextarea(input, 110);
+    }
+    const postMeta = appState.postsRegistry[`${authorUid}_${postId}`];
+    recordFeedInteraction({
+      postId,
+      authorUid,
+      caption: `${postMeta?.caption || ''} ${text}`,
+      type: postMeta?.isReel ? 'reel' : postMeta?.type,
+      weight: 5,
+    });
+    if (authorUid !== user.uid) {
+      void pushAppNotification({
+        recipientUid: authorUid,
+        type: 'comment',
+        title: 'New Comment',
+        body: `${user.name}: ${text.slice(0, 70)}`,
+        targetId: `post:${authorUid}:${postId}`,
+      });
+    }
+  });
+}
+
+export async function deletePostComment(commentId: string): Promise<void> {
+  const postId = appState.currentDetailPostId;
+  const authorUid = appState.currentDetailAuthorUid;
+  if (!postId || !authorUid) return;
+
+  const confirmed = await openConfirmSheet({
+    title: 'Delete Comment?',
+    message: 'This comment will be deleted permanently.',
+    confirmLabel: 'Delete',
+    danger: true,
+  });
+  if (!confirmed || !requireOnline()) return;
+
+  if (rtdb) {
+    await remove(ref(rtdb, `post_comments/${authorUid}_${postId}/${commentId}`));
+  }
+  showToast('Comment deleted', 'info');
+}
+
+export async function editCurrentPostCaption(): Promise<void> {
+  const postId = appState.currentDetailPostId;
+  const authorUid = appState.currentDetailAuthorUid;
+  const capEl = document.getElementById('pd-caption');
+  if (!postId || !authorUid || appState.myData?.uid !== authorUid) return;
+
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.value = capEl?.textContent || '';
+  input.className = 'w-full p-2 rounded-lg bg-[var(--sy-bg)] border border-blue-500 text-xs font-semibold';
+  if (capEl && capEl.parentElement) {
+    capEl.replaceWith(input);
+    input.id = 'pd-caption-inline-edit';
+    input.focus();
+    input.addEventListener('keydown', async (ev) => {
+      if (ev.key === 'Enter') {
+        if (!requireOnline()) return;
+        const nextCaption = input.value.trim();
+        await update(ref(rtdb, `posts/${authorUid}/${postId}`), { caption: nextCaption });
+        const restored = document.createElement('p');
+        restored.id = 'pd-caption';
+        restored.className = 'text-xs break-words leading-relaxed font-semibold';
+        restored.innerHTML = formatRichPostText(nextCaption);
+        input.replaceWith(restored);
+        invalidateFeedCache();
+        showToast('Post caption updated!', 'success');
+        void loadHomeFeed(true);
+      }
+    });
+    showToast('Edit caption and press Enter to save', 'info');
+  }
+}
+
+export async function deleteCurrentPost(): Promise<void> {
+  const postId = appState.currentDetailPostId;
+  const authorUid = appState.currentDetailAuthorUid;
+  if (!postId || !authorUid || appState.myData?.uid !== authorUid) return;
+
+  const ok = await openConfirmSheet({
+    title: 'Delete Post?',
+    message: 'This removes the post, comments, and reactions permanently.',
+    confirmLabel: 'Delete Post',
+    danger: true,
+  });
+  if (!ok || !requireOnline()) return;
+
+  await Promise.all([
+    remove(ref(rtdb, `posts/${authorUid}/${postId}`)),
+    remove(ref(rtdb, `post_reactions/${authorUid}_${postId}`)),
+    remove(ref(rtdb, `post_comments/${authorUid}_${postId}`)),
+  ]);
+  closeBottomSheet('sheet-post-detail');
+  invalidateFeedCache();
+  showToast('Post deleted', 'info');
+  await loadHomeFeed(true);
+}
+
+export async function openSharePostSheet(postId: string, authorUid: string): Promise<void> {
+  appState.currentlySharingPostId = postId;
+  appState.currentlySharingAuthorUid = authorUid;
+  const listEl = document.getElementById('share-chats-list');
+  const myUid = appState.myData?.uid;
+  if (!listEl || !myUid) return;
+
+  const titleEl = document.getElementById('share-sheet-title');
+  if (titleEl) titleEl.textContent = 'Share Post';
+  const copyBtn = document.getElementById('btn-copy-share-link') as HTMLButtonElement | null;
+  if (copyBtn) copyBtn.onclick = () => void copyCurrentShareLink();
+
+  const token = ++sharePostToken;
+  listEl.innerHTML = `<p class="text-xs text-[var(--sy-text-muted)] text-center py-4">Loading recent chats...</p>`;
+  openBottomSheet('sheet-share-post');
+
+  try {
+    const chats = await fetchResolvedShareChats(myUid, 25);
+    if (token !== sharePostToken) return;
+    if (chats.length === 0) {
+      listEl.innerHTML = `<p class="text-xs text-[var(--sy-text-muted)] text-center py-4">No active conversations yet.</p>`;
+      return;
+    }
+
+    listEl.innerHTML = chats
+      .map(
+        (chat) => `
+          <div class="p-2.5 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <img src="${escapeHtml(chat.pfp)}" alt="" class="w-9 h-9 rounded-full object-cover">
+              <span class="text-xs font-bold truncate">${escapeHtml(chat.name)}</span>
+            </div>
+            <button type="button" data-share-target="${escapeHtml(chat.id)}" data-share-name="${escapeHtml(chat.name)}" data-share-pfp="${escapeHtml(chat.pfp)}" class="px-3.5 py-1.5 rounded-xl bg-blue-600 text-white text-[11px] font-bold">Send</button>
+          </div>`,
+      )
+      .join('');
+
+    listEl.querySelectorAll<HTMLButtonElement>('[data-share-target]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const targetId = btn.dataset.shareTarget;
+        const targetName = btn.dataset.shareName || 'Syphra User';
+        const targetPfp = btn.dataset.sharePfp || '';
+        if (!targetId || !appState.myData) return;
+
+        await runLockedAction(`post:share:${targetId}`, async () => {
+          const post = appState.postsRegistry[`${authorUid}_${postId}`];
+          const summaryText = `Shared post: ${post?.caption ? post.caption.slice(0, 80) : 'View post on Syphra'}`;
+          const isGroup = targetId.startsWith('-');
+          const msgPath = isGroup
+            ? `group_messages/${targetId}`
+            : `chats/${[myUid, targetId].sort().join('_')}/messages`;
+
+          await push(ref(rtdb, msgPath), {
+            sender: myUid,
+            text: summaryText,
+            mediaUrl: post?.url || null,
+            mediaType: post?.type === 'video' || post?.type === 'reel' ? 'video' : post?.type === 'image' ? 'image' : null,
+            time: Date.now(),
+            status: 'sent',
+            forwarded: true,
+          });
+
+          await update(ref(rtdb, `user_chats/${myUid}/${targetId}`), {
+            name: targetName,
+            pfp: targetPfp,
+            lastMsg: 'Shared a post',
+            time: Date.now(),
+          });
+          if (!isGroup) {
+            await update(ref(rtdb, `user_chats/${targetId}/${myUid}`), {
+              name: appState.myData!.name,
+              pfp: appState.myData!.pfp,
+              lastMsg: 'Shared a post',
+              time: Date.now(),
+            });
+          }
+          if (authorUid && authorUid !== myUid) {
+            void pushAppNotification({
+              recipientUid: authorUid,
+              type: 'system',
+              title: 'Post Shared',
+              body: `${appState.myData?.name || 'Someone'} shared your post.`,
+              targetId: `post:${authorUid}:${postId}`,
+            });
+          }
+          showToast('Shared to chat!', 'success');
+          closeBottomSheet('sheet-share-post');
+        });
+      });
+    });
+  } catch {
+    listEl.innerHTML = `<p class="text-xs text-red-500 text-center py-4">Unable to load chats.</p>`;
+  }
+}
+
+export async function copyCurrentShareLink(): Promise<void> {
+  const postId = appState.currentlySharingPostId;
+  const authorUid = appState.currentlySharingAuthorUid;
+  const myUid = appState.myData?.uid;
+  const shareUrl = `${window.location.origin}/?post=${encodeURIComponent(`${authorUid || ''}_${postId || ''}`)}`;
+  try {
+    await navigator.clipboard.writeText(shareUrl);
+    if (authorUid && postId && myUid && authorUid !== myUid) {
+      void pushAppNotification({
+        recipientUid: authorUid,
+        type: 'system',
+        title: 'Post Shared',
+        body: `${appState.myData?.name || 'Someone'} copied a link to your post.`,
+        targetId: `post:${authorUid}:${postId}`,
+      });
+    }
+    showToast('Post link copied to clipboard!', 'success');
+  } catch {
+    showToast('Unable to copy link automatically.', 'info');
+  }
+}
+
+export function viewUserProfileFromFeed(uid: string): void {
+  postsHooks.onOpenUserProfile?.(uid);
+}
+
+export function hideFeedPostCard(postId: string): void {
+  const hidden = readHiddenPostIds();
+  hidden.add(postId);
+  writeHiddenPostIds(hidden);
+  document.querySelector(`[data-feed-item-id="${postId}"]`)?.remove();
+  showToast('Post hidden from your feed', 'info');
+}
+
+export async function openPostOptionsSheet(postId: string, authorUid: string): Promise<void> {
+  const listEl = document.getElementById('post-options-list');
+  const subEl = document.getElementById('post-options-subtitle');
+  if (!listEl) return;
+
+  const myUid = appState.myData?.uid || '';
+  const isSelf = Boolean(myUid && myUid === authorUid);
+  const author = await getCachedUserProfile(authorUid);
+  const authorName = author?.name || 'Syphra User';
+  if (subEl) subEl.textContent = `Post by ${authorName}`;
+
+  const isSaved = isPostSavedInAnyCollection(postId);
+  const isFollowing = appState.followingUidSet.has(authorUid);
+
+  const actions: Array<{
+    id: string;
+    icon: string;
+    label: string;
+    sub: string;
+    danger?: boolean;
+  }> = [
+    {
+      id: 'save',
+      icon: `${isSaved ? 'fas' : 'far'} fa-bookmark text-blue-500`,
+      label: isSaved ? 'Manage Saved Collections' : 'Save to Collection',
+      sub: 'Organize this post into your saved folders',
+    },
+    {
+      id: 'comments',
+      icon: 'far fa-comment-dots text-sky-500',
+      label: 'View Post & Comments',
+      sub: 'Open full post details and discussion',
+    },
+    {
+      id: 'share',
+      icon: 'fas fa-share-alt text-emerald-500',
+      label: 'Share to Chat',
+      sub: 'Send this post to a friend or group',
+    },
+    {
+      id: 'copy',
+      icon: 'fas fa-link text-[var(--sy-text-secondary)]',
+      label: 'Copy Post Link',
+      sub: 'Copy shareable post URL to clipboard',
+    },
+  ];
+
+  if (isSelf) {
+    actions.push(
+      {
+        id: 'edit',
+        icon: 'fas fa-pen text-amber-500',
+        label: 'Edit Caption',
+        sub: 'Update the caption for your post',
+      },
+      {
+        id: 'delete',
+        icon: 'fas fa-trash-alt text-red-500',
+        label: 'Delete Post',
+        sub: 'Permanently remove this post',
+        danger: true,
+      },
+    );
+  } else {
+    actions.push(
+      {
+        id: 'follow',
+        icon: `${isFollowing ? 'fas fa-user-check text-zinc-400' : 'fas fa-user-plus text-blue-500'}`,
+        label: isFollowing ? `Unfollow ${authorName}` : `Follow ${authorName}`,
+        sub: isFollowing ? 'Stop seeing priority updates' : 'Follow updates from this creator',
+      },
+      {
+        id: 'hide',
+        icon: 'fas fa-eye-slash text-amber-500',
+        label: 'Hide Post',
+        sub: 'Remove this post from your home feed',
+      },
+      {
+        id: 'report',
+        icon: 'fas fa-flag text-red-500',
+        label: 'Report Post',
+        sub: 'Flag inappropriate or unsafe content',
+        danger: true,
+      },
+    );
+  }
+
+  listEl.innerHTML = actions
+    .map(
+      (a) => `
+      <button
+        type="button"
+        data-post-opt-action="${a.id}"
+        class="w-full p-3 rounded-2xl bg-[var(--sy-bg)] border border-[var(--sy-border)] hover:bg-[var(--sy-surface-muted)] flex items-center gap-3 text-left transition"
+      >
+        <span class="w-9 h-9 rounded-xl ${a.danger ? 'bg-red-500/10' : 'bg-[var(--sy-surface-muted)]'} flex items-center justify-center shrink-0">
+          <i class="${a.icon} text-sm"></i>
+        </span>
+        <div class="min-w-0 flex-1">
+          <p class="text-xs font-extrabold ${a.danger ? 'text-red-500' : ''} truncate">${escapeHtml(a.label)}</p>
+          <p class="text-[10px] text-[var(--sy-text-muted)] font-medium truncate">${escapeHtml(a.sub)}</p>
+        </div>
+      </button>`,
+    )
+    .join('');
+
+  listEl.querySelectorAll<HTMLButtonElement>('[data-post-opt-action]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const act = btn.dataset.postOptAction;
+      closeBottomSheet('sheet-post-options');
+      if (act === 'save') {
+        openSaveToCollectionSheet(postId, authorUid);
+      } else if (act === 'comments') {
+        void openPostDetail(postId, authorUid);
+      } else if (act === 'share') {
+        void openSharePostSheet(postId, authorUid);
+      } else if (act === 'copy') {
+        appState.currentlySharingPostId = postId;
+        appState.currentlySharingAuthorUid = authorUid;
+        void copyCurrentShareLink();
+      } else if (act === 'edit') {
+        void openPostDetail(postId, authorUid).then(() => {
+          setTimeout(() => void editCurrentPostCaption(), 180);
+        });
+      } else if (act === 'delete') {
+        appState.currentDetailPostId = postId;
+        appState.currentDetailAuthorUid = authorUid;
+        void deleteCurrentPost();
+      } else if (act === 'follow') {
+        void toggleFeedFollowAuthor(authorUid, authorName);
+      } else if (act === 'hide') {
+        hideFeedPostCard(postId);
+      } else if (act === 'report') {
+        openPostReportSheet(postId, authorUid);
+      }
+    });
+  });
+
+  openBottomSheet('sheet-post-options');
+}
+
+export function selectPostReportReason(reason: string): void {
+  selectedPostReportReason = reason;
+  document.querySelectorAll<HTMLButtonElement>('[data-post-report-reason]').forEach((btn) => {
+    const active = btn.dataset.postReportReason === reason;
+    btn.classList.toggle('border-red-500', active);
+    btn.classList.toggle('bg-red-500/10', active);
+    btn.classList.toggle('text-red-500', active);
+  });
+}
+
+export function openPostReportSheet(postId: string, authorUid: string): void {
+  activeReportPostTarget = { postId, authorUid };
+  const detailsEl = document.getElementById('post-report-details') as HTMLTextAreaElement | null;
+  if (detailsEl) detailsEl.value = '';
+  selectPostReportReason('nudity');
+  openBottomSheet('sheet-post-report');
+}
+
+export async function submitPostReport(): Promise<void> {
+  if (!requireOnline() || !activeReportPostTarget) return;
+  const uid = appState.myData?.uid;
+  if (!uid) return;
+
+  const { postId } = activeReportPostTarget;
+  const detailsEl = document.getElementById('post-report-details') as HTMLTextAreaElement | null;
+  const rawDetails = detailsEl?.value.trim() ?? '';
+  const details =
+    rawDetails.length >= 6
+      ? rawDetails.slice(0, 1500)
+      : `Reported feed post (${postId}) for ${selectedPostReportReason}.`;
+
+  await runLockedAction(`post:report:${postId}`, async () => {
+    try {
+      await apiFetch('/api/reports', {
+        method: 'POST',
+        body: JSON.stringify({
+          targetType: 'post',
+          targetId: postId,
+          reason: selectedPostReportReason,
+          details,
+        }),
+      });
+    } catch {
+      try {
+        await addDoc(collection(firestore, 'reports'), {
+          reporterUid: uid,
+          targetType: 'post',
+          targetId: postId.slice(0, 128),
+          reason: selectedPostReportReason,
+          details,
+          status: 'open',
+          createdAt: serverTimestamp(),
+        });
+      } catch (err) {
+        console.error('Post report failed:', err);
+        showToast('Unable to submit report right now.', 'error');
+        return;
+      }
+    }
+
+    closeBottomSheet('sheet-post-report');
+    showToast('Post reported for moderation review.', 'success');
+  });
+}

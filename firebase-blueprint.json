@@ -1,0 +1,186 @@
+{
+  "entities": {
+    "AdminRole": {
+      "title": "AdminRole",
+      "description": "Server-managed administrative allowlist entry granting elevated platform moderation access.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "grantedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "grantedAt": { "type": "number" }
+      },
+      "required": ["uid", "grantedAt"]
+    },
+    "UserSecuritySecret": {
+      "title": "UserSecuritySecret",
+      "description": "Server-only scrypt password hashes and security settings for Chat Lock and Two-Factor verification.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "chatLockEnabled": { "type": "boolean" },
+        "chatLockHash": { "type": "string", "maxLength": 512 },
+        "twoFactorEnabled": { "type": "boolean" },
+        "twoFactorHash": { "type": "string", "maxLength": 512 },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["uid", "updatedAt"]
+    },
+    "RateLimitBucket": {
+      "title": "RateLimitBucket",
+      "description": "Server-only sliding-window rate limit counter preventing brute-force login, Chat Lock, 2FA, and report spam.",
+      "type": "object",
+      "properties": {
+        "count": { "type": "number" },
+        "resetAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["count", "resetAt", "updatedAt"]
+    },
+    "SystemSetting": {
+      "title": "SystemSetting",
+      "description": "Platform-wide configuration documents readable by signed-in users and writable strictly by administrators.",
+      "type": "object",
+      "properties": {
+        "post_setting": { "type": "string", "maxLength": 64 },
+        "post_disabled": { "type": "boolean" },
+        "story_setting": { "type": "string", "maxLength": 64 },
+        "story_disabled": { "type": "boolean" },
+        "updatedAt": { "type": "number" }
+      }
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "User activity, verification, and security notifications scoped to a single recipient UID.",
+      "type": "object",
+      "properties": {
+        "recipientUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "type": { "type": "string", "enum": ["reaction", "comment", "follow", "verification", "security", "system"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorName": { "type": "string", "maxLength": 120 },
+        "actorPfp": { "type": "string", "maxLength": 512 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["recipientUid", "type", "title", "body", "read", "createdAt"]
+    },
+    "SupportTicket": {
+      "title": "SupportTicket",
+      "description": "User support inquiries submitted from the drawer Support screen.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "subject": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "category": { "type": "string", "enum": ["general", "account", "security", "verification"] },
+        "message": { "type": "string", "minLength": 8, "maxLength": 1500 },
+        "status": { "type": "string", "enum": ["open", "reviewing", "resolved", "closed"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "subject", "category", "message", "status", "createdAt"]
+    },
+    "Report": {
+      "title": "Report",
+      "description": "User-submitted safety or bug reports directed to external moderation review.",
+      "type": "object",
+      "properties": {
+        "reporterUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "targetType": { "type": "string", "enum": ["user", "post", "message", "group", "bug"] },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "reason": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "details": { "type": "string", "minLength": 6, "maxLength": 1500 },
+        "status": { "type": "string", "enum": ["open", "reviewing", "resolved", "dismissed"] },
+        "reviewedBy": { "type": "string", "maxLength": 128 },
+        "reviewedAt": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reporterUid", "targetType", "targetId", "reason", "details", "status", "createdAt"]
+    },
+    "UserSession": {
+      "title": "UserSession",
+      "description": "Server-registered device session metadata used for security session tracking and remote revocation.",
+      "type": "object",
+      "properties": {
+        "sessionId": { "type": "string", "minLength": 6, "maxLength": 100 },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "deviceLabel": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "platform": { "type": "string", "maxLength": 60 },
+        "ipMasked": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "number" },
+        "lastActiveAt": { "type": "number" },
+        "revoked": { "type": "boolean" }
+      },
+      "required": ["sessionId", "uid", "deviceLabel", "platform", "createdAt", "lastActiveAt", "revoked"]
+    },
+    "SecurityEvent": {
+      "title": "SecurityEvent",
+      "description": "Immutable server-written security audit trail per user.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "type": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "summary": { "type": "string", "minLength": 2, "maxLength": 300 },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["uid", "type", "summary", "createdAt"]
+    },
+    "ReelMeta": {
+      "title": "ReelMeta",
+      "description": "Indexed reel and video post metadata for fast discovery and Spark quota optimization.",
+      "type": "object",
+      "properties": {
+        "postId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "caption": { "type": "string", "maxLength": 1000 },
+        "url": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "thumbnail": { "type": "string", "maxLength": 1000 },
+        "visibility": { "type": "string", "enum": ["public"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["postId", "authorUid", "caption", "url", "thumbnail", "visibility", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminRole" },
+      "description": "Server-managed admin allowlist checked by Firestore rules and backend endpoints."
+    },
+    "/user_security_secrets/{uid}": {
+      "schema": { "$ref": "#/entities/UserSecuritySecret" },
+      "description": "Server-only Chat Lock and 2FA hashed credentials."
+    },
+    "/rate_limits/{bucketId}": {
+      "schema": { "$ref": "#/entities/RateLimitBucket" },
+      "description": "Server-only rate limiting counters."
+    },
+    "/system_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/SystemSetting" },
+      "description": "System feature limits readable by signed-in clients."
+    },
+    "/notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "Recipient-scoped notifications."
+    },
+    "/support_tickets/{ticketId}": {
+      "schema": { "$ref": "#/entities/SupportTicket" },
+      "description": "User support tickets."
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/Report" },
+      "description": "Moderation and bug reports."
+    },
+    "/user_sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/UserSession" },
+      "description": "Active and revoked user device sessions."
+    },
+    "/security_events/{eventId}": {
+      "schema": { "$ref": "#/entities/SecurityEvent" },
+      "description": "Audit log of security-sensitive user actions."
+    },
+    "/reels_meta/{reelId}": {
+      "schema": { "$ref": "#/entities/ReelMeta" },
+      "description": "Public reel and video post metadata."
+    }
+  }
+}

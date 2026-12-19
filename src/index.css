@@ -1,0 +1,5 @@
+@import "tailwindcss";
+@import "@fortawesome/fontawesome-free/css/all.min.css";
+@import "./styles/syphra.css";
+
+@custom-variant dark (&:where(.dark, .dark *));

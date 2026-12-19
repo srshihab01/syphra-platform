@@ -1,0 +1,865 @@
+import { onAuthStateChanged } from 'firebase/auth';
+import { appState } from './state';
+import { renderAppShellHtml } from './template';
+import {
+  checkUser,
+  configureAuthHooks,
+  filterCountryPicker,
+  handleAuthAction,
+  handleSignupPhoneInput,
+  handleSuspensionLogout,
+  logout,
+  openCommunityGuidelines,
+  openCountryPickerSheet,
+  openWarningDetailsModal,
+  retryAppLoading,
+  selectSignupCountry,
+  showAuthScreen,
+  toggleAuthMode,
+  togglePasswordVisibility,
+} from '../auth/auth';
+import {
+  cleanupCallState,
+  declineCall,
+  endCall,
+  handleCallScreenTap,
+  initIncomingCallsListener,
+  initiateCall,
+  setupCallTouchControls,
+  switchCamera,
+  toggleCallCamera,
+  toggleCallMute,
+  toggleCallSpeaker,
+  toggleScreenShare,
+} from '../calls/calls';
+import {
+  clearAllConversations,
+  clearMessagesFromChatConversationOptions,
+  clearReplyPreview,
+  closeAppMediaModal,
+  closeChat,
+  closeChatsDropdownMenus,
+  configureChatHooks,
+  deleteChatFromConversationOptions,
+  deleteSelectedMessage,
+  executeSingleChatClear,
+  filterActiveChatMessages,
+  filterLocalChats,
+  handleChatHeaderClick,
+  initChatDropdownDismissHandlers,
+  leaveGroupFromChatConversationOptions,
+  loadChatList,
+  loadOlderChatMessages,
+  markAllChatsAsRead,
+  openAppMediaModal,
+  openBlockedUsersFromMenu,
+  openChat,
+  openChatConversationOptions,
+  openChatMediaFullview,
+  openChatThemeModal,
+  openForwardMessageSheet,
+  openInfoFromChatConversationOptions,
+  openMessageReactionPanel,
+  openReactionDetailsModal,
+  openSingleChatClearSheet,
+  quickHeartMessage,
+  replyToSelectedMessage,
+  scrollToChatMessage,
+  sendMessage,
+  setChatTheme,
+  setupChatInputAndMediaHandlers,
+  submitMessageReaction,
+  toggleBlockFromChatConversationOptions,
+  toggleBlockUser,
+  toggleChatMenu,
+  toggleChatsDropdownMenu,
+  toggleInChatSearch,
+  toggleLocalChatsSearch,
+  toggleMuteChatConversation,
+  togglePinChatConversation,
+  toggleUnreadChatConversation,
+  toggleUnreadChatsFilter,
+  triggerThemeGallery,
+} from '../chat/chat';
+import { closeBottomSheet, initBottomSheets, openBottomSheet } from '../components/bottomSheet';
+import { openCustomSelectSheet, selectCustomOption } from '../components/customSelect';
+import { dismissGlobalToast, showToast } from '../components/toast';
+import { auth, initFirebaseClient } from '../firebase/client';
+import {
+  addMemberToActiveGroup,
+  applyMemberRestriction,
+  closeGroupProfileModal,
+  closeGroupSettingsPage,
+  configureGroupsHooks,
+  openAdminPopup,
+  openCreateGroupModal,
+  openGroupEditInfoModal,
+  openGroupMemberListModal,
+  openGroupOwnerBlueTickModal,
+  openGroupProfile,
+  openGroupSettingsPage,
+  performGroupUserSearch,
+  removeGroupMember,
+  saveEditedGroupInfo,
+  selectRestrictMember,
+  setupGroupPfpHandler,
+  submitCreateGroup,
+  submitGroupBlueTickRequest,
+  switchGpProfileSubTab,
+  toggleGroupAdminRole,
+  toggleGroupSecureOnServer,
+  triggerGroupPfpUpload,
+  unrestrictGroupMember,
+  verifyGroupAuthority,
+} from '../groups/groups';
+import {
+  configureNavigationHooks,
+  navigateFromDrawer,
+  openDrawer,
+  setupNavigationInteractions,
+  switchTab,
+} from '../navigation/navigation';
+import {
+  closeNotificationsPage,
+  configureNotificationsHooks,
+  markAllNotificationsRead,
+  openNotificationsPage,
+} from '../notifications/notifications';
+import { openInfoPage, openReportPage, openSupportPage, submitSupportTicket, submitUserReport } from '../pages/subpages';
+import {
+  addCreatePostPollOption,
+  clearCreatePostFeeling,
+  clearCreatePostLocation,
+  clearCreatePostMedia,
+  clearCreatePostPoll,
+  closeCreatePostPage,
+  configurePostsHooks,
+  copyCurrentShareLink,
+  deletePostComment,
+  deleteCurrentPost,
+  editCurrentPostCaption,
+  insertPostEmoji,
+  loadHomeFeed,
+  openPostDetail,
+  openPostOptionsSheet,
+  openPostReactionPicker,
+  openPostReportSheet,
+  openPostSelectorModal,
+  openSharePostSheet,
+  pauseAllFeedVideos,
+  removeCreatePostPhotoAt,
+  removeCreatePostPollOption,
+  selectCreatePostFeeling,
+  selectCreatePostLocation,
+  selectCreatePostPrivacy,
+  selectCreatePostReelAudio,
+  selectPostReportReason,
+  setupPostMediaHelpers,
+  submitPostComment,
+  submitPostReport,
+  submitUnifiedPost,
+  subscribeMyFollowsRealtime,
+  toggleCreatePostPrivacyMenu,
+  toggleCreatePostTool,
+  togglePostReaction,
+  triggerPostMediaPicker,
+} from '../posts/posts';
+import {
+  configureCollectionsHooks,
+  createCollectionAndSaveActivePost,
+  createCollectionFromSettings,
+  handleCollectionsBackClick,
+  openSaveToCollectionSheet,
+  openSavedCollectionsSubPage,
+  syncSavedCollectionsFromServer,
+} from '../posts/collections';
+import {
+  closeAvatarCropModal,
+  closeCoverCropModal,
+  closeUserProfileModal,
+  configureProfileHooks,
+  loadMyProfile,
+  onAvatarCropZoomChange,
+  onCoverCropZoomChange,
+  openAvatarCropModal,
+  openBlueTickRequestModal,
+  openEditInfoModal,
+  openMyFollowsModal,
+  openMyUserProfile,
+  openReportFromProfile,
+  profileStartChat,
+  saveCroppedAvatarPhoto,
+  saveCroppedCoverPhoto,
+  saveEditedInfo,
+  setupCoverUploadHandler,
+  setupPfpUploadHandler,
+  submitBlueTickRequest,
+  switchProfileSubTab,
+  switchUpProfileSubTab,
+  toggleFollowUser,
+  viewUserProfile,
+} from '../profile/profile';
+import { loadReelsFeed } from '../reels/reels';
+import { configureSearchHooks, performSearch, setSearchMode, setupSearchHandlers, toggleSearch } from '../search/search';
+import {
+  cancelChatUnlockVerify,
+  challengePasscodeSecurity,
+  disable2FA,
+  disableChatLock,
+  logoutFrom2FA,
+  open2FASetupModal,
+  openChatLockSetup,
+  openPrivacySecurityModal,
+  openSecurityCenter,
+  requireChatUnlock,
+  revokeOtherSessions,
+  save2FASettings,
+  saveSecureSettings,
+  submit2FAVerification,
+  submitChatUnlockVerify,
+  submitNewChatLockPassword,
+  submitPasswordChallenge,
+  toggleOnlineStatusVisibility,
+  updatePasswordAction,
+} from '../security/security';
+import {
+  clearLocalAppCache,
+  closeSettingsSubPage,
+  initSettingsCustomSelects,
+  openFaqDoc,
+  openNotificationsFromSettings,
+  openPrivacyActions,
+  openReportFromSettings,
+  openSettingsSubPage,
+  openSupportFromSettings,
+  saveAppearancePreference,
+  saveHomeFollowPreference,
+  saveNotificationPreference,
+  savePrivacyPreference,
+  saveProfileVisibilitySetting,
+  selectAppearanceTheme,
+  submitVerificationFromSubPage,
+  syncTelegramSettingsOverview,
+  toggleSelfDestructFromPrivacy,
+} from '../settings/settings';
+import {
+  addAnotherStoryFromViewer,
+  addStorySticker,
+  clearPendingStoryMusic,
+  clearStoryLocationTag,
+  closeStoryCreator,
+  closeStoryView,
+  configureStoriesHooks,
+  deleteActiveOwnStory,
+  handleStoryTap,
+  invalidateStoriesCache,
+  loadStoriesBar,
+  openMyStoryChain,
+  openStoryByTarget,
+  openStoryChainAt,
+  openStoryCreatorToolSheet,
+  openStoryInsightsSheet,
+  openStoryShareSheet,
+  openStoryTextEditor,
+  reactToStory,
+  resetStoryMediaPicker,
+  saveStoryTextEditor,
+  selectStoryEffect,
+  selectStoryLocationTag,
+  selectStoryPresetAudio,
+  selectStoryTextColor,
+  selectStoryTextFont,
+  sendStoryPrivateReply,
+  setupChatsStorySwipeGesture,
+  setupStoryFileHandlers,
+  setupStoryViewerHandlers,
+  shareStoryFromCreator,
+  startStoryUploadFlow,
+  switchStoryInsightsTab,
+  toggleStoriesExpand,
+  toggleStoryMute,
+  toggleStoryReactionTray,
+  toggleStoryTextBg,
+  triggerStoryCreatorPicker,
+} from '../stories/stories';
+import { applyAppTheme, getSavedTheme } from '../styles/theme';
+import { initNetworkGuard } from '../utils/network';
+
+let previousOnlineState: boolean | null = null;
+
+function setupConnectivityBanner(): void {
+  const updateBanner = () => {
+    const banner = document.getElementById('fb-connection-banner');
+    const text = document.getElementById('connection-banner-text');
+    if (!banner || !text) return;
+
+    if (navigator.onLine) {
+      if (previousOnlineState === false) {
+        banner.classList.remove('bg-rose-600');
+        banner.classList.add('bg-emerald-600');
+        text.textContent = 'Connection restored.';
+        banner.classList.remove('-translate-y-full');
+        banner.classList.add('translate-y-0');
+        setTimeout(() => {
+          banner.classList.add('-translate-y-full');
+          banner.classList.remove('translate-y-0');
+        }, 2800);
+      }
+      previousOnlineState = true;
+    } else {
+      banner.classList.remove('bg-emerald-600');
+      banner.classList.add('bg-rose-600');
+      text.textContent = 'No Internet Connection.';
+      banner.classList.remove('-translate-y-full');
+      banner.classList.add('translate-y-0');
+      previousOnlineState = false;
+    }
+  };
+
+  window.addEventListener('online', updateBanner);
+  window.addEventListener('offline', updateBanner);
+  updateBanner();
+}
+
+function closeModal(id: string): void {
+  if (id === 'modal-user-profile') {
+    closeUserProfileModal();
+    return;
+  }
+  if (id === 'modal-group-profile') {
+    closeGroupProfileModal();
+    return;
+  }
+  if (id === 'modal-chat-media-fullview') {
+    closeAppMediaModal();
+    return;
+  }
+  document.getElementById(id)?.classList.add('hidden');
+}
+
+function closeSubPage(id: string): void {
+  document.getElementById(id)?.classList.add('hidden');
+  appState.activeSubPage = null;
+}
+
+async function promptStoragePermission(target: 'pfp' | 'cover' | 'post' | 'story' | 'chat-media'): Promise<void> {
+  if (target === 'chat-media' && appState.activeChatId === 'nexgen_broadcast') {
+    showToast('Media sharing is disabled in this read-only channel.', 'warning');
+    return;
+  }
+  if (target === 'post') {
+    await openPostSelectorModal('image');
+    return;
+  }
+  if (target === 'story') {
+    await startStoryUploadFlow();
+    return;
+  }
+  if (target === 'pfp') {
+    const el = document.getElementById('pfp-file-input') as HTMLInputElement | null;
+    if (el) el.click();
+    return;
+  }
+  if (target === 'cover') {
+    const el = document.getElementById('cover-file-input') as HTMLInputElement | null;
+    if (el) el.click();
+    return;
+  }
+  if (target === 'chat-media') {
+    const el = document.getElementById('chat-file-input') as HTMLInputElement | null;
+    if (el) el.click();
+  }
+}
+
+function exposeWindowBridge(): void {
+  const api: Record<string, unknown> = {
+    // Auth & core
+    showAuthScreen,
+    toggleAuthMode,
+    togglePasswordVisibility,
+    handleAuthAction,
+    handleSignupPhoneInput,
+    openCountryPickerSheet,
+    filterCountryPicker,
+    selectSignupCountry,
+    retryAppLoading,
+    logout,
+    handleSuspensionLogout,
+    openWarningDetailsModal,
+    openCommunityGuidelines,
+    closeModal,
+    closeSubPage,
+    openBottomSheet,
+    closeBottomSheet,
+    openCustomSelectSheet,
+    selectCustomOption,
+    dismissGlobalToast,
+    promptStoragePermission,
+    // Navigation & drawer subpages
+    switchTab,
+    openDrawer,
+    navigateFromDrawer,
+    closeNotificationsPage,
+    markAllNotificationsRead,
+    submitSupportTicket,
+    submitUserReport,
+    // Posts & Reels
+    openPostSelectorModal,
+    closeCreatePostPage,
+    clearCreatePostMedia,
+    triggerPostMediaPicker,
+    removeCreatePostPhotoAt,
+    toggleCreatePostPrivacyMenu,
+    selectCreatePostPrivacy,
+    toggleCreatePostTool,
+    insertPostEmoji,
+    selectCreatePostFeeling,
+    clearCreatePostFeeling,
+    selectCreatePostLocation,
+    clearCreatePostLocation,
+    addCreatePostPollOption,
+    removeCreatePostPollOption,
+    clearCreatePostPoll,
+    selectCreatePostReelAudio,
+    submitUnifiedPost,
+    openPostDetail,
+    openPostOptionsSheet,
+    openPostReportSheet,
+    selectPostReportReason,
+    submitPostReport,
+    submitPostComment,
+    deletePostComment,
+    editCurrentPostCaption,
+    deleteCurrentPost,
+    togglePostReaction,
+    openPostReactionPicker,
+    openSharePostSheet,
+    copyCurrentShareLink,
+    openSaveToCollectionSheet,
+    createCollectionAndSaveActivePost,
+    openSavedCollectionsSubPage,
+    handleCollectionsBackClick,
+    createCollectionFromSettings,
+    // Stories
+    toggleStoriesExpand,
+    openMyStoryChain,
+    addAnotherStoryFromViewer,
+    deleteActiveOwnStory,
+    openStoryInsightsSheet,
+    switchStoryInsightsTab,
+    openStoryChainAt,
+    openStoryByTarget,
+    handleStoryTap,
+    closeStoryView,
+    reactToStory,
+    toggleStoryMute,
+    toggleStoryReactionTray,
+    sendStoryPrivateReply,
+    openStoryShareSheet,
+    clearPendingStoryMusic,
+    closeStoryCreator,
+    resetStoryMediaPicker,
+    triggerStoryCreatorPicker,
+    openStoryTextEditor,
+    toggleStoryTextBg,
+    selectStoryTextColor,
+    selectStoryTextFont,
+    saveStoryTextEditor,
+    openStoryCreatorToolSheet,
+    selectStoryEffect,
+    selectStoryPresetAudio,
+    addStorySticker,
+    selectStoryLocationTag,
+    clearStoryLocationTag,
+    shareStoryFromCreator,
+    // Chats
+    openChat,
+    closeChat,
+    sendMessage,
+    loadOlderChatMessages,
+    scrollToChatMessage,
+    quickHeartMessage,
+    openMessageReactionPanel,
+    submitMessageReaction,
+    replyToSelectedMessage,
+    clearReplyPreview,
+    openForwardMessageSheet,
+    deleteSelectedMessage,
+    openReactionDetailsModal,
+    toggleChatMenu,
+    closeChatsDropdownMenus,
+    handleChatHeaderClick,
+    toggleBlockUser,
+    openChatThemeModal,
+    setChatTheme,
+    triggerThemeGallery,
+    openAppMediaModal,
+    closeAppMediaModal,
+    openChatMediaFullview,
+    toggleLocalChatsSearch,
+    filterLocalChats,
+    toggleChatsDropdownMenu,
+    toggleUnreadChatsFilter,
+    openBlockedUsersFromMenu,
+    toggleInChatSearch,
+    filterActiveChatMessages,
+    openSingleChatClearSheet,
+    executeSingleChatClear,
+    markAllChatsAsRead,
+    clearAllConversations,
+    openChatConversationOptions,
+    togglePinChatConversation,
+    toggleMuteChatConversation,
+    toggleUnreadChatConversation,
+    openInfoFromChatConversationOptions,
+    clearMessagesFromChatConversationOptions,
+    deleteChatFromConversationOptions,
+    toggleBlockFromChatConversationOptions,
+    leaveGroupFromChatConversationOptions,
+    // Calls
+    initiateCall,
+    declineCall,
+    endCall,
+    toggleCallMute,
+    toggleCallCamera,
+    switchCamera,
+    toggleCallSpeaker,
+    toggleScreenShare,
+    handleCallScreenTap,
+    // Profile
+    openMyUserProfile,
+    closeUserProfileModal,
+    viewUserProfile,
+    switchProfileSubTab,
+    switchUpProfileSubTab,
+    toggleFollowUser,
+    profileStartChat,
+    openReportFromProfile,
+    openEditInfoModal,
+    saveEditedInfo,
+    openMyFollowsModal,
+    openBlueTickRequestModal,
+    submitBlueTickRequest,
+    closeCoverCropModal,
+    onCoverCropZoomChange,
+    saveCroppedCoverPhoto,
+    closeAvatarCropModal,
+    onAvatarCropZoomChange,
+    saveCroppedAvatarPhoto,
+    // Groups
+    openCreateGroupModal,
+    submitCreateGroup,
+    openGroupProfile,
+    closeGroupProfileModal,
+    switchGpProfileSubTab,
+    openGroupMemberListModal,
+    openGroupEditInfoModal,
+    saveEditedGroupInfo,
+    openGroupSettingsPage,
+    closeGroupSettingsPage,
+    openGroupOwnerBlueTickModal,
+    submitGroupBlueTickRequest,
+    openAdminPopup,
+    performGroupUserSearch,
+    addMemberToActiveGroup,
+    removeGroupMember,
+    toggleGroupAdminRole,
+    selectRestrictMember,
+    applyMemberRestriction,
+    unrestrictGroupMember,
+    toggleGroupSecureOnServer,
+    triggerGroupPfpUpload,
+    // Search
+    toggleSearch,
+    setSearchMode,
+    performSearch,
+    // Security
+    challengePasscodeSecurity,
+    submitPasswordChallenge,
+    openChatLockSetup,
+    submitNewChatLockPassword,
+    disableChatLock,
+    submitChatUnlockVerify,
+    cancelChatUnlockVerify,
+    openPrivacySecurityModal,
+    updatePasswordAction,
+    saveSecureSettings,
+    toggleOnlineStatusVisibility,
+    open2FASetupModal,
+    save2FASettings,
+    disable2FA,
+    submit2FAVerification,
+    logoutFrom2FA,
+    openSecurityCenter,
+    revokeOtherSessions,
+    // Telegram Settings & Sub-Pages
+    openSettingsSubPage,
+    closeSettingsSubPage,
+    selectAppearanceTheme,
+    saveNotificationPreference,
+    savePrivacyPreference,
+    saveAppearancePreference,
+    saveHomeFollowPreference,
+    saveProfileVisibilitySetting,
+    toggleSelfDestructFromPrivacy,
+    submitVerificationFromSubPage,
+    clearLocalAppCache,
+    openNotificationsFromSettings,
+    openSupportFromSettings,
+    openReportFromSettings,
+    openPrivacyActions,
+    openFaqDoc,
+  };
+
+  Object.entries(api).forEach(([key, fn]) => {
+    (window as unknown as Record<string, unknown>)[key] = fn;
+  });
+
+  Object.defineProperty(window, 'viewingProfileUid', {
+    get: () => appState.viewingProfileUid,
+    configurable: true,
+  });
+}
+
+let globalLongPressBound = false;
+let deepLinksHandled = false;
+
+function installGlobalLongPressGuard(): void {
+  if (globalLongPressBound || typeof document === 'undefined') return;
+  globalLongPressBound = true;
+  document.addEventListener(
+    'contextmenu',
+    (ev) => {
+      const target = ev.target as HTMLElement | null;
+      if (
+        target?.closest('#chats-list .sy-chat-list-row') ||
+        target?.closest('#messages-container [data-chat-msg-bubble]') ||
+        target?.closest('[id^="feed-like-btn-"]') ||
+        target?.closest('#story-love-btn') ||
+        target?.closest('input, textarea, [contenteditable="true"]')
+      ) {
+        return;
+      }
+      ev.preventDefault();
+      ev.stopPropagation();
+    },
+    { capture: true },
+  );
+}
+
+function setupPasswordErrorClearHandlers(root: ParentNode = document): void {
+  const bindings: Array<{ inputIds: string[]; errorId: string }> = [
+    { inputIds: ['auth-pass', 'auth-conf-pass'], errorId: 'auth-error-pass' },
+    { inputIds: ['setup-chatlock-pass', 'setup-chatlock-conf'], errorId: 'setup-chatlock-error' },
+    { inputIds: ['chat-lock-pass-input'], errorId: 'chat-lock-verify-error' },
+    { inputIds: ['ps-current-pass', 'ps-new-pass', 'ps-conf-pass'], errorId: 'ps-pass-error' },
+    { inputIds: ['setup-2fa-current-pass', 'setup-2fa-new-pass', 'setup-2fa-conf-pass'], errorId: 'setup-2fa-error' },
+  ];
+
+  bindings.forEach(({ inputIds, errorId }) => {
+    inputIds.forEach((id) => {
+      const input = root.querySelector<HTMLInputElement>(`#${id}`);
+      if (!input || input.dataset.passErrClearBound === 'true') return;
+      input.dataset.passErrClearBound = 'true';
+      input.addEventListener('input', () => {
+        const errEl = document.getElementById(errorId);
+        if (errEl) errEl.classList.add('hidden');
+      });
+    });
+  });
+}
+
+function handleInitialDeepLinks(): void {
+  if (deepLinksHandled || typeof window === 'undefined') return;
+  deepLinksHandled = true;
+  const params = new URLSearchParams(window.location.search);
+  const postParam = params.get('post');
+  const storyParam = params.get('story');
+
+  if (postParam) {
+    const sepIdx = postParam.indexOf('_');
+    const authorUid = sepIdx > 0 ? postParam.slice(0, sepIdx) : '';
+    const postId = sepIdx > 0 ? postParam.slice(sepIdx + 1) : postParam;
+    if (authorUid && postId) {
+      void openPostDetail(postId, authorUid);
+    }
+  } else if (storyParam) {
+    const sepIdx = storyParam.indexOf('_');
+    const ownerUid = sepIdx > 0 ? storyParam.slice(0, sepIdx) : storyParam;
+    const storyId = sepIdx > 0 ? storyParam.slice(sepIdx + 1) : undefined;
+    if (ownerUid) {
+      void openStoryByTarget(ownerUid, storyId);
+    }
+  }
+
+  if ((postParam || storyParam) && window.history?.replaceState) {
+    try {
+      window.history.replaceState({}, document.title, window.location.pathname || '/');
+    } catch {
+      // ignore history restriction
+    }
+  }
+}
+
+export async function bootstrapSyphraApp(): Promise<void> {
+  applyAppTheme(getSavedTheme());
+
+  const mountTarget = document.getElementById('app');
+  if (mountTarget) {
+    mountTarget.innerHTML = renderAppShellHtml();
+  }
+
+  exposeWindowBridge();
+  initNetworkGuard();
+  initBottomSheets();
+  initSettingsCustomSelects();
+  setupNavigationInteractions();
+  setupConnectivityBanner();
+  setupPostMediaHelpers();
+  setupStoryFileHandlers();
+  setupStoryViewerHandlers();
+  setupChatsStorySwipeGesture();
+  setupChatInputAndMediaHandlers();
+  initChatDropdownDismissHandlers();
+  setupPfpUploadHandler();
+  setupCoverUploadHandler();
+  setupGroupPfpHandler();
+  setupSearchHandlers();
+  setupCallTouchControls();
+  setupPasswordErrorClearHandlers();
+  installGlobalLongPressGuard();
+
+  configureNavigationHooks({
+    onLoadChats: () => {
+      loadChatList();
+      void loadStoriesBar();
+    },
+    onLoadReels: () => {
+      void loadReelsFeed();
+    },
+    onLoadProfile: () => {
+      loadMyProfile();
+    },
+    onLoadSettings: () => {
+      syncTelegramSettingsOverview();
+    },
+    onPauseVideos: pauseAllFeedVideos,
+    onCloseChat: closeChat,
+    onCloseStory: closeStoryView,
+    onCloseCreatePost: closeCreatePostPage,
+    onCloseStoryCreator: closeStoryCreator,
+    onOpenNotifications: openNotificationsPage,
+    onOpenSecurityCenter: () => void openSecurityCenter(),
+    onOpenSupport: openSupportPage,
+    onOpenReport: () => openReportPage(),
+    onOpenInfoPage: openInfoPage,
+    onRequireChatUnlock: async (onSuccess) => {
+      const ok = await requireChatUnlock();
+      if (ok) onSuccess();
+    },
+  });
+
+  configureAuthHooks({
+    onShowMain: () => {
+      subscribeMyFollowsRealtime();
+      void syncSavedCollectionsFromServer();
+      loadChatList();
+      initIncomingCallsListener();
+      handleInitialDeepLinks();
+
+      // Priority 1: Load Home Feed + Stories simultaneously first
+      void Promise.all([loadHomeFeed(), loadStoriesBar()]).finally(() => {
+        // Priority 2: Gently preload My Profile (posts/videos/followers) + Reels in background
+        const warmSecondary = () => {
+          loadMyProfile();
+          void loadReelsFeed(false, true);
+        };
+        if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
+          (window as unknown as { requestIdleCallback: (cb: () => void, opts?: { timeout: number }) => void }).requestIdleCallback(
+            warmSecondary,
+            { timeout: 1200 },
+          );
+        } else {
+          setTimeout(warmSecondary, 180);
+        }
+      });
+    },
+    onRefreshChatList: () => loadChatList(),
+  });
+
+  configureNotificationsHooks({
+    onOpenPost: (postId, authorUid) => void openPostDetail(postId, authorUid),
+    onOpenStory: (ownerUid, storyId) => void openStoryByTarget(ownerUid, storyId),
+    onOpenProfile: (uid) => void viewUserProfile(uid),
+  });
+
+  configurePostsHooks({
+    onOpenUserProfile: (uid) => void viewUserProfile(uid),
+    onOpenChatFromShare: (uid, name, pfp) => void openChat(uid, name, pfp),
+  });
+
+  configureCollectionsHooks({
+    onOpenPostDetail: (postId, authorUid) => void openPostDetail(postId, authorUid),
+  });
+
+  configureStoriesHooks({
+    onOpenUserProfile: (uid) => void viewUserProfile(uid),
+  });
+
+  configureChatHooks({
+    onOpenUserProfile: (uid) => void viewUserProfile(uid),
+    onOpenGroupProfile: (gid) => openGroupProfile(gid),
+    onOpenBlockedUsers: () => void openSecurityCenter(),
+  });
+
+  configureProfileHooks({
+    onStartChat: (uid, name, pfp) => void openChat(uid, name, pfp),
+    verifyGroupAdmin: async (gid) => Boolean(await verifyGroupAuthority(gid, 'admin')),
+    onStoryPosted: async () => {
+      invalidateStoriesCache();
+      await loadStoriesBar(true);
+    },
+  });
+
+  configureGroupsHooks({
+    onOpenChat: (gid, name, pfp) => void openChat(gid, name, pfp),
+    onOpenUserProfile: (uid) => void viewUserProfile(uid),
+    onCropGroupAvatar: (file, groupId) => void openAvatarCropModal(file, { mode: 'group', groupId }),
+  });
+
+  configureSearchHooks({
+    onOpenUserProfile: (uid) => void viewUserProfile(uid),
+    onStartChat: (uid, name, pfp) => void openChat(uid, name, pfp),
+    onOpenGroupProfile: (gid) => openGroupProfile(gid),
+  });
+
+  // 15s initialization watchdog
+  setTimeout(() => {
+    if (!appState.hasInitializedSucceeded) {
+      document.getElementById('loader-normal-container')?.classList.add('hidden');
+      document.getElementById('loader-error-container')?.classList.remove('hidden');
+    }
+  }, 15_000);
+
+  try {
+    await initFirebaseClient();
+  } catch (err) {
+    console.error('Failed to initialize Firebase client from /api/firebase-config:', err);
+    document.getElementById('loader-normal-container')?.classList.add('hidden');
+    document.getElementById('loader-error-container')?.classList.remove('hidden');
+    return;
+  }
+
+  onAuthStateChanged(auth, async (user) => {
+    if (user) {
+      await checkUser(user);
+    } else {
+      appState.hasInitializedSucceeded = true;
+      appState.listeners.clearAll();
+      cleanupCallState();
+      document.getElementById('screen-loading')?.classList.add('hidden');
+      document.getElementById('screen-main')?.classList.add('hidden');
+      document.getElementById('screen-welcome')?.classList.remove('hidden');
+    }
+  });
+}

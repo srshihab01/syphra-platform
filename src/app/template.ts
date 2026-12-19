@@ -1,0 +1,2756 @@
+import { BRAND_FALLBACK_ICON } from './state';
+import { SOCIAL_LINKS } from '../navigation/socialConfig';
+
+function renderSocialIcons(): string {
+  return SOCIAL_LINKS.map(
+    (s) => `
+      <a
+        href="${s.url}"
+        target="_blank"
+        rel="noopener noreferrer"
+        title="${s.label}"
+        aria-label="${s.label}"
+        class="h-10 rounded-xl border border-[var(--sy-border)] bg-[var(--sy-surface-muted)] flex items-center justify-center text-[var(--sy-text-secondary)] hover:text-white hover:border-transparent transition-all active:scale-95"
+        style="--hover-bg:${s.accent}"
+        onmouseenter="this.style.backgroundColor='${s.accent}'"
+        onmouseleave="this.style.backgroundColor=''"
+      >
+        ${s.svg}
+      </a>`,
+  ).join('');
+}
+
+export function renderAppShellHtml(): string {
+  return `
+  <!-- Connection Status Bar -->
+  <div id="fb-connection-banner" class="fixed top-0 left-0 right-0 z-[650] text-white text-xs py-2 px-4 text-center font-bold flex items-center justify-center gap-2 -translate-y-full transition-all duration-300">
+    <i class="fas fa-wifi"></i> <span id="connection-banner-text">No Internet Connection.</span>
+  </div>
+
+  <!-- Global Single Toast -->
+  <div id="global-toast" role="status" aria-live="polite" class="sy-toast-card fixed inset-x-3 mx-auto max-w-[520px] z-[700] text-xs py-2.5 px-3 rounded-2xl grid grid-cols-[28px_1fr_28px] items-center gap-2 -translate-y-2.5 scale-[0.97] opacity-0 pointer-events-none transition-all duration-200">
+    <span aria-hidden="true" class="w-7 h-7 shrink-0"></span>
+    <div id="global-toast-content" class="min-w-0 flex items-center justify-center gap-2">
+      <span id="global-toast-icon" class="w-7 h-7 flex items-center justify-center shrink-0"></span>
+      <span id="global-toast-text" class="min-w-0 text-left font-bold leading-snug break-words line-clamp-2">Ready</span>
+    </div>
+    <button id="global-toast-dismiss" type="button" onclick="dismissGlobalToast()" aria-label="Dismiss notification" class="w-7 h-7 rounded-xl hover:bg-[var(--sy-surface-muted)] text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] flex items-center justify-center transition shrink-0">
+      <i class="fas fa-times text-[11px]"></i>
+    </button>
+  </div>
+
+  <!-- Upload Progress Overlay -->
+  <div id="upload-progress-overlay" class="fixed inset-0 z-[600] bg-black/80 flex flex-col items-center justify-center space-y-4 hidden">
+    <div class="w-12 h-12 border-4 border-blue-500 border-t-transparent rounded-full animate-spin"></div>
+    <p id="upload-progress-label" class="text-xs font-semibold text-slate-200 tracking-wider">Uploading media, please wait...</p>
+  </div>
+
+  <!-- ACCOUNT DISABLED SCREEN -->
+  <div id="modal-disabled-account" class="fixed inset-0 z-[500] bg-black flex flex-col items-center justify-center p-6 text-white hidden">
+    <div class="bg-[#18181b] w-full max-w-sm rounded-3xl p-6 text-center space-y-4 border border-red-600/30">
+      <div class="w-16 h-16 bg-red-600/10 text-red-500 rounded-full flex items-center justify-center text-3xl mx-auto border border-red-500/20">
+        <i class="fas fa-user-slash"></i>
+      </div>
+      <h3 class="font-black text-xl text-red-500 tracking-tight">Account Permanently Disabled</h3>
+      <p class="text-xs text-zinc-300 leading-relaxed text-left">
+        Your account was terminated for repeated violations of Syphra safety policies and community guidelines. This decision cannot be appealed.
+      </p>
+      <button onclick="handleSuspensionLogout()" class="w-full bg-red-600 hover:bg-red-700 text-white font-bold py-3.5 rounded-xl text-xs transition shadow-lg">
+        <i class="fas fa-sign-out-alt mr-1.5"></i> Exit App
+      </button>
+    </div>
+  </div>
+
+  <!-- SUSPENSION MODAL -->
+  <div id="modal-suspension" class="fixed inset-0 z-[400] bg-black flex flex-col items-center justify-center p-6 text-white hidden">
+    <div class="bg-[#18181b] w-full max-w-sm rounded-3xl p-6 text-white shadow-2xl border border-red-500/30 text-center space-y-4">
+      <div class="w-16 h-16 bg-red-600/10 text-red-500 rounded-full flex items-center justify-center text-3xl mx-auto border border-red-500/20 animate-pulse">
+        <i class="fas fa-ban"></i>
+      </div>
+      <h3 class="font-black text-xl text-red-500 name-font">Account Suspended</h3>
+      <div class="text-xs text-zinc-300 space-y-3 leading-relaxed text-left">
+        <p class="font-semibold text-center text-red-400">Your account has been temporarily restricted.</p>
+        <p><strong>Reason:</strong> Violation of community guidelines, security rules, or failure to comply with system protocols.</p>
+        <p><strong>Suspension Duration:</strong> <span id="suspension-duration" class="text-white font-bold">...</span></p>
+        <p><strong>Restoration Date:</strong> <span id="suspension-date" class="text-white font-bold">...</span></p>
+        <p class="text-center text-zinc-400 mt-2 font-medium">Your account access will automatically restore once the suspension period ends.</p>
+      </div>
+      <button onclick="handleSuspensionLogout()" class="w-full bg-red-600 hover:bg-red-700 text-white font-bold py-3.5 rounded-xl text-xs transition shadow-lg shadow-red-600/20">
+        <i class="fas fa-sign-out-alt mr-1.5"></i> Logout
+      </button>
+    </div>
+  </div>
+
+  <!-- Hidden File Inputs -->
+  <input type="file" id="pfp-file-input" accept="image/*" class="hidden">
+  <input type="file" id="cover-file-input" accept="image/*" class="hidden">
+  <input type="file" id="post-file-input" accept="image/*,video/*" class="hidden">
+  <input type="file" id="story-file-input" accept="image/*,video/*" class="hidden">
+  <input type="file" id="story-music-input" accept="audio/*" class="hidden">
+  <input type="file" id="chat-file-input" accept="image/*,video/*" class="hidden">
+  <input type="file" id="theme-gallery-input" accept="image/*" class="hidden">
+  <input type="file" id="thumbnail-file-input" accept="image/*" class="hidden">
+  <input type="file" id="group-pfp-file-input" accept="image/*" class="hidden">
+
+  <!-- LOADER SCREEN -->
+  <div id="screen-loading" class="fixed inset-0 z-[100] bg-[var(--sy-bg)] flex flex-col items-center justify-center text-[var(--sy-text)] transition-opacity duration-300 px-6">
+    <div id="loader-normal-container" class="flex flex-col items-center text-center">
+      <div class="relative mb-5">
+        <div class="absolute -inset-3 rounded-[30px] bg-blue-500/20 blur-xl animate-pulse pointer-events-none"></div>
+        <img src="${BRAND_FALLBACK_ICON}" alt="Syphra" class="relative w-20 h-20 rounded-[24px] shadow-2xl border border-blue-500/25 object-cover">
+      </div>
+      <h2 class="text-2xl font-black tracking-tight name-font">Syphra</h2>
+      <p class="text-[11px] uppercase tracking-[0.22em] text-blue-500 font-bold mt-1 mb-5">Private Messenger</p>
+      <div class="sy-loader-track">
+        <div class="sy-loader-bar"></div>
+      </div>
+    </div>
+    <div id="loader-error-container" class="hidden flex flex-col items-center space-y-4 px-6 text-center">
+      <div class="w-16 h-16 bg-red-600/10 text-red-500 rounded-full flex items-center justify-center text-3xl border border-red-500/20">
+        <i class="fas fa-exclamation-triangle animate-pulse"></i>
+      </div>
+      <h3 class="font-extrabold text-lg">Something went wrong</h3>
+      <p class="text-xs text-[var(--sy-text-secondary)] max-w-xs leading-relaxed">Initialization took longer than 15 seconds. Check your connection and retry.</p>
+      <button id="btn-loader-retry" onclick="retryAppLoading()" class="bg-blue-600 hover:bg-blue-700 text-white font-extrabold px-6 py-3 rounded-2xl text-xs transition active:scale-95 shadow-lg">
+        <i class="fas fa-sync-alt mr-1.5"></i> Retry Connection
+      </button>
+    </div>
+  </div>
+
+  <!-- WELCOME SCREEN -->
+  <div id="screen-welcome" class="fixed inset-0 z-50 bg-gradient-to-b from-[#07122c] via-[#030712] to-[#000000] flex flex-col justify-between p-8 text-center text-white">
+    <div class="my-auto flex flex-col items-center">
+      <img src="${BRAND_FALLBACK_ICON}" alt="Syphra Brand" class="w-24 h-24 rounded-[28px] mb-6 shadow-2xl border border-white/15 object-cover">
+      <h1 class="text-4xl font-extrabold tracking-tight name-font">Syphra</h1>
+      <p class="text-blue-200/80 mt-2 text-sm max-w-xs font-medium">Private Messenger for the next generation with speed, reels, stories, and security.</p>
+    </div>
+    <div class="w-full max-w-sm mx-auto pb-6">
+      <button onclick="showAuthScreen()" class="w-full py-4 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-sm shadow-xl shadow-blue-600/25 flex items-center justify-center gap-2 transition active:scale-95">
+        <span>Get Started</span> <i class="fas fa-arrow-right"></i>
+      </button>
+    </div>
+  </div>
+
+  <!-- AUTH SCREEN -->
+  <div id="screen-auth" class="fixed inset-0 z-50 bg-[var(--sy-bg)] text-[var(--sy-text)] flex flex-col justify-between p-8 hidden overflow-y-auto">
+    <div class="max-w-md w-full mx-auto">
+      <div class="flex items-center gap-3 mt-4 mb-6">
+        <img src="${BRAND_FALLBACK_ICON}" alt="Syphra" class="w-11 h-11 rounded-2xl shadow-lg object-cover border border-[var(--sy-border)]">
+        <div>
+          <h1 class="text-2xl font-black tracking-tight name-font">Syphra</h1>
+          <p class="text-[10px] uppercase tracking-widest text-blue-500 font-bold">Private Messenger</p>
+        </div>
+      </div>
+      <h2 id="auth-title" class="text-2xl font-black tracking-tight">Welcome to Syphra</h2>
+      <p id="auth-subtitle" class="text-[var(--sy-text-secondary)] text-xs mt-1 font-medium">Sign in with email, username, or phone number</p>
+
+      <div class="space-y-3 my-6">
+        <div id="auth-signup-fields" class="space-y-3 hidden">
+          <div class="grid grid-cols-2 gap-2">
+            <input id="auth-fname" type="text" placeholder="First Name" class="w-full p-3.5 bg-[var(--sy-surface)] border border-[var(--sy-border)] rounded-xl outline-none text-sm focus:border-blue-500 font-semibold">
+            <input id="auth-lname" type="text" placeholder="Last Name" class="w-full p-3.5 bg-[var(--sy-surface)] border border-[var(--sy-border)] rounded-xl outline-none text-sm focus:border-blue-500 font-semibold">
+          </div>
+          <div class="flex items-center bg-[var(--sy-surface)] border border-[var(--sy-border)] rounded-xl overflow-hidden focus-within:border-blue-500">
+            <input id="auth-country-code" type="hidden" value="+880" data-country-code="BD">
+            <button id="auth-country-picker-btn" type="button" onclick="openCountryPickerSheet()" aria-label="Select country code" class="py-3.5 pl-3 pr-2.5 flex items-center gap-1.5 font-bold cursor-pointer text-xs hover:bg-[var(--sy-surface-muted)] transition shrink-0">
+              <span id="auth-country-flag" class="text-base leading-none">🇧🇩</span>
+              <span id="auth-country-dial">+880</span>
+              <i class="fas fa-chevron-down text-[10px] text-[var(--sy-text-muted)]"></i>
+            </button>
+            <div class="h-5 w-[1px] bg-[var(--sy-border)]"></div>
+            <input id="auth-phone" type="tel" inputmode="tel" autocomplete="tel-national" oninput="handleSignupPhoneInput()" placeholder="01712345678" class="flex-1 bg-transparent p-3.5 outline-none text-sm font-semibold">
+          </div>
+          <p id="auth-phone-hint" class="text-[10px] text-[var(--sy-text-muted)] font-semibold pl-1">Enter a valid Bangladesh (+880) number, e.g. 01712345678</p>
+          <p id="auth-error-signup" class="text-red-500 text-[11px] hidden font-semibold pl-1">Invalid signup details.</p>
+        </div>
+
+        <div id="auth-email-group">
+          <input id="auth-email" type="text" placeholder="Email, Username or Phone" class="w-full p-3.5 bg-[var(--sy-surface)] border border-[var(--sy-border)] rounded-xl outline-none text-sm focus:border-blue-500 font-semibold">
+          <p id="auth-error-email" class="text-red-500 text-[11px] mt-1 hidden font-semibold pl-1">Incorrect username, email format, or unregistered number.</p>
+        </div>
+
+        <div>
+          <div class="relative">
+            <input id="auth-pass" type="password" placeholder="Password" class="w-full p-3.5 pr-11 bg-[var(--sy-surface)] border border-[var(--sy-border)] rounded-xl outline-none text-sm focus:border-blue-500 font-semibold">
+            <button type="button" data-toggle-pass="auth-pass" onclick="togglePasswordVisibility('auth-pass', this)" aria-label="Show password" aria-pressed="false" class="absolute right-3 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] transition">
+              <i class="far fa-eye text-xs"></i>
+            </button>
+          </div>
+          <p id="auth-error-pass" class="text-red-500 text-[11px] mt-1 hidden font-semibold pl-1">Please enter a valid password.</p>
+        </div>
+
+        <div id="auth-conf-pass-group" class="hidden">
+          <div class="relative">
+            <input id="auth-conf-pass" type="password" placeholder="Confirm Password" class="w-full p-3.5 pr-11 bg-[var(--sy-surface)] border border-[var(--sy-border)] rounded-xl outline-none text-sm focus:border-blue-500 font-semibold">
+            <button type="button" data-toggle-pass="auth-conf-pass" onclick="togglePasswordVisibility('auth-conf-pass', this)" aria-label="Show password" aria-pressed="false" class="absolute right-3 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] transition">
+              <i class="far fa-eye text-xs"></i>
+            </button>
+          </div>
+        </div>
+
+        <button id="auth-btn" onclick="handleAuthAction()" class="w-full py-3.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-sm shadow-lg shadow-blue-600/20 transition active:scale-95">Sign In</button>
+      </div>
+    </div>
+
+    <div class="text-center pb-4">
+      <p id="auth-toggle-text" class="text-xs text-[var(--sy-text-secondary)] font-semibold">Don't have an account? <span onclick="toggleAuthMode()" class="text-blue-500 font-extrabold cursor-pointer hover:underline">Sign Up</span></p>
+    </div>
+  </div>
+
+  <!-- MAIN APP INTERFACE -->
+  <div id="screen-main" class="hidden flex flex-col h-screen overflow-hidden bg-[var(--sy-bg)] text-[var(--sy-text)]">
+    <!-- Text-Only Brand Header (No brand.png image in main header) -->
+    <header id="main-global-header" class="glass border-b border-[var(--sy-border)] flex justify-between items-center px-4 py-3 z-30 shrink-0 sticky top-0">
+      <div class="flex items-center gap-1.5">
+        <button id="btn-open-drawer" type="button" aria-label="Open menu" class="w-10 h-10 -ml-1 rounded-full hover:bg-[var(--sy-surface-muted)] flex items-center justify-center text-[var(--sy-text)] transition active:scale-90">
+          <i class="fas fa-bars text-lg"></i>
+        </button>
+        <h1 id="header-title" class="text-[22px] font-extrabold leading-none sy-brand-wordmark select-none">Syphra</h1>
+      </div>
+      <div class="flex items-center gap-1.5">
+        <button id="btn-header-create" type="button" onclick="openPostSelectorModal()" aria-label="Create post or reel" class="w-10 h-10 rounded-full hover:bg-[var(--sy-surface-muted)] flex items-center justify-center text-[var(--sy-text-secondary)] hover:text-blue-500 transition active:scale-90">
+          <i class="fas fa-plus text-base"></i>
+        </button>
+        <button id="btn-header-search" type="button" onclick="toggleSearch()" aria-label="Search" class="w-10 h-10 rounded-full hover:bg-[var(--sy-surface-muted)] flex items-center justify-center text-[var(--sy-text-secondary)] hover:text-[var(--sy-text)] transition active:scale-90">
+          <i class="fas fa-search text-base"></i>
+        </button>
+        <button id="btn-header-notifications" type="button" aria-label="Notifications" class="relative w-10 h-10 rounded-full hover:bg-[var(--sy-surface-muted)] flex items-center justify-center text-[var(--sy-text-secondary)] hover:text-[var(--sy-text)] transition active:scale-90">
+          <i class="far fa-bell text-lg"></i>
+          <span id="header-notif-badge" class="hidden absolute top-1 right-1 min-w-[16px] h-[16px] px-1 rounded-full bg-rose-500 text-white text-[9px] font-extrabold leading-[16px] text-center ring-2 ring-[var(--sy-bg)] tabular-nums"></span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Viewport -->
+    <main class="flex-1 overflow-hidden relative">
+      <!-- HOME TAB -->
+      <section id="tab-home" class="tab-content h-full overflow-y-auto pb-28 relative" style="touch-action: pan-y;">
+        <div id="pull-spinner" class="absolute top-0 left-0 right-0 flex items-center justify-center py-3 z-20 pointer-events-none opacity-0 transition-opacity">
+          <div class="bg-blue-600 text-white rounded-full p-2.5 shadow-lg flex items-center justify-center w-9 h-9">
+            <i class="fas fa-sync-alt fa-spin text-sm"></i>
+          </div>
+        </div>
+
+        <!-- Full-Bleed Home Create Post Composer Card -->
+        <div id="home-create-post-card" class="bg-[var(--sy-surface)] border-b border-[var(--sy-border)] px-4 pt-3.5 pb-3.5 space-y-3">
+          <div class="flex items-center justify-between gap-3">
+            <div class="flex items-center gap-3 min-w-0">
+              <div class="relative shrink-0">
+                <img id="home-small-pfp" src="" alt="" class="w-11 h-11 rounded-full object-cover bg-[var(--sy-surface-muted)] border border-[var(--sy-border)] cursor-pointer" onclick="openMyUserProfile()">
+                <span class="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-emerald-500 border-2 border-[var(--sy-surface)] pointer-events-none"></span>
+                <div id="home-warning-pfp-badge" class="absolute -top-1 -right-1 w-4 h-4 bg-amber-500 text-white text-[9px] rounded-full hidden flex items-center justify-center shadow font-bold cursor-pointer" onclick="openWarningDetailsModal()">
+                  <i class="fas fa-exclamation"></i>
+                </div>
+              </div>
+              <div class="min-w-0">
+                <p id="home-user-name" class="text-sm font-black text-[var(--sy-text)] truncate leading-tight">Syphra User</p>
+                <p id="home-user-subtitle" class="text-[11px] font-bold text-blue-500 truncate leading-tight mt-0.5">Syphra Creator</p>
+              </div>
+            </div>
+            <input id="post-visibility-select" type="hidden" value="public">
+            <button id="home-composer-visibility-btn" type="button" data-custom-select="post-visibility-select" onclick="openCustomSelectSheet('post-visibility-select')" class="px-3 py-1.5 rounded-full bg-[var(--sy-surface-muted)] border border-[var(--sy-border)] text-[11px] font-bold text-[var(--sy-text-secondary)] flex items-center gap-1.5 shrink-0 hover:border-blue-500 transition">
+              <i id="home-composer-visibility-icon" class="fas fa-globe-americas text-sky-400"></i>
+              <span id="post-visibility-select-label">Public</span>
+              <i class="fas fa-chevron-down text-[9px] opacity-70"></i>
+            </button>
+          </div>
+
+          <button type="button" onclick="openPostSelectorModal('text')" class="w-full text-left px-4 py-2.5 rounded-2xl bg-[var(--sy-bg)] hover:opacity-95 border border-[var(--sy-border)] flex items-center justify-between gap-2 transition">
+            <span id="home-composer-prompt" class="text-xs font-semibold text-[var(--sy-text-secondary)] truncate">What's on your mind?</span>
+            <span class="flex items-center gap-2.5 text-[var(--sy-text-muted)] text-sm shrink-0">
+              <i class="far fa-smile"></i>
+              <i class="fas fa-pen-nib text-xs"></i>
+            </span>
+          </button>
+
+          <div class="grid grid-cols-4 gap-1.5 text-[11px] font-bold">
+            <button type="button" onclick="openPostSelectorModal('image')" class="py-2 px-1.5 rounded-xl bg-emerald-500/12 hover:bg-emerald-500/20 text-emerald-500 flex items-center justify-center gap-1.5 transition">
+              <i class="fas fa-image"></i><span>Photo</span>
+            </button>
+            <button type="button" onclick="openPostSelectorModal('video')" class="py-2 px-1.5 rounded-xl bg-blue-500/12 hover:bg-blue-500/20 text-blue-500 flex items-center justify-center gap-1.5 transition">
+              <i class="fas fa-video"></i><span>Video</span>
+            </button>
+            <button type="button" onclick="openPostSelectorModal('reel')" class="py-2 px-1.5 rounded-xl bg-rose-500/12 hover:bg-rose-500/20 text-rose-500 flex items-center justify-center gap-1.5 transition">
+              <i class="fas fa-clapperboard"></i><span>Reel</span>
+            </button>
+            <button type="button" onclick="promptStoragePermission('story')" class="py-2 px-1.5 rounded-xl bg-amber-500/12 hover:bg-amber-500/20 text-amber-500 flex items-center justify-center gap-1.5 transition">
+              <i class="fas fa-plus-circle"></i><span>Story</span>
+            </button>
+          </div>
+        </div>
+
+        <div id="home-feed-container" class="flex flex-col pb-10 divide-y divide-[var(--sy-border)]"></div>
+      </section>
+
+      <!-- CHATS TAB (Dedicated Tab Header, No 3-line Menu, Smooth Official Telegram Swipe Stories) -->
+      <section id="tab-chats" class="tab-content hidden h-full flex flex-col overflow-hidden bg-[var(--sy-bg)]">
+        <div id="chats-stories-container" class="bg-[var(--sy-bg)] border-b border-[var(--sy-border)] flex flex-col justify-center px-4 select-none relative shrink-0" style="touch-action: pan-y;">
+          <div id="compact-story-header" class="sy-compact-bar flex items-center justify-between w-full shrink-0">
+            <div id="compact-stories-trigger" class="flex items-center min-w-0 cursor-pointer py-1" onclick="toggleStoriesExpand(!document.getElementById('chats-stories-container')?.classList.contains('is-stories-open'))">
+              <div id="compact-stories-circles" class="sy-compact-circles is-empty -space-x-2.5 py-1 pl-0.5 pr-1.5 mr-2 shrink-0"></div>
+              <div class="min-w-0">
+                <h2 id="chats-title-text" class="text-base font-black tracking-tight name-font leading-tight truncate">Chats</h2>
+              </div>
+            </div>
+            <div class="flex items-center gap-1 relative shrink-0">
+              <button type="button" class="w-9 h-9 rounded-full hover:bg-[var(--sy-surface-muted)] flex items-center justify-center text-[var(--sy-text-secondary)] hover:text-[var(--sy-text)]" onclick="toggleLocalChatsSearch(event)" aria-label="Filter chats">
+                <i class="fas fa-search text-sm"></i>
+              </button>
+              <button id="btn-chats-tab-menu" type="button" class="w-9 h-9 rounded-full hover:bg-[var(--sy-surface-muted)] flex items-center justify-center text-[var(--sy-text-secondary)] hover:text-[var(--sy-text)]" onclick="toggleChatsDropdownMenu(event)" aria-label="Chat options">
+                <i class="fas fa-ellipsis-v text-sm"></i>
+              </button>
+              <div id="chats-tab-dropdown-menu" class="absolute right-0 top-10 bg-[var(--sy-surface)] border border-[var(--sy-border)] rounded-2xl shadow-xl w-48 py-2 hidden z-50 font-semibold">
+                <button onclick="openCreateGroupModal(event)" class="w-full text-left px-4 py-2.5 text-xs hover:bg-[var(--sy-surface-muted)] flex items-center gap-2.5">
+                  <i class="fas fa-users text-blue-500 w-4 text-center"></i> Create Group
+                </button>
+                <button id="btn-chats-unread-filter" onclick="toggleUnreadChatsFilter(event)" class="w-full text-left px-4 py-2.5 text-xs hover:bg-[var(--sy-surface-muted)] flex items-center justify-between gap-2">
+                  <span class="flex items-center gap-2.5"><i class="fas fa-envelope-open-text text-blue-500 w-4 text-center"></i> Unread Only</span>
+                  <span id="chats-unread-filter-dot" class="hidden w-2 h-2 rounded-full bg-blue-500"></span>
+                </button>
+                <button onclick="markAllChatsAsRead(event)" class="w-full text-left px-4 py-2.5 text-xs hover:bg-[var(--sy-surface-muted)] flex items-center gap-2.5">
+                  <i class="fas fa-check-double text-blue-500 w-4 text-center"></i> Mark all read
+                </button>
+                <button onclick="openBlockedUsersFromMenu(event)" class="w-full text-left px-4 py-2.5 text-xs hover:bg-[var(--sy-surface-muted)] flex items-center gap-2.5">
+                  <i class="fas fa-user-slash text-amber-500 w-4 text-center"></i> Blocked Users
+                </button>
+                <div class="my-1 border-t border-[var(--sy-border)]"></div>
+                <button onclick="clearAllConversations(event)" class="w-full text-left px-4 py-2.5 text-xs hover:bg-[var(--sy-surface-muted)] flex items-center gap-2.5 text-red-500 font-bold">
+                  <i class="fas fa-trash-alt w-4 text-center"></i> Clear All Chats
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div id="expanded-story-header" class="sy-stories-drawer is-collapsed w-full flex flex-col gap-2">
+            <div id="chats-stories-expanded-list" class="flex gap-3.5 overflow-x-auto hide-scrollbar pt-1 pb-1.5 w-full"></div>
+            <button type="button" onclick="toggleStoriesExpand(false)" aria-label="Collapse stories" class="w-12 py-0.5 mx-auto mb-1 flex items-center justify-center"><span class="w-9 h-1 rounded-full bg-[var(--sy-border)] block"></span></button>
+          </div>
+        </div>
+
+        <div id="chats-local-search-container" class="px-4 py-2 bg-[var(--sy-bg)] hidden border-b border-[var(--sy-border)]">
+          <form action="javascript:void(0)" onsubmit="filterLocalChats(); return false;" class="relative">
+            <input id="chats-local-search-input" type="search" enterkeyhint="search" inputmode="search" placeholder="Search chats by name..." oninput="filterLocalChats()" class="w-full p-2.5 pl-9 pr-4 bg-[var(--sy-surface)] border border-[var(--sy-border)] rounded-xl text-xs outline-none focus:border-blue-500 font-semibold">
+            <i class="fas fa-search absolute left-3 top-1/2 -translate-y-1/2 text-[var(--sy-text-muted)] text-xs"></i>
+          </form>
+        </div>
+
+        <div id="chats-list" class="flex-1 overflow-y-auto divide-y divide-[var(--sy-border)] bg-[var(--sy-bg)] pb-32" style="touch-action: pan-y;"></div>
+      </section>
+
+      <!-- REELS TAB (Theme-Adaptive Light & Dark, No Main Global Header) -->
+      <section id="tab-reels" class="tab-content hidden h-full overflow-y-auto bg-[var(--sy-bg)] text-[var(--sy-text)] relative">
+        <div class="sticky top-0 z-20 flex items-center justify-between px-4 py-3 glass border-b border-[var(--sy-border)]">
+          <div class="flex items-center gap-2.5">
+            <button type="button" onclick="openDrawer()" aria-label="Open menu" class="w-9 h-9 -ml-1 rounded-full bg-[var(--sy-surface)] hover:bg-[var(--sy-surface-muted)] border border-[var(--sy-border)] flex items-center justify-center text-[var(--sy-text)] transition">
+              <i class="fas fa-bars text-sm"></i>
+            </button>
+            <span class="text-base font-black tracking-wide name-font">Reels</span>
+          </div>
+          <button type="button" onclick="openPostSelectorModal('reel')" class="bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold px-3.5 py-1.5 rounded-full shadow flex items-center gap-1.5">
+            <i class="fas fa-plus"></i> Create Reel
+          </button>
+        </div>
+        <div id="reels-feed-container" class="px-3 pt-3 pb-32 space-y-4 max-w-md mx-auto"></div>
+      </section>
+
+      <!-- TIKTOK-STYLE PROFILE TAB (Pic 1 with Blurred Cover Fade / Pic 2 Clean Compact Without Cover, No 3-line Menu) -->
+      <section id="tab-profile" class="tab-content sy-preserved-page hidden h-full overflow-y-auto pb-28 bg-[#000000] text-white">
+        <!-- Cover Banner (expands to h-40 when cover exists, collapses cleanly to h-14 when absent) -->
+        <div id="prof-cover-wrap" class="relative w-full h-14 overflow-hidden">
+          <img id="prof-cover-img" src="" alt="Cover photo" loading="eager" decoding="sync" class="w-full h-full object-cover hidden">
+          <div id="prof-cover-blur" class="hidden absolute inset-x-0 bottom-0 h-20 sy-cover-blur-fade pointer-events-none"></div>
+          <div id="prof-cover-grad" class="hidden absolute inset-0 sy-cover-grad-fade pointer-events-none"></div>
+          <button id="prof-cover-edit-btn" type="button" onclick="promptStoragePermission('cover')" aria-label="Edit cover photo" class="absolute top-3 left-3 w-9 h-9 rounded-full bg-[var(--sy-surface)]/85 hover:bg-[var(--sy-surface)] backdrop-blur-md border border-[var(--sy-border)] text-[var(--sy-text)] flex items-center justify-center shadow-sm active:scale-95 transition z-20">
+            <i class="fas fa-pen text-xs"></i>
+          </button>
+        </div>
+
+        <div id="prof-header-inner" class="px-5 pb-4 mt-0 relative z-10">
+          <div id="warning-profile-banner" class="hidden bg-amber-500/20 border border-amber-500/40 rounded-2xl p-3 mb-4 flex items-center justify-between cursor-pointer" onclick="openWarningDetailsModal()">
+            <div class="flex items-center gap-2.5">
+              <i class="fas fa-exclamation-triangle text-amber-500"></i>
+              <div>
+                <p id="profile-warning-banner-title" class="text-[11px] font-bold text-amber-500">Profile Warning Active</p>
+                <p id="profile-warning-banner-desc" class="text-[9px] text-zinc-400 font-medium">Violated community guidelines. Tap to see details.</p>
+              </div>
+            </div>
+            <i class="fas fa-chevron-right text-slate-400 text-xs"></i>
+          </div>
+
+          <div class="flex items-end justify-between gap-4 mb-4">
+            <div id="prof-info-col" class="flex-1 min-w-0 pt-1">
+              <h2 id="prof-name" class="text-xl font-black text-white break-words name-font leading-normal flex items-center">...</h2>
+              <p id="prof-username" class="text-xs text-slate-400 mt-0.5 font-bold tracking-wide name-font">@...</p>
+              <div class="flex items-center gap-4 mt-3.5 text-xs font-semibold text-slate-300">
+                <div class="flex flex-col items-center text-center font-semibold cursor-pointer hover:opacity-80 transition-opacity" onclick="openMyFollowsModal('following')">
+                  <span id="prof-following-count" class="text-sm font-black text-white block">0</span>
+                  <span class="text-[10px] text-slate-400 font-medium">Following</span>
+                </div>
+                <div class="h-6 w-[1px] bg-zinc-800"></div>
+                <div class="flex flex-col items-center text-center font-semibold cursor-pointer hover:opacity-80 transition-opacity" onclick="openMyFollowsModal('followers')">
+                  <span id="prof-followers-count" class="text-sm font-black text-white block">0</span>
+                  <span class="text-[10px] text-slate-400 font-medium">Followers</span>
+                </div>
+                <div class="h-6 w-[1px] bg-zinc-800"></div>
+                <div class="flex flex-col items-center text-center font-semibold">
+                  <span id="prof-posts-count" class="text-sm font-black text-white block">0</span>
+                  <span class="text-[10px] text-slate-400 font-medium">Posts</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="relative shrink-0">
+              <div id="prof-img-ring" data-story-ring-uid="" data-story-ring-variant="profile" class="w-24 h-24 rounded-full p-0 bg-transparent shadow-2xl relative" onclick="if(this.dataset.storyRingUid && this.dataset.storyRingState && this.dataset.storyRingState !== 'none'){openStoryByTarget(this.dataset.storyRingUid)}">
+                <img id="prof-img" src="" alt="" class="w-full h-full rounded-full object-cover bg-zinc-950 border border-zinc-800">
+              </div>
+              <button type="button" onclick="event.stopPropagation(); promptStoragePermission('pfp')" aria-label="Change profile photo" class="absolute -bottom-0.5 -right-0.5 w-8 h-8 bg-blue-500 text-white hover:bg-blue-400 rounded-full flex items-center justify-center shadow-lg active:scale-95 transition z-10 border-2 border-[#000000]">
+                <i class="fas fa-plus text-xs"></i>
+              </button>
+            </div>
+          </div>
+
+          <div class="mb-5">
+            <p id="prof-bio" class="text-xs text-slate-300 whitespace-pre-wrap break-words leading-relaxed font-medium"></p>
+          </div>
+
+          <div class="grid grid-cols-2 gap-2 mb-5">
+            <button onclick="openEditInfoModal()" class="sy-preserved-card bg-[#18181b] hover:bg-zinc-800 border border-zinc-800 py-3 px-3 rounded-2xl flex items-center justify-center gap-1.5 transition text-xs font-bold text-slate-200">
+              <i class="fas fa-pen text-blue-400"></i> Edit Info
+            </button>
+            <button onclick="switchTab('settings')" class="sy-preserved-card bg-[#18181b] hover:bg-zinc-800 border border-zinc-800 py-3 px-3 rounded-2xl flex items-center justify-center gap-1.5 transition text-xs font-bold text-slate-200">
+              <i class="fas fa-cog text-blue-400"></i> Settings
+            </button>
+          </div>
+        </div>
+
+        <div class="flex border-b border-zinc-800 mx-4 mb-4 font-bold text-xs">
+          <button id="prof-tab-photos-btn" onclick="switchProfileSubTab('photos')" class="flex-1 pb-3 border-b-2 border-blue-500 text-center text-white">Photos</button>
+          <button id="prof-tab-videos-btn" onclick="switchProfileSubTab('videos')" class="flex-1 pb-3 text-slate-400 text-center">Videos</button>
+          <button id="prof-tab-details-btn" onclick="switchProfileSubTab('details')" class="flex-1 pb-3 text-slate-400 text-center">Details</button>
+        </div>
+
+        <div id="prof-photos-section" class="px-4 mb-20 min-h-[150px]">
+          <div id="my-posts-grid" class="grid grid-cols-3 gap-1">
+            <p class="col-span-3 text-center text-slate-400 text-xs py-8 font-semibold">No photos yet.</p>
+          </div>
+        </div>
+
+        <div id="prof-videos-section" class="px-4 mb-20 hidden min-h-[150px]">
+          <div id="my-videos-grid" class="grid grid-cols-3 gap-1">
+            <p class="col-span-3 text-center text-slate-400 text-xs py-8 font-semibold">No videos yet.</p>
+          </div>
+        </div>
+
+        <div id="prof-details-section" class="px-4 mb-20 hidden space-y-3 font-semibold">
+          <div class="sy-preserved-card bg-[#18181b] rounded-2xl p-4 space-y-3 border border-zinc-800">
+            <div>
+              <p class="text-[11px] text-slate-400">Mobile</p>
+              <p id="prof-phone" class="text-sm text-slate-200">...</p>
+            </div>
+            <div>
+              <p class="text-[11px] text-slate-400">Email Address</p>
+              <p id="prof-email" class="text-sm text-slate-200">Not set</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TELEGRAM-STYLE SETTINGS TAB (No Profile Info Hero) -->
+      <section id="tab-settings" class="tab-content hidden h-full overflow-y-auto pb-28 bg-[var(--sy-bg)] text-[var(--sy-text)]">
+        <div class="sticky top-0 z-20 glass border-b border-[var(--sy-border)] px-4 py-3 flex items-center justify-between">
+          <div class="flex items-center gap-3">
+            <button type="button" onclick="switchTab('home')" aria-label="Back to Home" class="w-10 h-10 -ml-2 rounded-full hover:bg-[var(--sy-surface-muted)] flex items-center justify-center text-blue-500 transition">
+              <i class="fas fa-arrow-left text-base"></i>
+            </button>
+            <h1 class="text-base font-black name-font">Settings</h1>
+          </div>
+          <button type="button" onclick="logout()" aria-label="Log out" class="w-10 h-10 rounded-full hover:bg-red-500/10 flex items-center justify-center text-red-500 transition">
+            <i class="fas fa-sign-out-alt text-sm"></i>
+          </button>
+        </div>
+
+        <div class="max-w-xl mx-auto pb-6">
+
+          <!-- Group 1: Account -->
+          <div class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)] divide-y divide-[var(--sy-border)]">
+            <button type="button" onclick="openSettingsSubPage('screen-settings-account')" class="w-full min-h-[56px] px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[var(--sy-surface-muted)] transition">
+              <div class="flex items-center gap-3.5 min-w-0">
+                <span class="w-9 h-9 rounded-xl bg-blue-500 text-white flex items-center justify-center shrink-0"><i class="fas fa-user text-sm"></i></span>
+                <div class="min-w-0">
+                  <p class="text-sm font-bold truncate">Account</p>
+                  <p class="text-[11px] text-[var(--sy-text-muted)] truncate">Number, username, bio, password</p>
+                </div>
+              </div>
+              <i class="fas fa-chevron-right text-xs text-[var(--sy-text-muted)] shrink-0"></i>
+            </button>
+
+            <button type="button" onclick="openSettingsSubPage('screen-settings-verification')" class="w-full min-h-[56px] px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[var(--sy-surface-muted)] transition">
+              <div class="flex items-center gap-3.5 min-w-0">
+                <span class="w-9 h-9 rounded-xl bg-sky-500 text-white flex items-center justify-center shrink-0"><i class="fas fa-certificate text-sm"></i></span>
+                <div class="min-w-0">
+                  <p class="text-sm font-bold truncate">Blue Tick Verification</p>
+                  <p class="text-[11px] text-[var(--sy-text-muted)] truncate">Official profile badge request</p>
+                </div>
+              </div>
+              <i class="fas fa-chevron-right text-xs text-[var(--sy-text-muted)] shrink-0"></i>
+            </button>
+          </div>
+
+          <!-- Group 2: Telegram Core Settings -->
+          <div class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)] divide-y divide-[var(--sy-border)]">
+            <button type="button" onclick="openSettingsSubPage('screen-settings-notifications')" class="w-full min-h-[56px] px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[var(--sy-surface-muted)] transition">
+              <div class="flex items-center gap-3.5 min-w-0">
+                <span class="w-9 h-9 rounded-xl bg-rose-500 text-white flex items-center justify-center shrink-0"><i class="fas fa-bell text-sm"></i></span>
+                <div class="min-w-0">
+                  <p class="text-sm font-bold truncate">Notifications and Sounds</p>
+                  <p class="text-[11px] text-[var(--sy-text-muted)] truncate">Message alerts, sounds & activity</p>
+                </div>
+              </div>
+              <i class="fas fa-chevron-right text-xs text-[var(--sy-text-muted)] shrink-0"></i>
+            </button>
+
+            <button type="button" onclick="openSettingsSubPage('screen-settings-privacy')" class="w-full min-h-[56px] px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[var(--sy-surface-muted)] transition">
+              <div class="flex items-center gap-3.5 min-w-0">
+                <span class="w-9 h-9 rounded-xl bg-emerald-500 text-white flex items-center justify-center shrink-0"><i class="fas fa-lock text-sm"></i></span>
+                <div class="min-w-0">
+                  <p class="text-sm font-bold truncate">Privacy and Security</p>
+                  <p class="text-[11px] text-[var(--sy-text-muted)] truncate">Chat Lock, 2FA, online status & blocks</p>
+                </div>
+              </div>
+              <i class="fas fa-chevron-right text-xs text-[var(--sy-text-muted)] shrink-0"></i>
+            </button>
+
+            <button type="button" onclick="openSecurityCenter()" class="w-full min-h-[56px] px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[var(--sy-surface-muted)] transition">
+              <div class="flex items-center gap-3.5 min-w-0">
+                <span class="w-9 h-9 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0"><i class="fas fa-laptop text-sm"></i></span>
+                <div class="min-w-0">
+                  <p class="text-sm font-bold truncate">Devices</p>
+                  <p class="text-[11px] text-[var(--sy-text-muted)] truncate">Active sessions & security logs</p>
+                </div>
+              </div>
+              <i class="fas fa-chevron-right text-xs text-[var(--sy-text-muted)] shrink-0"></i>
+            </button>
+
+            <button type="button" onclick="openSettingsSubPage('screen-settings-appearance')" class="w-full min-h-[56px] px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[var(--sy-surface-muted)] transition">
+              <div class="flex items-center gap-3.5 min-w-0">
+                <span class="w-9 h-9 rounded-xl bg-indigo-500 text-white flex items-center justify-center shrink-0"><i class="fas fa-palette text-sm"></i></span>
+                <div class="min-w-0">
+                  <p class="text-sm font-bold truncate">Chat Settings</p>
+                  <p class="text-[11px] text-[var(--sy-text-muted)] truncate">Themes, dark OLED mode & composer</p>
+                </div>
+              </div>
+              <i class="fas fa-chevron-right text-xs text-[var(--sy-text-muted)] shrink-0"></i>
+            </button>
+
+            <button type="button" onclick="openSettingsSubPage('screen-settings-storage')" class="w-full min-h-[56px] px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[var(--sy-surface-muted)] transition">
+              <div class="flex items-center gap-3.5 min-w-0">
+                <span class="w-9 h-9 rounded-xl bg-cyan-600 text-white flex items-center justify-center shrink-0"><i class="fas fa-database text-sm"></i></span>
+                <div class="min-w-0">
+                  <p class="text-sm font-bold truncate">Data and Storage</p>
+                  <p class="text-[11px] text-[var(--sy-text-muted)] truncate">Media optimization & cache controls</p>
+                </div>
+              </div>
+              <i class="fas fa-chevron-right text-xs text-[var(--sy-text-muted)] shrink-0"></i>
+            </button>
+
+            <button type="button" onclick="openSavedCollectionsSubPage()" class="w-full min-h-[56px] px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[var(--sy-surface-muted)] transition">
+              <div class="flex items-center gap-3.5 min-w-0">
+                <span class="w-9 h-9 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0"><i class="fas fa-bookmark text-sm"></i></span>
+                <div class="min-w-0">
+                  <p class="text-sm font-bold truncate">Saved Collections</p>
+                  <p class="text-[11px] text-[var(--sy-text-muted)] truncate">Your bookmarked posts &amp; custom folders</p>
+                </div>
+              </div>
+              <i class="fas fa-chevron-right text-xs text-[var(--sy-text-muted)] shrink-0"></i>
+            </button>
+          </div>
+
+          <!-- Group 3: Help & Support -->
+          <div class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)] divide-y divide-[var(--sy-border)]">
+            <button type="button" onclick="openSupportFromSettings()" class="w-full min-h-[56px] px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[var(--sy-surface-muted)] transition">
+              <div class="flex items-center gap-3.5 min-w-0">
+                <span class="w-9 h-9 rounded-xl bg-orange-500 text-white flex items-center justify-center shrink-0"><i class="fas fa-headset text-sm"></i></span>
+                <div class="min-w-0">
+                  <p class="text-sm font-bold truncate">Ask a Question</p>
+                  <p class="text-[11px] text-[var(--sy-text-muted)] truncate">Contact Syphra Support Center</p>
+                </div>
+              </div>
+              <i class="fas fa-chevron-right text-xs text-[var(--sy-text-muted)] shrink-0"></i>
+            </button>
+
+            <button type="button" onclick="openReportFromSettings()" class="w-full min-h-[56px] px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[var(--sy-surface-muted)] transition">
+              <div class="flex items-center gap-3.5 min-w-0">
+                <span class="w-9 h-9 rounded-xl bg-pink-600 text-white flex items-center justify-center shrink-0"><i class="fas fa-flag text-sm"></i></span>
+                <div class="min-w-0">
+                  <p class="text-sm font-bold truncate">Report a Problem</p>
+                  <p class="text-[11px] text-[var(--sy-text-muted)] truncate">Report abuse, accounts, or bugs</p>
+                </div>
+              </div>
+              <i class="fas fa-chevron-right text-xs text-[var(--sy-text-muted)] shrink-0"></i>
+            </button>
+
+            <button type="button" onclick="openSettingsSubPage('screen-settings-faq')" class="w-full min-h-[56px] px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[var(--sy-surface-muted)] transition">
+              <div class="flex items-center gap-3.5 min-w-0">
+                <span class="w-9 h-9 rounded-xl bg-teal-600 text-white flex items-center justify-center shrink-0"><i class="fas fa-book-open text-sm"></i></span>
+                <div class="min-w-0">
+                  <p class="text-sm font-bold truncate">Syphra FAQ & Guidelines</p>
+                  <p class="text-[11px] text-[var(--sy-text-muted)] truncate">Rules, privacy policy & platform info</p>
+                </div>
+              </div>
+              <i class="fas fa-chevron-right text-xs text-[var(--sy-text-muted)] shrink-0"></i>
+            </button>
+          </div>
+
+          <!-- Group 4: Log Out -->
+          <div class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)]">
+            <button type="button" onclick="logout()" class="w-full min-h-[54px] px-4 py-3 flex items-center gap-3.5 text-left text-red-500 hover:bg-red-500/10 transition">
+              <span class="w-9 h-9 rounded-xl bg-red-500/15 text-red-500 flex items-center justify-center shrink-0"><i class="fas fa-sign-out-alt text-sm"></i></span>
+              <span class="text-sm font-extrabold">Log Out</span>
+            </button>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- FLOATING BOTTOM NAVIGATION BAR + SEPARATE CREATE + BUTTON -->
+    <div id="main-global-footer-wrap" class="fixed bottom-nav-offset left-1/2 -translate-x-1/2 z-40 flex items-center gap-2.5 w-[92%] max-w-[430px] justify-center transition-all duration-200">
+      <nav id="main-global-footer" aria-label="Primary Navigation" class="relative flex-1 bg-[var(--sy-nav-bg)] backdrop-blur-md border border-[var(--sy-border)] rounded-full p-1.5 shadow-[0_2px_12px_rgba(0,0,0,0.12)] flex items-center gap-1">
+        <span id="nav-active-indicator" aria-hidden="true"></span>
+        <button type="button" onclick="switchTab('home')" id="nav-home" aria-current="page" class="sy-nav-pill-item is-nav-active flex-1 min-w-0 flex items-center justify-center py-2 px-1.5 rounded-full text-[11px]">
+          <span class="relative inline-flex items-center justify-center w-[19px] h-[19px] shrink-0">
+            <svg class="sy-nav-icon-outline w-[19px] h-[19px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 10v9.5a1.5 1.5 0 0 0 1.5 1.5H10v-5.5a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1V21h3.5a1.5 1.5 0 0 0 1.5-1.5V10"/></svg>
+            <svg class="sy-nav-icon-active w-[19px] h-[19px]" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" clip-rule="evenodd" d="M11.36 2.75a1 1 0 0 1 1.28 0l8.5 7.08A1 1 0 0 1 21 11.4v8.1A2.5 2.5 0 0 1 18.5 22h-3.75a.75.75 0 0 1-.75-.75V16a1.5 1.5 0 0 0-1.5-1.5h-1A1.5 1.5 0 0 0 10 16v5.25a.75.75 0 0 1-.75.75H5.5A2.5 2.5 0 0 1 3 19.5v-8.1a1 1 0 0 1-.14-1.57l8.5-7.08z"/></svg>
+          </span><span data-nav-label>Home</span>
+        </button>
+        <button type="button" onclick="switchTab('chats')" id="nav-chats" aria-current="false" class="sy-nav-pill-item relative flex-1 min-w-0 flex items-center justify-center py-2 px-1.5 rounded-full text-[11px]">
+          <span class="relative inline-flex items-center justify-center w-[19px] h-[19px] shrink-0">
+            <svg class="sy-nav-icon-outline w-[19px] h-[19px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
+            <svg class="sy-nav-icon-active w-[19px] h-[19px]" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" clip-rule="evenodd" d="M12.5 3h-.5A9.5 9.5 0 0 0 3.7 16.9L2 21.8a.6.6 0 0 0 .76.76l4.9-1.66A9.5 9.5 0 0 0 22 12.5V12A9 9 0 0 0 12.5 3zm-3.5 8.25a1 1 0 1 1 0 2 1 1 0 0 1 0-2zm3.5 0a1 1 0 1 1 0 2 1 1 0 0 1 0-2zm3.5 0a1 1 0 1 1 0 2 1 1 0 0 1 0-2z"/></svg>
+            <span id="chats-global-badge" class="absolute -top-1 -right-2 min-w-[14px] h-[14px] px-[3px] rounded-full bg-rose-500 text-white text-[8.5px] font-extrabold leading-none flex items-center justify-center tabular-nums ring-[1.5px] ring-[var(--sy-nav-bg)] pointer-events-none hidden">0</span>
+          </span><span data-nav-label>Chats</span>
+        </button>
+        <button type="button" onclick="switchTab('reels')" id="nav-reels" aria-current="false" class="sy-nav-pill-item flex-1 min-w-0 flex items-center justify-center py-2 px-1.5 rounded-full text-[11px]">
+          <span class="relative inline-flex items-center justify-center w-[19px] h-[19px] shrink-0">
+            <svg class="sy-nav-icon-outline w-[19px] h-[19px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="5"/><polygon points="10 8.5 16 12 10 15.5 10 8.5"/></svg>
+            <svg class="sy-nav-icon-active w-[19px] h-[19px]" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" clip-rule="evenodd" d="M8 2.25A5.75 5.75 0 0 0 2.25 8v8A5.75 5.75 0 0 0 8 21.75h8A5.75 5.75 0 0 0 21.75 16V8A5.75 5.75 0 0 0 16 2.25H8zm2.62 6.08a.75.75 0 0 0-1.12.65v6.04a.75.75 0 0 0 1.12.65l5.26-3.02a.75.75 0 0 0 0-1.3l-5.26-3.02z"/></svg>
+          </span><span data-nav-label>Reels</span>
+        </button>
+        <button type="button" onclick="switchTab('profile')" id="nav-profile" aria-current="false" class="sy-nav-pill-item flex-1 min-w-0 flex items-center justify-center py-2 px-1.5 rounded-full text-[11px]">
+          <img id="nav-profile-img" src="${BRAND_FALLBACK_ICON}" alt="Profile" class="w-5 h-5 rounded-full object-cover border border-[var(--sy-border)] shrink-0"><span data-nav-label>Profile</span>
+        </button>
+      </nav>
+      <button id="btn-floating-create" type="button" onclick="openPostSelectorModal()" aria-label="Create new post or reel" class="w-12 h-12 rounded-full bg-blue-600 hover:bg-blue-700 text-white flex items-center justify-center shadow-md shrink-0 active:scale-90 transition">
+        <i class="fas fa-plus text-lg"></i>
+      </button>
+    </div>
+  </div>
+
+  <!-- LEFT SLIDE-OUT NAVIGATION DRAWER (60% Width) -->
+  <div id="syphra-drawer-backdrop" class="fixed inset-0 z-[95] bg-black/60 backdrop-blur-[2px] hidden">
+    <aside id="syphra-drawer-panel" class="sy-drawer-panel h-full w-[60%] max-w-[270px] bg-[var(--sy-surface-elevated)] border-r border-[var(--sy-border)] flex flex-col justify-between text-[var(--sy-text)] shadow-2xl">
+      <div class="px-3.5 py-3 pt-safe border-b border-[var(--sy-border)] flex items-center justify-between gap-2">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <img src="${BRAND_FALLBACK_ICON}" alt="Syphra" class="w-9 h-9 rounded-xl object-cover border border-[var(--sy-border)] shrink-0">
+          <div class="min-w-0">
+            <p class="text-sm font-black leading-none name-font truncate">Syphra</p>
+            <p class="text-[8px] font-extrabold uppercase tracking-wider text-blue-500 mt-1 truncate">PRIVATE MESSENGER</p>
+          </div>
+        </div>
+        <button id="drawer-theme-toggle" type="button" aria-label="Toggle theme" class="w-8 h-8 rounded-full border border-[var(--sy-border)] bg-[var(--sy-surface-muted)] hover:opacity-90 flex items-center justify-center transition active:scale-90 shrink-0">
+          <i id="drawer-theme-icon" class="fas fa-sun text-amber-400 text-xs"></i>
+        </button>
+      </div>
+
+      <div class="flex-1 overflow-y-auto px-2.5 py-2.5 space-y-3 hide-scrollbar">
+        <div class="space-y-0.5">
+          <p class="px-2.5 text-[9.5px] font-black uppercase tracking-widest text-[var(--sy-text-muted)]">Core Platform</p>
+          <button data-drawer-nav="home" class="sy-drawer-item is-drawer-active w-full px-2 py-2 rounded-xl flex items-center gap-2.5 text-[12px] font-bold hover:bg-[var(--sy-surface-muted)] transition">
+            <span data-drawer-indicator class="w-1 h-4 rounded-full bg-transparent transition-colors shrink-0"></span>
+            <svg class="w-[18px] h-[18px] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V9.5"/></svg>
+            <span class="truncate">Home Feed</span>
+          </button>
+          <button data-drawer-nav="chats" class="sy-drawer-item w-full px-2 py-2 rounded-xl flex items-center gap-2.5 text-[12px] font-bold hover:bg-[var(--sy-surface-muted)] transition">
+            <span data-drawer-indicator class="w-1 h-4 rounded-full bg-transparent transition-colors shrink-0"></span>
+            <svg class="w-[18px] h-[18px] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
+            <span class="truncate">Chats &amp; Groups</span>
+          </button>
+          <button data-drawer-nav="reels" class="sy-drawer-item w-full px-2 py-2 rounded-xl flex items-center gap-2.5 text-[12px] font-bold hover:bg-[var(--sy-surface-muted)] transition">
+            <span data-drawer-indicator class="w-1 h-4 rounded-full bg-transparent transition-colors shrink-0"></span>
+            <svg class="w-[18px] h-[18px] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18"/><path d="M8.5 4l2.5 5"/><path d="M13.5 4l2.5 5"/><polygon points="10.5 12 15.5 14.5 10.5 17 10.5 12"/></svg>
+            <span class="truncate">Reels</span>
+          </button>
+          <button data-drawer-nav="notifications" class="sy-drawer-item w-full px-2 py-2 rounded-xl flex items-center justify-between gap-1.5 text-[12px] font-bold hover:bg-[var(--sy-surface-muted)] transition">
+            <span class="flex items-center gap-2.5 min-w-0">
+              <span data-drawer-indicator class="w-1 h-4 rounded-full bg-transparent transition-colors shrink-0"></span>
+              <svg class="w-[18px] h-[18px] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+              <span class="truncate">Notifications</span>
+            </span>
+            <span id="drawer-notif-badge" class="hidden px-1.5 py-0.5 rounded-full bg-red-500 text-white text-[9px] font-extrabold shrink-0">0</span>
+          </button>
+          <button data-drawer-nav="profile" class="sy-drawer-item w-full px-2 py-2 rounded-xl flex items-center gap-2.5 text-[12px] font-bold hover:bg-[var(--sy-surface-muted)] transition">
+            <span data-drawer-indicator class="w-1 h-4 rounded-full bg-transparent transition-colors shrink-0"></span>
+            <svg class="w-[18px] h-[18px] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 20a8 8 0 0 1 16 0"/></svg>
+            <span class="truncate">Profile</span>
+          </button>
+        </div>
+
+        <div class="space-y-0.5">
+          <p class="px-2.5 text-[9.5px] font-black uppercase tracking-widest text-[var(--sy-text-muted)]">Preferences</p>
+          <button data-drawer-nav="settings" class="sy-drawer-item w-full px-2 py-2 rounded-xl flex items-center gap-2.5 text-[12px] font-bold hover:bg-[var(--sy-surface-muted)] transition">
+            <span data-drawer-indicator class="w-1 h-4 rounded-full bg-transparent transition-colors shrink-0"></span>
+            <svg class="w-[18px] h-[18px] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.79 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            <span class="truncate">Settings</span>
+          </button>
+          <button data-drawer-nav="security" class="sy-drawer-item w-full px-2 py-2 rounded-xl flex items-center gap-2.5 text-[12px] font-bold hover:bg-[var(--sy-surface-muted)] transition">
+            <span data-drawer-indicator class="w-1 h-4 rounded-full bg-transparent transition-colors shrink-0"></span>
+            <svg class="w-[18px] h-[18px] shrink-0 text-blue-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9.5 12l2 2 3.5-3.5"/></svg>
+            <span class="truncate">Security &amp; Sessions</span>
+          </button>
+          <button data-drawer-nav="support" class="sy-drawer-item w-full px-2 py-2 rounded-xl flex items-center gap-2.5 text-[12px] font-bold hover:bg-[var(--sy-surface-muted)] transition">
+            <span data-drawer-indicator class="w-1 h-4 rounded-full bg-transparent transition-colors shrink-0"></span>
+            <svg class="w-[18px] h-[18px] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 0 1 5 .5c0 1.5-2.5 2-2.5 3.5"/><circle cx="12" cy="17" r=".75" fill="currentColor" stroke="none"/></svg>
+            <span class="truncate">Support</span>
+          </button>
+          <button data-drawer-nav="report" class="sy-drawer-item w-full px-2 py-2 rounded-xl flex items-center gap-2.5 text-[12px] font-bold hover:bg-[var(--sy-surface-muted)] transition">
+            <span data-drawer-indicator class="w-1 h-4 rounded-full bg-transparent transition-colors shrink-0"></span>
+            <svg class="w-[18px] h-[18px] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3v18"/><path d="M5 4h11l-2 4 2 4H5"/></svg>
+            <span class="truncate">Report Issue</span>
+          </button>
+        </div>
+
+        <div class="space-y-0.5">
+          <p class="px-2.5 text-[9.5px] font-black uppercase tracking-widest text-[var(--sy-text-muted)]">Company</p>
+          <button data-drawer-nav="about" class="sy-drawer-item w-full px-2 py-1.5 rounded-xl flex items-center gap-2.5 text-[12px] font-semibold hover:bg-[var(--sy-surface-muted)] transition">
+            <span data-drawer-indicator class="w-1 h-4 rounded-full bg-transparent transition-colors shrink-0"></span>
+            <svg class="w-[18px] h-[18px] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4"/><circle cx="12" cy="8.5" r=".75" fill="currentColor" stroke="none"/></svg>
+            <span class="truncate">About</span>
+          </button>
+          <button data-drawer-nav="contact" class="sy-drawer-item w-full px-2 py-1.5 rounded-xl flex items-center gap-2.5 text-[12px] font-semibold hover:bg-[var(--sy-surface-muted)] transition">
+            <span data-drawer-indicator class="w-1 h-4 rounded-full bg-transparent transition-colors shrink-0"></span>
+            <svg class="w-[18px] h-[18px] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/></svg>
+            <span class="truncate">Contact</span>
+          </button>
+          <button data-drawer-nav="disclaimer" class="sy-drawer-item w-full px-2 py-1.5 rounded-xl flex items-center gap-2.5 text-[12px] font-semibold hover:bg-[var(--sy-surface-muted)] transition">
+            <span data-drawer-indicator class="w-1 h-4 rounded-full bg-transparent transition-colors shrink-0"></span>
+            <svg class="w-[18px] h-[18px] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l9 16H3L12 3z"/><path d="M12 10v4"/><circle cx="12" cy="17" r=".75" fill="currentColor" stroke="none"/></svg>
+            <span class="truncate">Disclaimer</span>
+          </button>
+          <button data-drawer-nav="privacy" class="sy-drawer-item w-full px-2 py-1.5 rounded-xl flex items-center gap-2.5 text-[12px] font-semibold hover:bg-[var(--sy-surface-muted)] transition">
+            <span data-drawer-indicator class="w-1 h-4 rounded-full bg-transparent transition-colors shrink-0"></span>
+            <svg class="w-[18px] h-[18px] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+            <span class="truncate">Privacy Policy</span>
+          </button>
+          <button data-drawer-nav="terms" class="sy-drawer-item w-full px-2 py-1.5 rounded-xl flex items-center gap-2.5 text-[12px] font-semibold hover:bg-[var(--sy-surface-muted)] transition">
+            <span data-drawer-indicator class="w-1 h-4 rounded-full bg-transparent transition-colors shrink-0"></span>
+            <svg class="w-[18px] h-[18px] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3h7l5 5v13a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z"/><path d="M14 3v5h5"/><path d="M9 13h6"/><path d="M9 17h4"/></svg>
+            <span class="truncate">Terms &amp; Conditions</span>
+          </button>
+        </div>
+
+        <div class="space-y-1.5 pt-1">
+          <p class="px-2 text-[9.5px] font-black uppercase tracking-widest text-[var(--sy-text-muted)]">Follow Us</p>
+          <div class="px-2 grid grid-cols-3 gap-2">${renderSocialIcons()}</div>
+        </div>
+      </div>
+
+      <!-- Pinned User Profile Card -->
+      <div class="p-2.5 pb-safe border-t border-[var(--sy-border)] bg-[var(--sy-surface)] flex items-center justify-between gap-2">
+        <button id="drawer-pinned-profile" type="button" class="flex items-center gap-2 min-w-0 flex-1 text-left">
+          <div class="relative shrink-0">
+            <img id="drawer-profile-img" src="${BRAND_FALLBACK_ICON}" alt="" class="w-9 h-9 rounded-full object-cover border border-[var(--sy-border)]">
+            <span id="drawer-profile-online" class="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full border-2 border-[var(--sy-surface)] bg-emerald-500"></span>
+          </div>
+          <div class="min-w-0">
+            <p id="drawer-profile-name" class="text-xs font-black truncate flex items-center">Syphra User</p>
+            <p id="drawer-profile-username" class="text-[10px] text-[var(--sy-text-muted)] truncate">@user</p>
+          </div>
+        </button>
+        <button id="btn-drawer-logout" type="button" onclick="logout()" aria-label="Logout" class="w-8 h-8 rounded-xl bg-red-500/10 text-red-500 hover:bg-red-500/20 flex items-center justify-center shrink-0">
+          <i class="fas fa-sign-out-alt text-xs"></i>
+        </button>
+      </div>
+    </aside>
+  </div>
+
+  <!-- PRESERVED SEARCH PAGE -->
+  <div id="screen-search" class="sy-preserved-page fixed inset-0 z-[60] bg-[#000000] hidden flex flex-col text-white">
+    <header class="glass sticky top-0 p-4 border-b border-zinc-800 flex items-center justify-between z-30">
+      <div class="flex items-center gap-3">
+        <i class="fas fa-arrow-left text-blue-500 cursor-pointer text-lg" onclick="toggleSearch()"></i>
+        <h1 id="search-header-title" class="text-lg font-black name-font">Search</h1>
+      </div>
+    </header>
+    <div class="p-4 flex-1 overflow-y-auto space-y-4">
+      <div class="sy-preserved-card flex bg-[#18181b] p-1 rounded-xl border border-zinc-800">
+        <button id="search-tab-global" onclick="setSearchMode('global')" class="flex-1 py-2 text-xs font-bold bg-blue-600 text-white rounded-lg shadow-sm transition">Global Search</button>
+        <button id="search-tab-newchat" onclick="setSearchMode('newchat')" class="flex-1 py-2 text-xs font-bold text-slate-400 rounded-lg transition">New Chat</button>
+      </div>
+      <form id="search-container-global" action="javascript:void(0)" onsubmit="performSearch(); return false;" class="relative">
+        <input id="search-input-global" type="search" enterkeyhint="search" inputmode="search" placeholder="Search users or groups..." class="w-full p-4 pr-12 bg-[var(--sy-surface)] border border-[var(--sy-border)] rounded-xl outline-none text-sm font-semibold focus:border-blue-500">
+        <button type="submit" aria-label="Search" class="absolute right-3 top-1/2 -translate-y-1/2 w-8 h-8 flex items-center justify-center text-slate-400 hover:text-blue-500">
+          <i class="fas fa-search"></i>
+        </button>
+      </form>
+      <form id="search-container-newchat" action="javascript:void(0)" onsubmit="performSearch(); return false;" class="relative hidden">
+        <input id="search-input-newchat" type="search" enterkeyhint="search" inputmode="search" placeholder="Search phone, email or username" class="w-full p-4 pr-12 bg-[var(--sy-surface)] border border-[var(--sy-border)] rounded-xl outline-none text-sm font-semibold focus:border-blue-500">
+        <button type="submit" aria-label="Search" class="absolute right-3 top-1/2 -translate-y-1/2 w-8 h-8 flex items-center justify-center text-slate-400 hover:text-blue-500">
+          <i class="fas fa-search"></i>
+        </button>
+      </form>
+      <div id="search-result" class="mt-4 mb-2 max-h-[68vh] overflow-y-auto space-y-2"></div>
+    </div>
+  </div>
+
+  <!-- FULL-PAGE SUBPAGES (Notifications, Support, Report, Info, Security Center — layered above z-[65] settings subpages) -->
+  <div id="screen-notifications" class="fixed inset-0 z-[75] bg-[var(--sy-bg)] text-[var(--sy-text)] hidden flex flex-col">
+    <header class="glass sticky top-0 px-4 py-3 border-b border-[var(--sy-border)] flex items-center justify-between">
+      <div class="flex items-center gap-3">
+        <button type="button" onclick="closeNotificationsPage()" class="p-1.5 text-blue-500"><i class="fas fa-arrow-left text-lg"></i></button>
+        <h1 class="text-base font-black name-font">Notifications</h1>
+      </div>
+      <button type="button" onclick="markAllNotificationsRead()" class="text-xs font-bold text-blue-500 hover:underline">Mark all read</button>
+    </header>
+    <div id="notifications-list-container" class="flex-1 overflow-y-auto p-4 space-y-2.5 max-w-xl w-full mx-auto"></div>
+  </div>
+
+  <div id="screen-support" class="fixed inset-0 z-[75] bg-[var(--sy-bg)] text-[var(--sy-text)] hidden flex flex-col">
+    <header class="glass sticky top-0 px-4 py-3 border-b border-[var(--sy-border)] flex items-center gap-3">
+      <button type="button" onclick="closeSubPage('screen-support')" class="p-1.5 text-blue-500"><i class="fas fa-arrow-left text-lg"></i></button>
+      <h1 class="text-base font-black name-font">Support & Help Center</h1>
+    </header>
+    <div class="flex-1 overflow-y-auto p-4 space-y-4 max-w-xl w-full mx-auto">
+      <div class="p-4 rounded-2xl border border-[var(--sy-border)] bg-[var(--sy-surface)] space-y-3">
+        <h2 class="text-xs font-black uppercase tracking-wider text-blue-500">Create Support Ticket</h2>
+        <input id="support-subject-input" type="text" placeholder="Subject (e.g., Verification or Account Help)" class="w-full p-3 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] text-xs font-semibold outline-none focus:border-blue-500">
+        <input id="support-category-select" type="hidden" value="general">
+        <button id="support-category-select-btn" type="button" data-custom-select="support-category-select" onclick="openCustomSelectSheet('support-category-select')" class="w-full p-3 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] text-xs font-semibold flex items-center justify-between text-left hover:border-blue-500 transition">
+          <span id="support-category-select-label">General Assistance</span>
+          <i class="fas fa-chevron-down text-[10px] text-[var(--sy-text-muted)]"></i>
+        </button>
+        <textarea id="support-message-input" rows="4" enterkeyhint="enter" placeholder="Describe your request clearly..." class="w-full p-3 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] text-xs font-semibold outline-none focus:border-blue-500 resize-none"></textarea>
+        <button id="btn-submit-support" type="button" onclick="submitSupportTicket()" class="w-full py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold transition">Submit Support Ticket</button>
+      </div>
+      <div class="space-y-2">
+        <h3 class="text-xs font-black uppercase tracking-wider text-[var(--sy-text-muted)]">My Recent Requests</h3>
+        <div id="support-tickets-list" class="space-y-2"></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="screen-report" class="fixed inset-0 z-[75] bg-[var(--sy-bg)] text-[var(--sy-text)] hidden flex flex-col">
+    <header class="glass sticky top-0 px-4 py-3 border-b border-[var(--sy-border)] flex items-center gap-3">
+      <button type="button" onclick="closeSubPage('screen-report')" class="p-1.5 text-blue-500"><i class="fas fa-arrow-left text-lg"></i></button>
+      <h1 class="text-base font-black name-font">Report User, Content, or Bug</h1>
+    </header>
+    <div class="flex-1 overflow-y-auto p-4 max-w-xl w-full mx-auto">
+      <div class="p-4 rounded-2xl border border-[var(--sy-border)] bg-[var(--sy-surface)] space-y-3">
+        <label class="block text-[10px] font-bold uppercase text-[var(--sy-text-muted)]">Target Type</label>
+        <input id="report-target-type" type="hidden" value="user">
+        <button id="report-target-type-btn" type="button" data-custom-select="report-target-type" onclick="openCustomSelectSheet('report-target-type')" class="w-full p-3 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] text-xs font-semibold flex items-center justify-between text-left hover:border-blue-500 transition">
+          <span id="report-target-type-label">User Profile</span>
+          <i class="fas fa-chevron-down text-[10px] text-[var(--sy-text-muted)]"></i>
+        </button>
+        <label class="block text-[10px] font-bold uppercase text-[var(--sy-text-muted)]">Target Username / ID</label>
+        <input id="report-target-id" type="text" placeholder="@username or ID" class="w-full p-3 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] text-xs font-semibold outline-none focus:border-blue-500">
+        <label class="block text-[10px] font-bold uppercase text-[var(--sy-text-muted)]">Reason</label>
+        <input id="report-reason-select" type="hidden" value="harassment">
+        <button id="report-reason-select-btn" type="button" data-custom-select="report-reason-select" onclick="openCustomSelectSheet('report-reason-select')" class="w-full p-3 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] text-xs font-semibold flex items-center justify-between text-left hover:border-blue-500 transition">
+          <span id="report-reason-select-label">Harassment or Bullying</span>
+          <i class="fas fa-chevron-down text-[10px] text-[var(--sy-text-muted)]"></i>
+        </button>
+        <label class="block text-[10px] font-bold uppercase text-[var(--sy-text-muted)]">Details</label>
+        <textarea id="report-details-input" rows="4" enterkeyhint="enter" placeholder="Provide details so our safety team can review..." class="w-full p-3 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] text-xs font-semibold outline-none focus:border-blue-500 resize-none"></textarea>
+        <button id="btn-submit-report" type="button" onclick="submitUserReport()" class="w-full py-3 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-extrabold transition">Submit Report</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="screen-info-page" class="fixed inset-0 z-[75] bg-[var(--sy-bg)] text-[var(--sy-text)] hidden flex flex-col">
+    <header class="glass sticky top-0 px-4 py-3 border-b border-[var(--sy-border)] flex items-center gap-3">
+      <button type="button" onclick="closeSubPage('screen-info-page')" class="p-1.5 text-blue-500"><i class="fas fa-arrow-left text-lg"></i></button>
+      <div>
+        <h1 id="info-page-title" class="text-base font-black name-font">Info</h1>
+        <p id="info-page-subtitle" class="text-[10px] text-[var(--sy-text-muted)] font-semibold">Syphra</p>
+      </div>
+    </header>
+    <div id="info-page-body" class="flex-1 overflow-y-auto p-4 space-y-3 max-w-xl w-full mx-auto"></div>
+  </div>
+
+  <!-- SECURITY & SESSIONS CENTER (Full Page — Active Sessions at top, z-[75] above Settings subpages) -->
+  <div id="screen-security-center" class="fixed inset-0 z-[75] bg-[var(--sy-bg)] text-[var(--sy-text)] hidden flex flex-col">
+    <header class="glass sticky top-0 px-4 py-3 border-b border-[var(--sy-border)] flex items-center gap-3">
+      <button type="button" onclick="closeSubPage('screen-security-center')" class="p-1.5 text-blue-500"><i class="fas fa-arrow-left text-lg"></i></button>
+      <h1 class="text-base font-black name-font">Devices & Active Sessions</h1>
+    </header>
+    <div id="security-center-scroll" class="flex-1 overflow-y-auto p-4 space-y-4 max-w-xl w-full mx-auto pb-12">
+      <div class="p-4 rounded-2xl border border-[var(--sy-border)] bg-[var(--sy-surface)] space-y-3">
+        <div class="flex items-center justify-between gap-2">
+          <h2 class="text-xs font-black uppercase tracking-wider text-blue-500">Active Sessions & Devices</h2>
+          <button type="button" onclick="revokeOtherSessions()" class="px-3 py-1.5 rounded-xl bg-red-600/15 text-red-500 text-[10px] font-extrabold hover:bg-red-600/25">Logout Other Sessions</button>
+        </div>
+        <div id="security-sessions-list" class="space-y-2 text-xs"></div>
+      </div>
+
+      <div class="grid grid-cols-2 gap-2">
+        <button type="button" onclick="challengePasscodeSecurity()" class="p-3 rounded-2xl border border-[var(--sy-border)] bg-[var(--sy-surface)] text-left space-y-1">
+          <i class="fas fa-lock text-blue-500"></i>
+          <p class="text-xs font-extrabold">Chat Lock</p>
+          <p class="text-[10px] text-[var(--sy-text-muted)]">Password-protected chats</p>
+        </button>
+        <button type="button" onclick="open2FASetupModal()" class="p-3 rounded-2xl border border-[var(--sy-border)] bg-[var(--sy-surface)] text-left space-y-1">
+          <i class="fas fa-shield-alt text-emerald-500"></i>
+          <p class="text-xs font-extrabold">2FA Protection</p>
+          <p class="text-[10px] text-[var(--sy-text-muted)]">Server-hashed passcode</p>
+        </button>
+      </div>
+
+      <div class="p-4 rounded-2xl border border-[var(--sy-border)] bg-[var(--sy-surface)] space-y-3">
+        <h2 class="text-xs font-black uppercase tracking-wider text-[var(--sy-text-muted)]">Recent Security Events</h2>
+        <div id="security-events-list" class="space-y-2 text-xs"></div>
+      </div>
+
+      <div class="p-4 rounded-2xl border border-[var(--sy-border)] bg-[var(--sy-surface)] space-y-3">
+        <h2 class="text-xs font-black uppercase tracking-wider text-[var(--sy-text-muted)]">Blocked Users</h2>
+        <div id="security-blocked-users-list" class="space-y-2 text-xs"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- DEDICATED FULL TELEGRAM SETTINGS SUB-PAGES -->
+
+  <!-- 1. Account Sub-Page -->
+  <div id="screen-settings-account" class="fixed inset-0 z-[65] bg-[var(--sy-bg)] text-[var(--sy-text)] hidden flex flex-col">
+    <header class="glass sticky top-0 px-4 py-3 border-b border-[var(--sy-border)] flex items-center justify-between">
+      <div class="flex items-center gap-3">
+        <button type="button" onclick="closeSettingsSubPage('screen-settings-account')" class="p-1.5 text-blue-500"><i class="fas fa-arrow-left text-lg"></i></button>
+        <h1 class="text-base font-black name-font">Account</h1>
+      </div>
+      <button type="button" onclick="openEditInfoModal()" class="text-xs font-bold text-blue-500 hover:underline">Edit</button>
+    </header>
+    <div class="flex-1 overflow-y-auto pb-12 max-w-xl w-full mx-auto">
+      <div class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)] divide-y divide-[var(--sy-border)]">
+        <div class="px-4 py-3.5">
+          <p class="text-[11px] font-semibold text-[var(--sy-text-muted)]">Display Name</p>
+          <p id="set-acc-name" class="text-sm font-bold mt-0.5">...</p>
+        </div>
+        <div class="px-4 py-3.5">
+          <p class="text-[11px] font-semibold text-[var(--sy-text-muted)]">Username</p>
+          <p id="set-acc-username" class="text-sm font-bold mt-0.5 text-blue-500">@...</p>
+        </div>
+        <div class="px-4 py-3.5">
+          <p class="text-[11px] font-semibold text-[var(--sy-text-muted)]">Mobile Number</p>
+          <p id="set-acc-phone" class="text-sm font-bold mt-0.5">...</p>
+        </div>
+        <div class="px-4 py-3.5">
+          <p class="text-[11px] font-semibold text-[var(--sy-text-muted)]">Email Address</p>
+          <p id="set-acc-email" class="text-sm font-bold mt-0.5">Not set</p>
+        </div>
+        <div class="px-4 py-3.5">
+          <p class="text-[11px] font-semibold text-[var(--sy-text-muted)]">Bio</p>
+          <p id="set-acc-bio" class="text-xs font-medium text-[var(--sy-text-secondary)] mt-1 whitespace-pre-wrap break-words">...</p>
+        </div>
+      </div>
+
+      <div class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)] divide-y divide-[var(--sy-border)]">
+        <button type="button" onclick="openEditInfoModal()" class="w-full min-h-[54px] px-4 py-3 flex items-center justify-between text-left hover:bg-[var(--sy-surface-muted)] transition">
+          <span class="text-sm font-bold text-blue-500">Edit Profile Details</span>
+          <i class="fas fa-chevron-right text-xs text-[var(--sy-text-muted)]"></i>
+        </button>
+        <button type="button" onclick="openPrivacyActions('password')" class="w-full min-h-[54px] px-4 py-3 flex items-center justify-between text-left hover:bg-[var(--sy-surface-muted)] transition">
+          <span class="text-sm font-bold">Change Account Password</span>
+          <i class="fas fa-chevron-right text-xs text-[var(--sy-text-muted)]"></i>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 2. Blue Tick Verification Sub-Page -->
+  <div id="screen-settings-verification" class="fixed inset-0 z-[65] bg-[var(--sy-bg)] text-[var(--sy-text)] hidden flex flex-col">
+    <header class="glass sticky top-0 px-4 py-3 border-b border-[var(--sy-border)] flex items-center gap-3">
+      <button type="button" onclick="closeSettingsSubPage('screen-settings-verification')" class="p-1.5 text-blue-500"><i class="fas fa-arrow-left text-lg"></i></button>
+      <h1 class="text-base font-black name-font">Blue Tick Verification</h1>
+    </header>
+    <div class="flex-1 overflow-y-auto p-4 space-y-4 max-w-xl w-full mx-auto pb-12">
+      <div class="p-4 rounded-2xl bg-[var(--sy-surface)] border border-[var(--sy-border)] space-y-2">
+        <div class="flex items-center justify-between">
+          <span class="text-xs font-bold text-[var(--sy-text-muted)]">Account Verification Status</span>
+          <span id="verify-page-status-badge" class="text-xs font-extrabold text-[var(--sy-text-secondary)]">Standard Account</span>
+        </div>
+        <p id="verify-page-status-desc" class="text-xs leading-relaxed text-[var(--sy-text-secondary)]">Submit a verification request with a brief note explaining your public profile or channel.</p>
+      </div>
+
+      <div id="verify-page-form-wrap" class="p-4 rounded-2xl bg-[var(--sy-surface)] border border-[var(--sy-border)] space-y-3">
+        <label for="verify-page-reason-input" class="block text-xs font-extrabold">Why should this profile be verified?</label>
+        <textarea id="verify-page-reason-input" rows="4" enterkeyhint="enter" placeholder="Share your official links, creator role, or community reason..." class="w-full p-3 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] text-xs font-semibold outline-none focus:border-blue-500 resize-none"></textarea>
+        <button type="button" onclick="submitVerificationFromSubPage()" class="w-full min-h-[44px] py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold transition">Submit Verification Request</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 3. Notifications & Sounds Sub-Page -->
+  <div id="screen-settings-notifications" class="fixed inset-0 z-[65] bg-[var(--sy-bg)] text-[var(--sy-text)] hidden flex flex-col">
+    <header class="glass sticky top-0 px-4 py-3 border-b border-[var(--sy-border)] flex items-center gap-3">
+      <button type="button" onclick="closeSettingsSubPage('screen-settings-notifications')" class="p-1.5 text-blue-500"><i class="fas fa-arrow-left text-lg"></i></button>
+      <h1 class="text-base font-black name-font">Notifications and Sounds</h1>
+    </header>
+    <div class="flex-1 overflow-y-auto pb-12 max-w-xl w-full mx-auto">
+      <div class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)] divide-y divide-[var(--sy-border)]">
+        <div class="min-h-[58px] px-4 py-3 flex items-center justify-between gap-3">
+          <div>
+            <p class="text-sm font-bold">In-App Activity Alerts</p>
+            <p class="text-[11px] text-[var(--sy-text-muted)]">Likes, comments, new messages & security events</p>
+          </div>
+          <label class="relative inline-flex items-center cursor-pointer shrink-0">
+            <input type="checkbox" id="toggle-notif-alerts" class="sr-only peer" onchange="saveNotificationPreference('syphra_notif_alerts', 'toggle-notif-alerts')" checked>
+            <div class="w-10 h-5 bg-zinc-700 rounded-full peer peer-checked:after:translate-x-5 after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-blue-600"></div>
+          </label>
+        </div>
+
+        <div class="min-h-[58px] px-4 py-3 flex items-center justify-between gap-3">
+          <div>
+            <p class="text-sm font-bold">Sounds & Ringtone Alerts</p>
+            <p class="text-[11px] text-[var(--sy-text-muted)]">Play subtle audio cues for incoming calls and messages</p>
+          </div>
+          <label class="relative inline-flex items-center cursor-pointer shrink-0">
+            <input type="checkbox" id="toggle-notif-sounds" class="sr-only peer" onchange="saveNotificationPreference('syphra_notif_sounds', 'toggle-notif-sounds')" checked>
+            <div class="w-10 h-5 bg-zinc-700 rounded-full peer peer-checked:after:translate-x-5 after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-blue-600"></div>
+          </label>
+        </div>
+      </div>
+
+      <div class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)] divide-y divide-[var(--sy-border)]">
+        <button type="button" onclick="openNotificationsFromSettings()" class="w-full min-h-[54px] px-4 py-3 flex items-center justify-between text-left hover:bg-[var(--sy-surface-muted)] transition">
+          <span class="text-sm font-bold text-blue-500">Open Notifications Feed</span>
+          <i class="fas fa-chevron-right text-xs text-[var(--sy-text-muted)]"></i>
+        </button>
+        <button type="button" onclick="markAllNotificationsRead()" class="w-full min-h-[54px] px-4 py-3 flex items-center justify-between text-left hover:bg-[var(--sy-surface-muted)] transition">
+          <span class="text-sm font-bold">Mark All Notifications as Read</span>
+          <i class="fas fa-check text-xs text-emerald-500"></i>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 4. Privacy & Security Sub-Page -->
+  <div id="screen-settings-privacy" class="fixed inset-0 z-[65] bg-[var(--sy-bg)] text-[var(--sy-text)] hidden flex flex-col">
+    <header class="glass sticky top-0 px-4 py-3 border-b border-[var(--sy-border)] flex items-center gap-3">
+      <button type="button" onclick="closeSettingsSubPage('screen-settings-privacy')" class="p-1.5 text-blue-500"><i class="fas fa-arrow-left text-lg"></i></button>
+      <h1 class="text-base font-black name-font">Privacy and Security</h1>
+    </header>
+    <div class="flex-1 overflow-y-auto pb-12 max-w-xl w-full mx-auto">
+      <div class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)] divide-y divide-[var(--sy-border)]">
+        <button type="button" onclick="openPrivacyActions('chatlock')" class="w-full min-h-[56px] px-4 py-3 flex items-center justify-between text-left hover:bg-[var(--sy-surface-muted)] transition">
+          <div>
+            <p class="text-sm font-bold">Chat Lock Password</p>
+            <p class="text-[11px] text-[var(--sy-text-muted)]">Server-hashed password lock for private chats</p>
+          </div>
+          <i class="fas fa-chevron-right text-xs text-[var(--sy-text-muted)]"></i>
+        </button>
+
+        <button type="button" onclick="openPrivacyActions('2fa')" class="w-full min-h-[56px] px-4 py-3 flex items-center justify-between text-left hover:bg-[var(--sy-surface-muted)] transition">
+          <div>
+            <p class="text-sm font-bold">Two-Step Verification (2FA)</p>
+            <p class="text-[11px] text-[var(--sy-text-muted)]">Require extra passcode when signing in</p>
+          </div>
+          <div class="flex items-center gap-2">
+            <span id="privacy-sub-2fa-status" class="text-xs font-semibold text-blue-500">Off</span>
+            <i class="fas fa-chevron-right text-xs text-[var(--sy-text-muted)]"></i>
+          </div>
+        </button>
+
+        <button type="button" onclick="openPrivacyActions('password')" class="w-full min-h-[56px] px-4 py-3 flex items-center justify-between text-left hover:bg-[var(--sy-surface-muted)] transition">
+          <div>
+            <p class="text-sm font-bold">Change Account Password</p>
+            <p class="text-[11px] text-[var(--sy-text-muted)]">Update your login credentials</p>
+          </div>
+          <i class="fas fa-chevron-right text-xs text-[var(--sy-text-muted)]"></i>
+        </button>
+
+        <button type="button" onclick="openPrivacyActions('devices')" class="w-full min-h-[56px] px-4 py-3 flex items-center justify-between text-left hover:bg-[var(--sy-surface-muted)] transition">
+          <div>
+            <p class="text-sm font-bold">Active Sessions & Blocked Users</p>
+            <p class="text-[11px] text-[var(--sy-text-muted)]">Review signed-in devices & unblock accounts</p>
+          </div>
+          <i class="fas fa-chevron-right text-xs text-[var(--sy-text-muted)]"></i>
+        </button>
+      </div>
+
+      <div class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)] divide-y divide-[var(--sy-border)]">
+        <div class="min-h-[58px] px-4 py-3 flex items-center justify-between gap-3">
+          <div>
+            <p class="text-sm font-bold">Online Status Visibility</p>
+            <p class="text-[11px] text-[var(--sy-text-muted)]">Show when you are active (<span id="settings-sub-online">Visible</span>)</p>
+          </div>
+          <label class="relative inline-flex items-center cursor-pointer shrink-0">
+            <input type="checkbox" id="toggle-online-status" class="sr-only peer" onchange="toggleOnlineStatusVisibility()" checked>
+            <div class="w-10 h-5 bg-zinc-700 rounded-full peer peer-checked:after:translate-x-5 after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-blue-600"></div>
+          </label>
+        </div>
+
+        <div class="min-h-[58px] px-4 py-3 flex items-center justify-between gap-3">
+          <div>
+            <p class="text-sm font-bold">Self-Destruct Chat Messages (24h)</p>
+            <p class="text-[11px] text-[var(--sy-text-muted)]">Auto-clear temporary private threads after 24 hours</p>
+          </div>
+          <label class="relative inline-flex items-center cursor-pointer shrink-0">
+            <input type="checkbox" id="toggle-privacy-destruct" class="sr-only peer" onchange="toggleSelfDestructFromPrivacy()">
+            <div class="w-10 h-5 bg-zinc-700 rounded-full peer peer-checked:after:translate-x-5 after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-blue-600"></div>
+          </label>
+        </div>
+
+        <div class="min-h-[58px] px-4 py-3 flex items-center justify-between gap-3">
+          <div>
+            <p class="text-sm font-bold">Read Receipts</p>
+            <p class="text-[11px] text-[var(--sy-text-muted)]">Send & display seen status in private chats</p>
+          </div>
+          <label class="relative inline-flex items-center cursor-pointer shrink-0">
+            <input type="checkbox" id="toggle-read-receipts" class="sr-only peer" onchange="savePrivacyPreference('syphra_read_receipts', 'toggle-read-receipts', 'Read receipts')" checked>
+            <div class="w-10 h-5 bg-zinc-700 rounded-full peer peer-checked:after:translate-x-5 after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-blue-600"></div>
+          </label>
+        </div>
+
+        <div class="min-h-[58px] px-4 py-3 flex items-center justify-between gap-3">
+          <div>
+            <p class="text-sm font-bold">Data Saver (Reduce Auto-Preload)</p>
+            <p class="text-[11px] text-[var(--sy-text-muted)]">Lower video & media preloading on mobile data</p>
+          </div>
+          <label class="relative inline-flex items-center cursor-pointer shrink-0">
+            <input type="checkbox" id="toggle-data-saver" class="sr-only peer" onchange="savePrivacyPreference('syphra_data_saver', 'toggle-data-saver', 'Data Saver mode')">
+            <div class="w-10 h-5 bg-zinc-700 rounded-full peer peer-checked:after:translate-x-5 after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-blue-600"></div>
+          </label>
+        </div>
+      </div>
+
+      <div class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)] divide-y divide-[var(--sy-border)]">
+        <div class="min-h-[58px] px-4 py-3 flex items-center justify-between gap-3">
+          <div class="min-w-0">
+            <p class="text-sm font-bold">Following List Visibility</p>
+            <p class="text-[11px] text-[var(--sy-text-muted)]">Followers list is always public; counts stay visible</p>
+          </div>
+          <input id="privacy-following-visibility" type="hidden" value="public">
+          <button id="privacy-following-visibility-btn" type="button" data-custom-select="privacy-following-visibility" onclick="openCustomSelectSheet('privacy-following-visibility')" class="px-3.5 py-2 rounded-xl bg-[var(--sy-surface-muted)] border border-[var(--sy-border)] text-xs font-bold flex items-center gap-2 shrink-0 hover:border-blue-500 transition">
+            <span id="privacy-following-visibility-label">Public</span>
+            <i class="fas fa-chevron-down text-[10px] text-[var(--sy-text-muted)]"></i>
+          </button>
+        </div>
+
+        <div class="min-h-[58px] px-4 py-3 flex items-center justify-between gap-3">
+          <div class="min-w-0">
+            <p class="text-sm font-bold">Profile Posts Visibility</p>
+            <p class="text-[11px] text-[var(--sy-text-muted)]">Choose who can view photos & videos on your profile</p>
+          </div>
+          <input id="privacy-posts-visibility" type="hidden" value="public">
+          <button id="privacy-posts-visibility-btn" type="button" data-custom-select="privacy-posts-visibility" onclick="openCustomSelectSheet('privacy-posts-visibility')" class="px-3.5 py-2 rounded-xl bg-[var(--sy-surface-muted)] border border-[var(--sy-border)] text-xs font-bold flex items-center gap-2 shrink-0 hover:border-blue-500 transition">
+            <span id="privacy-posts-visibility-label">Public</span>
+            <i class="fas fa-chevron-down text-[10px] text-[var(--sy-text-muted)]"></i>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 5. Appearance & Chat Settings Sub-Page -->
+  <div id="screen-settings-appearance" class="fixed inset-0 z-[65] bg-[var(--sy-bg)] text-[var(--sy-text)] hidden flex flex-col">
+    <header class="glass sticky top-0 px-4 py-3 border-b border-[var(--sy-border)] flex items-center gap-3">
+      <button type="button" onclick="closeSettingsSubPage('screen-settings-appearance')" class="p-1.5 text-blue-500"><i class="fas fa-arrow-left text-lg"></i></button>
+      <h1 class="text-base font-black name-font">Chat Settings & Theme</h1>
+    </header>
+    <div class="flex-1 overflow-y-auto p-4 space-y-4 max-w-xl w-full mx-auto pb-12">
+      <div class="space-y-2">
+        <p class="text-xs font-extrabold text-[var(--sy-text-muted)] px-1">Color Theme</p>
+        <div class="grid grid-cols-2 gap-3">
+          <button id="theme-card-dark" type="button" onclick="selectAppearanceTheme('dark', event)" class="p-4 rounded-2xl border border-[var(--sy-border)] bg-[var(--sy-surface)] text-left space-y-1.5 transition">
+            <div class="w-9 h-9 rounded-xl bg-zinc-900 border border-zinc-700 text-blue-400 flex items-center justify-center"><i class="fas fa-moon"></i></div>
+            <p class="text-sm font-bold">Dark OLED</p>
+            <p class="text-[11px] text-[var(--sy-text-muted)]">Pure dark contrast for night reading</p>
+          </button>
+          <button id="theme-card-light" type="button" onclick="selectAppearanceTheme('light', event)" class="p-4 rounded-2xl border border-[var(--sy-border)] bg-[var(--sy-surface)] text-left space-y-1.5 transition">
+            <div class="w-9 h-9 rounded-xl bg-blue-50 border border-blue-200 text-amber-500 flex items-center justify-center"><i class="fas fa-sun"></i></div>
+            <p class="text-sm font-bold">Daylight</p>
+            <p class="text-[11px] text-[var(--sy-text-muted)]">Crisp bright surface for outdoor clarity</p>
+          </button>
+        </div>
+      </div>
+
+      <div class="bg-[var(--sy-surface)] border border-[var(--sy-border)] rounded-2xl divide-y divide-[var(--sy-border)] overflow-hidden">
+        <div class="min-h-[58px] px-4 py-3 flex items-center justify-between gap-3">
+          <div>
+            <p class="text-sm font-bold">Enter Key Sends Message</p>
+            <p class="text-[11px] text-[var(--sy-text-muted)]">Press Enter on desktop keyboards to send immediately</p>
+          </div>
+          <label class="relative inline-flex items-center cursor-pointer shrink-0">
+            <input type="checkbox" id="toggle-enter-sends" class="sr-only peer" onchange="saveAppearancePreference('syphra_enter_sends', 'toggle-enter-sends')" checked>
+            <div class="w-10 h-5 bg-zinc-700 rounded-full peer peer-checked:after:translate-x-5 after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-blue-600"></div>
+          </label>
+        </div>
+
+        <div class="min-h-[58px] px-4 py-3 flex items-center justify-between gap-3">
+          <div>
+            <p class="text-sm font-bold">Follow Button on Home Posts</p>
+            <p class="text-[11px] text-[var(--sy-text-muted)]">Show Follow or Following beside authors in Home feed</p>
+          </div>
+          <label class="relative inline-flex items-center cursor-pointer shrink-0">
+            <input type="checkbox" id="toggle-home-follow-btn" class="sr-only peer" onchange="saveHomeFollowPreference()" checked>
+            <div class="w-10 h-5 bg-zinc-700 rounded-full peer peer-checked:after:translate-x-5 after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-blue-600"></div>
+          </label>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 6. Data & Storage Sub-Page -->
+  <div id="screen-settings-storage" class="fixed inset-0 z-[65] bg-[var(--sy-bg)] text-[var(--sy-text)] hidden flex flex-col">
+    <header class="glass sticky top-0 px-4 py-3 border-b border-[var(--sy-border)] flex items-center gap-3">
+      <button type="button" onclick="closeSettingsSubPage('screen-settings-storage')" class="p-1.5 text-blue-500"><i class="fas fa-arrow-left text-lg"></i></button>
+      <h1 class="text-base font-black name-font">Data and Storage</h1>
+    </header>
+    <div class="flex-1 overflow-y-auto p-4 space-y-4 max-w-xl w-full mx-auto pb-12">
+      <div class="p-4 rounded-2xl bg-[var(--sy-surface)] border border-[var(--sy-border)] space-y-2">
+        <p class="text-xs font-extrabold text-blue-500">Local Cache Usage</p>
+        <p id="storage-cache-summary" class="text-sm font-bold">Checking local cache...</p>
+        <p class="text-[11px] text-[var(--sy-text-muted)]">Photos and chat media are automatically compressed to save data and stay fast on mobile networks.</p>
+      </div>
+      <button type="button" onclick="clearLocalAppCache()" class="w-full min-h-[48px] py-3 px-4 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold transition">Clear Local Cache</button>
+    </div>
+  </div>
+
+  <!-- 7. FAQ & Legal Guidelines Sub-Page -->
+  <div id="screen-settings-faq" class="fixed inset-0 z-[65] bg-[var(--sy-bg)] text-[var(--sy-text)] hidden flex flex-col">
+    <header class="glass sticky top-0 px-4 py-3 border-b border-[var(--sy-border)] flex items-center gap-3">
+      <button type="button" onclick="closeSettingsSubPage('screen-settings-faq')" class="p-1.5 text-blue-500"><i class="fas fa-arrow-left text-lg"></i></button>
+      <h1 class="text-base font-black name-font">Syphra FAQ & Guidelines</h1>
+    </header>
+    <div class="flex-1 overflow-y-auto pb-12 max-w-xl w-full mx-auto">
+      <div class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)] divide-y divide-[var(--sy-border)]">
+        <button type="button" onclick="openCommunityGuidelines()" class="w-full min-h-[54px] px-4 py-3 flex items-center justify-between text-left hover:bg-[var(--sy-surface-muted)] transition">
+          <span class="text-sm font-bold">Community Guidelines & Strike Policy</span>
+          <i class="fas fa-chevron-right text-xs text-[var(--sy-text-muted)]"></i>
+        </button>
+        <button type="button" onclick="openFaqDoc('about')" class="w-full min-h-[54px] px-4 py-3 flex items-center justify-between text-left hover:bg-[var(--sy-surface-muted)] transition">
+          <span class="text-sm font-bold">About Syphra</span>
+          <i class="fas fa-chevron-right text-xs text-[var(--sy-text-muted)]"></i>
+        </button>
+        <button type="button" onclick="openFaqDoc('privacy')" class="w-full min-h-[54px] px-4 py-3 flex items-center justify-between text-left hover:bg-[var(--sy-surface-muted)] transition">
+          <span class="text-sm font-bold">Privacy Policy</span>
+          <i class="fas fa-chevron-right text-xs text-[var(--sy-text-muted)]"></i>
+        </button>
+        <button type="button" onclick="openFaqDoc('terms')" class="w-full min-h-[54px] px-4 py-3 flex items-center justify-between text-left hover:bg-[var(--sy-surface-muted)] transition">
+          <span class="text-sm font-bold">Terms & Conditions</span>
+          <i class="fas fa-chevron-right text-xs text-[var(--sy-text-muted)]"></i>
+        </button>
+        <button type="button" onclick="openFaqDoc('disclaimer')" class="w-full min-h-[54px] px-4 py-3 flex items-center justify-between text-left hover:bg-[var(--sy-surface-muted)] transition">
+          <span class="text-sm font-bold">Disclaimer</span>
+          <i class="fas fa-chevron-right text-xs text-[var(--sy-text-muted)]"></i>
+        </button>
+        <button type="button" onclick="openFaqDoc('contact')" class="w-full min-h-[54px] px-4 py-3 flex items-center justify-between text-left hover:bg-[var(--sy-surface-muted)] transition">
+          <span class="text-sm font-bold">Contact Us</span>
+          <i class="fas fa-chevron-right text-xs text-[var(--sy-text-muted)]"></i>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- CHAT ROOM (Redesigned Messenger-Style Bubbles & Reply Composer) -->
+  <div id="chat-room" class="fixed inset-0 z-[70] bg-[var(--sy-bg)] text-[var(--sy-text)] hidden flex flex-col">
+    <header class="bg-[var(--sy-surface)] border-b border-[var(--sy-border)] px-4 py-3 flex items-center justify-between shrink-0">
+      <div class="flex items-center gap-3 min-w-0">
+        <button type="button" onclick="closeChat()" class="p-1 text-blue-500"><i class="fas fa-arrow-left text-lg"></i></button>
+        <img id="chat-with-img" src="" alt="" class="w-9 h-9 rounded-full object-cover cursor-pointer border border-[var(--sy-border)]" onclick="handleChatHeaderClick()">
+        <div class="cursor-pointer min-w-0" onclick="handleChatHeaderClick()">
+          <h4 id="chat-with-name" class="font-black text-sm name-font flex items-center truncate">...</h4>
+          <p id="chat-status" class="text-[10px] text-[var(--sy-text-muted)] font-semibold truncate">offline</p>
+        </div>
+      </div>
+      <div class="flex items-center gap-3 relative shrink-0">
+        <button type="button" onclick="initiateCall('audio')" id="chat-phone-btn" class="p-1.5 text-blue-500"><i class="fas fa-phone-alt text-base"></i></button>
+        <button type="button" onclick="initiateCall('video')" id="chat-video-btn" class="p-1.5 text-blue-500"><i class="fas fa-video text-base"></i></button>
+        <button id="btn-chat-room-menu" type="button" onclick="toggleChatMenu(event)" class="p-1.5 text-blue-500"><i class="fas fa-ellipsis-v text-base"></i></button>
+
+        <div id="chat-dropdown-menu" class="absolute right-0 top-9 bg-[var(--sy-surface)] border border-[var(--sy-border)] rounded-2xl shadow-xl w-48 py-1.5 hidden z-50 font-bold">
+          <button onclick="handleChatHeaderClick()" class="w-full text-left px-4 py-2.5 text-xs hover:bg-[var(--sy-surface-muted)] flex items-center gap-2.5">
+            <i class="fas fa-user-circle text-blue-500 w-4 text-center"></i> View Profile
+          </button>
+          <button onclick="toggleInChatSearch()" class="w-full text-left px-4 py-2.5 text-xs hover:bg-[var(--sy-surface-muted)] flex items-center gap-2.5">
+            <i class="fas fa-search text-blue-500 w-4 text-center"></i> Search in Chat
+          </button>
+          <button onclick="openChatThemeModal()" class="w-full text-left px-4 py-2.5 text-xs hover:bg-[var(--sy-surface-muted)] flex items-center gap-2.5" id="chat-theme-btn">
+            <i class="fas fa-palette text-blue-500 w-4 text-center"></i> Chat Theme
+          </button>
+          <button onclick="openSingleChatClearSheet()" class="w-full text-left px-4 py-2.5 text-xs hover:bg-[var(--sy-surface-muted)] flex items-center gap-2.5 text-amber-500" id="btn-chat-clear-single">
+            <i class="fas fa-broom w-4 text-center"></i> Clear Chat
+          </button>
+          <button id="btn-chat-block" onclick="toggleBlockUser()" class="w-full text-left px-4 py-2.5 text-xs hover:bg-[var(--sy-surface-muted)] flex items-center gap-2.5 text-red-500">
+            <i class="fas fa-ban w-4 text-center"></i> Block
+          </button>
+          <button onclick="openBlueTickRequestModal()" class="w-full text-left px-4 py-2.5 text-xs hover:bg-[var(--sy-surface-muted)] flex items-center gap-2.5 hidden text-blue-400" id="chat-blue-tick-btn">
+            <i class="fas fa-certificate w-4 text-center"></i> Request Blue Tick
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <div id="chat-room-search-bar" class="hidden px-3 py-2 bg-[var(--sy-surface)] border-b border-[var(--sy-border)] flex items-center gap-2 shrink-0">
+      <form action="javascript:void(0)" onsubmit="filterActiveChatMessages(); return false;" class="relative flex-1">
+        <input id="chat-room-search-input" type="search" enterkeyhint="search" inputmode="search" placeholder="Search messages in this chat..." oninput="filterActiveChatMessages()" class="w-full p-2 pl-8 pr-3 bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-xl text-xs font-semibold outline-none focus:border-blue-500">
+        <i class="fas fa-search absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--sy-text-muted)] text-[11px]"></i>
+      </form>
+      <button type="button" onclick="toggleInChatSearch(false)" class="px-2.5 py-1.5 rounded-lg bg-[var(--sy-surface-muted)] text-xs font-bold">Done</button>
+    </div>
+
+    <div id="messages-container" class="flex-1 px-3 py-3 overflow-y-auto space-y-2 bg-[var(--sy-bg)]"></div>
+
+    <div id="chat-blocked-notice" class="bg-red-950/40 p-3 text-center text-xs text-red-400 font-bold hidden border-t border-red-900/40">
+      <i class="fas fa-lock mr-1"></i> Chat locked. You have blocked or been blocked by this user.
+    </div>
+
+    <!-- Reply Preview Chip -->
+    <div id="chat-reply-preview" class="hidden px-4 py-2 bg-[var(--sy-surface)] border-t border-[var(--sy-border)] flex items-center justify-between gap-3">
+      <div class="border-l-2 border-blue-500 pl-2.5 min-w-0">
+        <p id="chat-reply-sender" class="text-[11px] font-black text-blue-500 truncate">Replying to...</p>
+        <p id="chat-reply-text" class="text-xs text-[var(--sy-text-secondary)] truncate">...</p>
+      </div>
+      <button type="button" onclick="clearReplyPreview()" class="text-[var(--sy-text-muted)] hover:text-red-500 p-1"><i class="fas fa-times"></i></button>
+    </div>
+
+    <div id="chat-input-row" class="px-3 py-2.5 pb-safe bg-[var(--sy-surface)] border-t border-[var(--sy-border)] flex gap-2 items-center relative font-semibold shrink-0">
+      <div id="voice-recording-overlay" class="absolute inset-y-0 left-14 right-14 bg-[var(--sy-surface)] flex items-center justify-between px-3 hidden z-20">
+        <div class="flex items-center gap-2 text-red-500 font-semibold text-xs">
+          <span class="w-2.5 h-2.5 bg-red-600 rounded-full animate-ping"></span>
+          <span>Recording: <span id="voice-recording-timer">0:00</span></span>
+        </div>
+        <div id="voice-slide-to-cancel-text" class="text-[10px] text-[var(--sy-text-muted)] flex items-center gap-1 animate-pulse">
+          <i class="fas fa-chevron-left"></i> Slide left to cancel
+        </div>
+      </div>
+
+      <button type="button" onclick="promptStoragePermission('chat-media')" class="text-blue-500 hover:opacity-80 w-9 h-9 flex items-center justify-center text-lg shrink-0">
+        <i class="fas fa-camera"></i>
+      </button>
+      <textarea id="msg-input" rows="1" enterkeyhint="enter" placeholder="Message..." class="flex-1 bg-[var(--sy-bg)] border border-[var(--sy-border)] px-4 py-2.5 rounded-2xl outline-none text-sm font-semibold focus:border-blue-500 resize-none max-h-[110px] leading-snug hide-scrollbar overflow-y-hidden"></textarea>
+      <button id="btn-send-message" type="button" onclick="sendMessage()" class="bg-blue-600 text-white w-10 h-10 rounded-full hidden flex items-center justify-center shadow shrink-0 active:scale-95 transition">
+        <i class="fas fa-paper-plane text-sm"></i>
+      </button>
+      <button id="btn-record-voice" type="button" class="bg-blue-600 text-white w-10 h-10 rounded-full flex items-center justify-center shadow shrink-0 select-none touch-none active:scale-110 transition">
+        <i class="fas fa-microphone text-sm"></i>
+      </button>
+      <div id="voice-trash-visual-target" class="absolute bottom-16 left-6 w-12 h-12 bg-zinc-900 border border-red-800/50 text-red-500 rounded-full hidden flex items-center justify-center shadow-lg z-30">
+        <i class="fas fa-trash-alt"></i>
+      </div>
+    </div>
+  </div>
+
+  <!-- TIKTOK-STYLE USER PROFILE MODAL WITH CONDITIONAL BLURRED COVER PHOTO -->
+  <div id="modal-user-profile" class="sy-preserved-page fixed inset-0 z-[80] bg-[#000000] hidden flex flex-col overflow-y-auto text-white">
+    <div id="up-cover-wrap" class="relative w-full h-14 overflow-hidden shrink-0">
+      <img id="up-cover-img" src="" alt="Cover photo" loading="eager" decoding="sync" class="w-full h-full object-cover hidden">
+      <div id="up-cover-blur" class="hidden absolute inset-x-0 bottom-0 h-20 sy-cover-blur-fade pointer-events-none"></div>
+      <div id="up-cover-grad" class="hidden absolute inset-0 sy-cover-grad-fade pointer-events-none"></div>
+      <div class="absolute top-3 left-3 flex items-center z-20">
+        <button id="up-btn-back" type="button" onclick="closeUserProfileModal()" aria-label="Back" class="w-9 h-9 rounded-full bg-[var(--sy-surface)]/85 hover:bg-[var(--sy-surface)] backdrop-blur-md border border-[var(--sy-border)] text-[var(--sy-text)] flex items-center justify-center shadow-sm active:scale-95 transition">
+          <i class="fas fa-arrow-left text-sm"></i>
+        </button>
+      </div>
+    </div>
+
+    <div id="up-header-inner" class="flex-1 px-5 pb-8 mt-0 relative z-10">
+      <div class="flex items-end justify-between gap-4 mb-4">
+        <div id="up-info-col" class="flex-1 min-w-0 pt-1">
+          <h2 id="up-name" class="text-xl font-black break-words name-font leading-none flex items-center">...</h2>
+          <p id="up-username" class="text-xs text-slate-400 mt-1.5 font-bold tracking-wide name-font">@...</p>
+          <div class="flex items-center gap-4 mt-3.5 text-xs font-semibold text-slate-300 font-sans">
+            <div class="flex flex-col items-center text-center cursor-pointer hover:opacity-80" onclick="openMyFollowsModal('following', viewingProfileUid)">
+              <span id="up-following-count" class="text-sm font-black block">0</span>
+              <span class="text-[10px] text-slate-400 font-medium">Following</span>
+            </div>
+            <div class="h-6 w-[1px] bg-zinc-800"></div>
+            <div class="flex flex-col items-center text-center cursor-pointer hover:opacity-80" onclick="openMyFollowsModal('followers', viewingProfileUid)">
+              <span id="up-followers-count" class="text-sm font-black block">0</span>
+              <span class="text-[10px] text-slate-400 font-medium">Followers</span>
+            </div>
+            <div class="h-6 w-[1px] bg-zinc-800"></div>
+            <div class="flex flex-col items-center text-center">
+              <span id="up-posts-count" class="text-sm font-black block">0</span>
+              <span class="text-[10px] text-slate-400 font-medium">Posts</span>
+            </div>
+          </div>
+        </div>
+        <div class="relative shrink-0">
+          <div id="up-img-ring" data-story-ring-uid="" data-story-ring-variant="profile" class="w-24 h-24 rounded-full p-0 bg-transparent shadow-2xl relative" onclick="if(this.dataset.storyRingUid && this.dataset.storyRingState && this.dataset.storyRingState !== 'none'){openStoryByTarget(this.dataset.storyRingUid)}">
+            <img id="up-img" src="" alt="" class="w-full h-full rounded-full object-cover bg-zinc-950 border border-zinc-800">
+          </div>
+        </div>
+      </div>
+
+      <div class="mb-5 font-medium">
+        <p id="up-bio" class="text-xs text-slate-300 whitespace-pre-wrap break-words leading-relaxed"></p>
+      </div>
+
+      <div class="grid grid-cols-2 gap-2 mb-6 font-bold" id="up-buttons-container">
+        <button id="up-follow-btn" onclick="toggleFollowUser()" class="bg-blue-600 hover:bg-blue-700 py-3 px-3 rounded-2xl flex items-center justify-center gap-1.5 transition text-xs text-white font-bold">
+          <i class="fas fa-user-plus"></i> Follow
+        </button>
+        <button onclick="profileStartChat()" class="sy-preserved-card bg-[#18181b] hover:bg-zinc-800 border border-zinc-800 py-3 px-3 rounded-2xl flex items-center justify-center gap-1.5 transition text-xs text-slate-200 font-bold" id="up-message-btn">
+          <i class="fas fa-comment text-blue-500"></i> Message
+        </button>
+        <a id="up-channel-btn" href="https://t.me/sr_mods_OFC" target="_blank" rel="noopener noreferrer" class="hidden bg-[#24A1DE] hover:bg-[#208ebb] py-3 px-3 rounded-2xl flex items-center justify-center gap-1.5 transition text-xs text-white text-center col-span-2">
+          <i class="fab fa-telegram-plane"></i> Channel
+        </a>
+      </div>
+
+      <div class="flex border-b border-zinc-800 mb-4 font-black text-xs font-sans">
+        <button id="up-tab-photos-btn" onclick="switchUpProfileSubTab('photos')" class="flex-1 pb-3 border-b-2 border-blue-500 text-center">Photos</button>
+        <button id="up-tab-videos-btn" onclick="switchUpProfileSubTab('videos')" class="flex-1 pb-3 text-slate-400 text-center">Videos</button>
+        <button id="up-tab-details-btn" onclick="switchUpProfileSubTab('details')" class="flex-1 pb-3 text-slate-400 text-center">Details</button>
+      </div>
+
+      <div id="up-photos-section" class="min-h-[150px]"><div id="up-posts-grid" class="grid grid-cols-3 gap-1"></div></div>
+      <div id="up-videos-section" class="hidden min-h-[150px]"><div id="up-videos-grid" class="grid grid-cols-3 gap-1"></div></div>
+      <div id="up-details-section" class="hidden space-y-3 font-semibold">
+        <div class="sy-preserved-card bg-[#18181b] border border-zinc-800 rounded-2xl p-4 space-y-3">
+          <div>
+            <p class="text-[11px] text-slate-400">Mobile</p>
+            <p id="up-phone" class="text-sm text-zinc-200">...</p>
+          </div>
+          <div>
+            <p class="text-[11px] text-slate-400">Email Address</p>
+            <p id="up-email" class="text-sm text-zinc-200">Not set</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- PRESERVED STORY VIEWER CHAIN MODAL (Official Telegram Story Layout + Pro Owner Insights) -->
+  <div id="modal-story-viewer" class="fixed inset-0 z-[100] bg-black flex flex-col justify-between hidden select-none transition-all duration-300">
+    <div id="story-progress-container" class="absolute top-3 left-0 right-0 px-3 flex gap-1.5 z-20"></div>
+    <div class="p-4 pt-6 flex items-center justify-between text-white z-20 relative bg-gradient-to-b from-black/65 via-black/25 to-transparent">
+      <div class="flex items-center gap-2.5 cursor-pointer min-w-0" id="story-viewer-profile-trigger">
+        <img id="story-viewer-pfp" src="" alt="" class="w-9 h-9 rounded-full object-cover border border-white/80 shrink-0">
+        <div class="min-w-0">
+          <h4 id="story-viewer-name" class="font-black text-xs text-white name-font flex items-center truncate">...</h4>
+          <span id="story-viewer-time" class="text-[10px] text-zinc-300 font-semibold font-sans block">...</span>
+        </div>
+      </div>
+      <div class="flex items-center gap-2 shrink-0">
+        <button id="story-viewer-mute-btn" type="button" onclick="event.stopPropagation(); toggleStoryMute()" class="w-9 h-9 rounded-full bg-black/35 hover:bg-black/55 backdrop-blur-sm border border-white/15 text-white text-sm flex items-center justify-center transition active:scale-90" aria-label="Mute story" aria-pressed="false">
+          <i id="story-viewer-mute-icon" class="fas fa-volume-up"></i>
+        </button>
+        <button type="button" onclick="event.stopPropagation(); closeStoryView()" class="w-9 h-9 rounded-full bg-black/35 hover:bg-black/55 backdrop-blur-sm border border-white/15 text-white text-lg flex items-center justify-center transition active:scale-90" aria-label="Close story">
+          <i class="fas fa-times"></i>
+        </button>
+      </div>
+    </div>
+
+    <div onclick="handleStoryTap(event)" id="story-media-render-container" class="absolute inset-0 flex items-center justify-center bg-[radial-gradient(circle_at_center,rgba(30,41,59,0.55)_0%,#09090b_100%)] overflow-hidden cursor-pointer"></div>
+    <div id="story-viewer-overlays" class="pointer-events-none fixed inset-0 z-[15] overflow-hidden"></div>
+    <div id="story-reaction-burst-layer" class="pointer-events-none fixed inset-0 z-[150] overflow-hidden"></div>
+
+    <div class="px-4 pb-6 pt-12 z-20 relative bg-gradient-to-t from-black/85 via-black/45 to-transparent text-white space-y-3">
+      <p id="story-viewer-caption" class="text-xs text-center text-white/95 break-words font-semibold max-w-md mx-auto drop-shadow"></p>
+
+      <!-- Professional Owner Story Controls Bar (Replaces legacy list modal) -->
+      <div id="story-owner-controls-bar" class="hidden max-w-md mx-auto w-full flex items-center justify-between gap-2 font-sans">
+        <button id="story-insights-trigger" type="button" onclick="openStoryInsightsSheet()" class="flex-1 min-w-0 px-3.5 py-2.5 rounded-2xl bg-white/12 hover:bg-white/20 backdrop-blur-md border border-white/15 flex items-center justify-between gap-2 transition active:scale-[0.98]">
+          <span class="flex items-center gap-2 min-w-0">
+            <span class="flex items-center gap-1.5 text-xs font-extrabold text-white">
+              <i class="far fa-eye text-sky-400"></i>
+              <span id="story-views-count">0</span>
+            </span>
+            <span class="text-white/35">•</span>
+            <span class="flex items-center gap-1 text-xs font-extrabold text-white">
+              <i class="fas fa-heart text-rose-400 text-[11px]"></i>
+              <span id="story-like-count">0</span>
+            </span>
+            <span id="story-private-reactions-container" class="hidden flex items-center gap-1 text-xs truncate"></span>
+          </span>
+          <span class="text-[10px] font-bold text-white/75 flex items-center gap-1 shrink-0">Activity <i class="fas fa-chevron-up text-[9px]"></i></span>
+        </button>
+        <button type="button" onclick="addAnotherStoryFromViewer()" aria-label="Add story" class="w-11 h-11 rounded-2xl bg-blue-600 hover:bg-blue-500 text-white flex items-center justify-center text-sm shadow-lg active:scale-95 transition shrink-0">
+          <i class="fas fa-plus"></i>
+        </button>
+        <button type="button" onclick="deleteActiveOwnStory()" aria-label="Delete active story" class="w-11 h-11 rounded-2xl bg-red-600/85 hover:bg-red-600 text-white flex items-center justify-center text-sm shadow-lg active:scale-95 transition shrink-0">
+          <i class="fas fa-trash-alt"></i>
+        </button>
+      </div>
+
+      <div id="story-viewer-composer-row" class="relative max-w-md mx-auto w-full">
+        <div id="story-reaction-tray" class="hidden absolute bottom-full right-0 mb-2.5 bg-zinc-900/95 backdrop-blur-md border border-white/15 rounded-full px-2.5 py-1.5 shadow-2xl flex items-center gap-1 z-30 sy-story-reaction-tray">
+          <button type="button" onclick="reactToStory('❤️')" class="w-9 h-9 rounded-full hover:bg-white/10 active:scale-125 transition text-xl flex items-center justify-center">❤️</button>
+          <button type="button" onclick="reactToStory('👍')" class="w-9 h-9 rounded-full hover:bg-white/10 active:scale-125 transition text-xl flex items-center justify-center">👍</button>
+          <button type="button" onclick="reactToStory('👎')" class="w-9 h-9 rounded-full hover:bg-white/10 active:scale-125 transition text-xl flex items-center justify-center">👎</button>
+          <button type="button" onclick="reactToStory('🔥')" class="w-9 h-9 rounded-full hover:bg-white/10 active:scale-125 transition text-xl flex items-center justify-center">🔥</button>
+          <button type="button" onclick="reactToStory('🥰')" class="w-9 h-9 rounded-full hover:bg-white/10 active:scale-125 transition text-xl flex items-center justify-center">🥰</button>
+          <button type="button" onclick="reactToStory('👏')" class="w-9 h-9 rounded-full hover:bg-white/10 active:scale-125 transition text-xl flex items-center justify-center">👏</button>
+          <button type="button" onclick="reactToStory('😁')" class="w-9 h-9 rounded-full hover:bg-white/10 active:scale-125 transition text-xl flex items-center justify-center">😁</button>
+          <button type="button" onclick="toggleStoryReactionTray(false)" aria-label="Close reactions" class="w-7 h-7 rounded-full bg-white/10 hover:bg-white/20 text-white/80 text-[11px] flex items-center justify-center ml-0.5"><i class="fas fa-chevron-down"></i></button>
+        </div>
+
+        <div class="flex items-center gap-2">
+          <div class="flex-1 flex items-end gap-2 bg-black/55 backdrop-blur-md border border-white/20 rounded-3xl px-3.5 py-2">
+            <textarea id="story-reply-input" rows="1" enterkeyhint="enter" placeholder="Reply privately..." class="flex-1 bg-transparent text-xs text-white placeholder-white/65 outline-none font-medium min-w-0 resize-none max-h-[88px] leading-snug py-0.5 hide-scrollbar overflow-y-hidden"></textarea>
+            <button id="story-reply-send-btn" type="button" onclick="sendStoryPrivateReply()" aria-label="Send private reply" class="hidden w-7 h-7 rounded-full bg-blue-600 hover:bg-blue-500 text-white flex items-center justify-center text-[11px] shrink-0 transition">
+              <i class="fas fa-paper-plane"></i>
+            </button>
+          </div>
+          <button id="story-share-btn" type="button" onclick="openStoryShareSheet()" aria-label="Share story" class="w-10 h-10 rounded-full flex items-center justify-center text-white/95 hover:bg-white/10 active:scale-90 transition shrink-0 text-base">
+            <i class="fas fa-share"></i>
+          </button>
+          <button id="story-love-btn" type="button" aria-label="React to story" class="w-10 h-10 rounded-full flex items-center justify-center text-white/95 hover:bg-white/10 active:scale-90 transition shrink-0 text-xl select-none touch-manipulation">
+            <i class="far fa-heart"></i>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- PRESERVED GROUP PROFILE & GROUP SETTINGS -->
+  <div id="modal-group-profile" class="sy-preserved-page fixed inset-0 z-[80] bg-[#000000] hidden flex flex-col overflow-y-auto text-white">
+    <header class="sy-preserved-card bg-[#18181b] p-4 border-b border-zinc-900 flex items-center justify-between sticky top-0 z-10">
+      <div class="flex items-center gap-3">
+        <i onclick="closeGroupProfileModal()" class="fas fa-arrow-left text-blue-500 cursor-pointer text-lg"></i>
+        <h1 id="gp-header-name" class="text-sm font-black tracking-tight name-font">Group Profile</h1>
+      </div>
+    </header>
+    <div class="flex-1 p-6">
+      <div class="flex items-start justify-between gap-6 mb-4">
+        <div class="flex-1 min-w-0">
+          <h2 id="gp-name" class="text-xl font-black break-words name-font leading-none flex items-center">...</h2>
+          <p id="gp-owner-name" class="text-xs text-slate-400 mt-1.5 font-bold tracking-wide name-font flex items-center">Owner: ...</p>
+          <div class="flex items-center gap-4 mt-4 text-xs font-semibold text-slate-300 font-sans">
+            <div class="text-center cursor-pointer" onclick="openGroupMemberListModal('members')">
+              <span id="gp-members-count" class="text-sm font-black block">0</span>
+              <span class="text-[9px] text-slate-400">Members</span>
+            </div>
+            <div class="h-6 w-[1px] bg-zinc-800"></div>
+            <div class="text-center cursor-pointer" onclick="openGroupMemberListModal('admins')">
+              <span id="gp-admins-count" class="text-sm font-black block">0</span>
+              <span class="text-[9px] text-slate-400">Admins</span>
+            </div>
+          </div>
+        </div>
+        <div class="relative shrink-0">
+          <div class="w-24 h-24 rounded-full p-[2px] bg-gradient-to-tr from-zinc-800 to-zinc-700 shadow-2xl relative">
+            <img id="gp-img" src="" alt="" class="w-full h-full rounded-full object-cover bg-zinc-950 border border-zinc-800">
+            <button id="gp-pfp-edit-btn" onclick="triggerGroupPfpUpload()" class="absolute -bottom-1 -right-1 w-8 h-8 bg-blue-500 text-white hover:bg-blue-400 rounded-full flex items-center justify-center shadow-lg active:scale-95 transition z-10 border-2 border-[#000000] hidden">
+              <i class="fas fa-camera text-xs"></i>
+            </button>
+          </div>
+        </div>
+      </div>
+      <div class="mb-6 font-medium"><p id="gp-description" class="text-xs text-slate-300 whitespace-pre-wrap break-words leading-relaxed mt-2"></p></div>
+      <div class="space-y-2 mb-4" id="gp-member-actions-container">
+        <button id="gp-add-member-btn" onclick="openAdminPopup('add-member')" class="w-full bg-blue-600 hover:bg-blue-700 text-white font-extrabold py-3 rounded-2xl text-xs transition flex items-center justify-center gap-2 shadow-md hidden">
+          <i class="fas fa-user-plus"></i> Add Member
+        </button>
+      </div>
+      <div class="grid grid-cols-2 gap-2 mb-6 font-bold" id="gp-buttons-container">
+        <button id="gp-edit-btn" onclick="openGroupEditInfoModal()" class="sy-preserved-card bg-[#18181b] hover:bg-zinc-800 border border-zinc-800 py-3 px-3 rounded-2xl flex items-center justify-center gap-1.5 transition text-xs font-bold text-slate-200">
+          <i class="fas fa-pen text-blue-400"></i> Edit Info
+        </button>
+        <button id="gp-settings-btn" onclick="openGroupSettingsPage('main')" class="sy-preserved-card bg-[#18181b] hover:bg-zinc-800 border border-zinc-800 py-3 px-3 rounded-2xl flex items-center justify-center gap-1.5 transition text-xs font-bold text-slate-200">
+          <i class="fas fa-cog text-blue-400"></i> Group Settings
+        </button>
+      </div>
+      <div class="flex border-b border-zinc-800 mb-4 font-black text-xs">
+        <button id="gp-tab-photos-btn" onclick="switchGpProfileSubTab('photos')" class="flex-1 pb-3 border-b-2 border-blue-500 text-center">Photos</button>
+        <button id="gp-tab-videos-btn" onclick="switchGpProfileSubTab('videos')" class="flex-1 pb-3 text-slate-400 text-center">Videos</button>
+      </div>
+      <div id="gp-photos-section" class="min-h-[150px]"><div id="gp-posts-grid" class="grid grid-cols-3 gap-1"></div></div>
+      <div id="gp-videos-section" class="hidden min-h-[150px]"><div id="gp-videos-grid" class="grid grid-cols-3 gap-1"></div></div>
+    </div>
+  </div>
+
+  <div id="screen-group-settings" class="fixed inset-0 z-[90] bg-[var(--sy-bg)] text-[var(--sy-text)] hidden flex flex-col">
+    <header class="glass sticky top-0 px-4 py-3 border-b border-[var(--sy-border)] flex items-center justify-between z-30">
+      <div class="flex items-center gap-3">
+        <button type="button" onclick="closeGroupSettingsPage()" aria-label="Back" class="w-9 h-9 -ml-1 rounded-full hover:bg-[var(--sy-surface-muted)] flex items-center justify-center text-blue-500 transition">
+          <i class="fas fa-arrow-left text-base"></i>
+        </button>
+        <h1 id="group-settings-title" class="text-base font-black name-font">Group Administration</h1>
+      </div>
+    </header>
+    <div class="flex-1 overflow-y-auto pb-12 max-w-xl w-full mx-auto">
+      <p class="px-4 pt-4 pb-2 text-[11px] font-black uppercase tracking-wider text-[var(--sy-text-muted)]">Member Management</p>
+      <div class="bg-[var(--sy-surface)] border-y border-[var(--sy-border)] divide-y divide-[var(--sy-border)]">
+        <button id="group-admin-add-member-btn" type="button" onclick="openAdminPopup('add-member')" class="w-full min-h-[56px] px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[var(--sy-surface-muted)] transition">
+          <div class="flex items-center gap-3.5 min-w-0">
+            <span class="w-9 h-9 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0"><i class="fas fa-user-plus text-sm"></i></span>
+            <div class="min-w-0">
+              <p class="text-sm font-bold truncate">Invite / Add Member</p>
+              <p class="text-[11px] text-[var(--sy-text-muted)] truncate">Search users and add to this group</p>
+            </div>
+          </div>
+          <i class="fas fa-chevron-right text-xs text-[var(--sy-text-muted)] shrink-0"></i>
+        </button>
+
+        <button id="group-admin-remove-member-btn" type="button" onclick="openAdminPopup('remove-member')" class="w-full min-h-[56px] px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[var(--sy-surface-muted)] transition">
+          <div class="flex items-center gap-3.5 min-w-0">
+            <span class="w-9 h-9 rounded-xl bg-rose-600 text-white flex items-center justify-center shrink-0"><i class="fas fa-user-minus text-sm"></i></span>
+            <div class="min-w-0">
+              <p class="text-sm font-bold truncate">Remove Member</p>
+              <p class="text-[11px] text-[var(--sy-text-muted)] truncate">Remove existing participants from group</p>
+            </div>
+          </div>
+          <i class="fas fa-chevron-right text-xs text-[var(--sy-text-muted)] shrink-0"></i>
+        </button>
+
+        <button id="group-admin-restrict-btn" type="button" onclick="openAdminPopup('restrict-member')" class="w-full min-h-[56px] px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[var(--sy-surface-muted)] transition">
+          <div class="flex items-center gap-3.5 min-w-0">
+            <span class="w-9 h-9 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0"><i class="fas fa-user-lock text-sm"></i></span>
+            <div class="min-w-0">
+              <p class="text-sm font-bold truncate">Restrict Member</p>
+              <p class="text-[11px] text-[var(--sy-text-muted)] truncate">Mute member messaging temporarily or permanently</p>
+            </div>
+          </div>
+          <i class="fas fa-chevron-right text-xs text-[var(--sy-text-muted)] shrink-0"></i>
+        </button>
+
+        <button id="group-admin-unrestrict-btn" type="button" onclick="openAdminPopup('unrestrict-member')" class="w-full min-h-[56px] px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[var(--sy-surface-muted)] transition">
+          <div class="flex items-center gap-3.5 min-w-0">
+            <span class="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0"><i class="fas fa-user-check text-sm"></i></span>
+            <div class="min-w-0">
+              <p class="text-sm font-bold truncate">Restrictions List</p>
+              <p class="text-[11px] text-[var(--sy-text-muted)] truncate">Review or lift active member mutes</p>
+            </div>
+          </div>
+          <i class="fas fa-chevron-right text-xs text-[var(--sy-text-muted)] shrink-0"></i>
+        </button>
+      </div>
+
+      <p class="px-4 pt-5 pb-2 text-[11px] font-black uppercase tracking-wider text-[var(--sy-text-muted)]">Permissions & Verification</p>
+      <div class="bg-[var(--sy-surface)] border-y border-[var(--sy-border)] divide-y divide-[var(--sy-border)]">
+        <button id="group-admin-manage-admins-btn" type="button" onclick="openAdminPopup('add-admin')" class="w-full min-h-[56px] px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[var(--sy-surface-muted)] transition hidden">
+          <div class="flex items-center gap-3.5 min-w-0">
+            <span class="w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0"><i class="fas fa-user-shield text-sm"></i></span>
+            <div class="min-w-0">
+              <p class="text-sm font-bold truncate">Manage Admins</p>
+              <p class="text-[11px] text-[var(--sy-text-muted)] truncate">Owner Only • Promote or demote group admins</p>
+            </div>
+          </div>
+          <i class="fas fa-chevron-right text-xs text-[var(--sy-text-muted)] shrink-0"></i>
+        </button>
+
+        <button id="group-admin-secure-btn" type="button" onclick="openAdminPopup('secure-group')" class="w-full min-h-[56px] px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[var(--sy-surface-muted)] transition">
+          <div class="flex items-center gap-3.5 min-w-0">
+            <span class="w-9 h-9 rounded-xl bg-teal-600 text-white flex items-center justify-center shrink-0"><i class="fas fa-shield-alt text-sm"></i></span>
+            <div class="min-w-0">
+              <p class="text-sm font-bold truncate">Secure Group Mode</p>
+              <p class="text-[11px] text-[var(--sy-text-muted)] truncate">Allow only admins & owner to post messages</p>
+            </div>
+          </div>
+          <i class="fas fa-chevron-right text-xs text-[var(--sy-text-muted)] shrink-0"></i>
+        </button>
+
+        <button id="group-owner-bluetick-btn" type="button" onclick="openGroupOwnerBlueTickModal()" class="w-full min-h-[56px] px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[var(--sy-surface-muted)] transition hidden">
+          <div class="flex items-center gap-3.5 min-w-0">
+            <span class="w-9 h-9 rounded-xl bg-sky-500 text-white flex items-center justify-center shrink-0"><i class="fas fa-certificate text-sm"></i></span>
+            <div class="min-w-0">
+              <p class="text-sm font-bold truncate">Group Blue Tick Verification</p>
+              <p class="text-[11px] text-[var(--sy-text-muted)] truncate">Owner Only • Request official badge</p>
+            </div>
+          </div>
+          <i class="fas fa-chevron-right text-xs text-[var(--sy-text-muted)] shrink-0"></i>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- PRESERVED CALL OVERLAY SCREEN -->
+  <div id="modal-call-screen" class="hidden text-white flex flex-col justify-between select-none overflow-hidden" onclick="handleCallScreenTap(event)">
+    <audio id="remote-audio" class="hidden" autoplay></audio>
+    <div id="call-video-container" class="hidden relative">
+      <div id="call-layer-remote" class="sy-call-layer sy-call-slot-full hidden">
+        <video id="remote-video" autoplay playsinline muted class="non-mirrored"></video>
+        <div id="remote-camera-off-overlay" class="absolute inset-0 bg-[#070b23] flex flex-col items-center justify-center gap-2 p-3 z-20 hidden">
+          <img id="remote-camera-off-pfp" src="" alt="" class="w-16 h-16 rounded-full object-cover border-2 border-blue-500 shadow-xl">
+          <p class="text-[10px] font-black uppercase tracking-wider text-slate-200 bg-black/60 px-2.5 py-1 rounded-full text-center"><i class="fas fa-video-slash mr-1 text-red-500"></i> Camera Off</p>
+        </div>
+      </div>
+      <div id="call-layer-local" class="sy-call-layer sy-call-slot-full hidden">
+        <video id="local-video" class="mirrored" autoplay playsinline muted></video>
+        <div id="local-camera-off-overlay" class="absolute inset-0 bg-zinc-950 flex flex-col items-center justify-center p-2 z-20 hidden">
+          <img id="local-camera-off-pfp" src="" alt="" class="w-12 h-12 rounded-full object-cover border border-zinc-700">
+          <span class="text-[9px] text-center text-slate-400 font-extrabold uppercase mt-1.5 leading-none">Camera Off</span>
+        </div>
+      </div>
+    </div>
+    <div id="call-ui-overlay" class="absolute inset-0 z-30 flex flex-col justify-between p-6 pointer-events-none transition-all duration-300 opacity-100">
+      <div id="call-top-bar" class="text-center mt-10 pointer-events-auto">
+        <p id="call-type-label" class="text-xs uppercase tracking-widest text-blue-400 font-bold drop-shadow">Audio Call</p>
+        <div class="flex items-center justify-center gap-2 mt-2 drop-shadow">
+          <h3 id="call-status-label" class="text-lg font-bold">Calling...</h3>
+          <span id="call-timer-duration" class="text-xs bg-black/60 px-2 py-0.5 rounded-full font-mono hidden">00:00</span>
+        </div>
+      </div>
+      <div id="call-avatar-container" class="flex flex-col items-center space-y-4 pointer-events-auto my-auto z-20">
+        <div class="relative">
+          <div class="absolute -inset-1.5 bg-blue-500/20 rounded-full animate-ping"></div>
+          <img id="call-user-pfp" src="" alt="" class="w-28 h-28 rounded-full object-cover border-4 border-blue-500 shadow-2xl relative z-10">
+        </div>
+        <h2 id="call-user-name" class="text-xl font-extrabold tracking-tight name-font drop-shadow">Syphra User</h2>
+        <p id="call-incoming-label" class="text-sm font-semibold text-slate-400 animate-pulse hidden">Incoming Call</p>
+      </div>
+      <div id="call-controls-bar" class="mb-4 pb-safe flex flex-col items-center gap-5 pointer-events-auto z-40">
+        <div id="call-pre-accept-controls" class="flex flex-col items-center gap-4 w-full max-w-xs mx-auto hidden">
+          <div class="relative w-16 h-44 bg-zinc-900/60 backdrop-blur rounded-full border border-zinc-800 flex flex-col justify-end items-center p-2 shadow-2xl overflow-hidden" id="swipe-track">
+            <div class="absolute top-6 flex flex-col items-center gap-1 animate-pulse text-green-500 text-xs">
+              <i class="fas fa-chevron-up"></i>
+              <i class="fas fa-chevron-up"></i>
+              <span class="text-[9px] uppercase tracking-wider font-extrabold text-green-400 mt-1">Swipe Up</span>
+            </div>
+            <div id="swipe-accept-btn" class="w-12 h-12 bg-green-500 hover:bg-green-600 text-white rounded-full flex items-center justify-center text-lg shadow-lg cursor-pointer transition-transform z-20 touch-none">
+              <i class="fas fa-phone"></i>
+            </div>
+          </div>
+          <button onclick="declineCall(); event.stopPropagation();" aria-label="Decline call" class="w-14 h-14 bg-red-600 hover:bg-red-700 text-white rounded-full flex items-center justify-center text-lg shadow-lg transition-transform active:scale-90 border-2 border-red-400/40">
+            <i class="fas fa-phone-slash"></i>
+          </button>
+        </div>
+        <div id="call-active-controls" class="sy-call-controls-dock bg-black/50 backdrop-blur-xl border border-white/15 rounded-3xl px-4 py-3 shadow-2xl flex flex-wrap items-center justify-center gap-3 max-w-[330px] hidden">
+          <button id="btn-call-mute" type="button" onclick="toggleCallMute(); event.stopPropagation();" aria-label="Mute microphone" class="call-btn"><i class="fas fa-microphone"></i></button>
+          <button id="btn-call-speaker" type="button" onclick="toggleCallSpeaker(); event.stopPropagation();" aria-label="Toggle speaker" class="call-btn"><i class="fas fa-volume-up"></i></button>
+          <button id="btn-call-camera-toggle" type="button" onclick="toggleCallCamera(); event.stopPropagation();" aria-label="Toggle camera" class="call-btn hidden"><i class="fas fa-video"></i></button>
+          <button id="btn-call-switch" type="button" onclick="switchCamera(); event.stopPropagation();" aria-label="Switch camera" class="call-btn hidden"><i class="fas fa-camera-rotate"></i></button>
+          <button id="btn-call-screenshare" type="button" onclick="toggleScreenShare(); event.stopPropagation();" aria-label="Share screen" class="call-btn hidden"><i class="fas fa-desktop"></i></button>
+          <button id="btn-call-end" type="button" onclick="endCall(); event.stopPropagation();" aria-label="End call" class="w-14 h-12 bg-red-600 hover:bg-red-700 text-white rounded-2xl flex items-center justify-center text-lg shadow-lg border border-red-400/40 transition-transform active:scale-90">
+            <i class="fas fa-phone-slash"></i>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= UNIVERSAL BOTTOM SHEETS ================= -->
+
+  <!-- FULL-SCREEN CREATE POST / REEL SUB-PAGE -->
+  <div id="sheet-create-post" class="fixed inset-0 z-[120] bg-[var(--sy-bg)] text-[var(--sy-text)] hidden flex flex-col overflow-hidden">
+    <!-- Top Bar: Close, Dynamic Title, Post CTA -->
+    <header class="shrink-0 pt-safe px-4 py-3 border-b border-[var(--sy-border)] bg-[var(--sy-surface)] flex items-center justify-between gap-2 z-20">
+      <button type="button" onclick="closeCreatePostPage()" aria-label="Close create post" class="w-9 h-9 -ml-1 rounded-full hover:bg-[var(--sy-surface-muted)] text-[var(--sy-text-secondary)] hover:text-[var(--sy-text)] flex items-center justify-center transition">
+        <i class="fas fa-times text-base"></i>
+      </button>
+      <h3 id="create-post-title" class="text-sm font-black tracking-tight truncate">Create Text Post</h3>
+      <button id="btn-publish-post" type="button" disabled onclick="submitUnifiedPost()" class="px-4 py-1.5 rounded-full bg-blue-600 hover:bg-blue-700 disabled:opacity-45 disabled:cursor-not-allowed text-white font-extrabold text-xs transition shadow-sm">
+        Post
+      </button>
+    </header>
+
+    <div id="post-upload-progress-wrap" class="hidden shrink-0 px-4 py-2 bg-[var(--sy-surface)] border-b border-[var(--sy-border)] space-y-1">
+      <div class="flex justify-between text-[10px] font-bold text-blue-500"><span>Uploading...</span><span id="post-upload-progress-pct">0%</span></div>
+      <div class="w-full h-1.5 bg-[var(--sy-surface-muted)] rounded-full overflow-hidden"><div id="post-upload-progress-bar" class="h-full bg-blue-600 transition-all" style="width:0%"></div></div>
+    </div>
+
+    <!-- Scrollable Sub-Page Content -->
+    <div id="create-post-scroll-body" class="flex-1 min-h-0 overflow-y-auto px-4 pt-3.5 pb-4 space-y-3.5 max-w-lg w-full mx-auto">
+      <!-- Author & Compact Privacy Selector Row -->
+      <div class="flex items-start gap-3 relative">
+        <img id="create-post-author-pfp" src="${BRAND_FALLBACK_ICON}" alt="" class="w-11 h-11 rounded-full object-cover border border-[var(--sy-border)] bg-[var(--sy-surface-muted)] shrink-0">
+        <div class="min-w-0 flex-1 space-y-1.5">
+          <p id="create-post-author-name" class="text-sm font-black truncate leading-tight">Syphra User</p>
+          <div class="relative inline-block">
+            <button id="create-post-visibility-btn" type="button" onclick="toggleCreatePostPrivacyMenu()" class="px-2.5 py-1 rounded-full bg-[var(--sy-surface)] border border-[var(--sy-border)] text-[11px] font-bold text-[var(--sy-text-secondary)] inline-flex items-center gap-1.5 hover:border-blue-500 transition">
+              <i id="create-post-visibility-icon" class="fas fa-globe-americas text-sky-500 text-[10px]"></i>
+              <span id="create-post-visibility-label">Public</span>
+              <i class="fas fa-chevron-down text-[8px] opacity-70"></i>
+            </button>
+            <div id="create-post-privacy-menu" class="hidden absolute left-0 top-full mt-1.5 w-48 rounded-2xl bg-[var(--sy-surface-elevated)] border border-[var(--sy-border)] shadow-2xl p-1.5 z-40 space-y-0.5">
+              <button type="button" data-create-privacy-opt="public" onclick="selectCreatePostPrivacy('public')" class="w-full px-3 py-2 rounded-xl text-left text-xs font-bold hover:bg-[var(--sy-surface-muted)] flex items-center gap-2.5 transition">
+                <i class="fas fa-globe-americas text-sky-500 w-4 text-center"></i>
+                <span>Public</span>
+              </button>
+              <button type="button" data-create-privacy-opt="contacts" onclick="selectCreatePostPrivacy('contacts')" class="w-full px-3 py-2 rounded-xl text-left text-xs font-bold hover:bg-[var(--sy-surface-muted)] flex items-center gap-2.5 transition">
+                <i class="fas fa-user-friends text-emerald-500 w-4 text-center"></i>
+                <span>Contacts</span>
+              </button>
+              <button type="button" data-create-privacy-opt="private" onclick="selectCreatePostPrivacy('private')" class="w-full px-3 py-2 rounded-xl text-left text-xs font-bold hover:bg-[var(--sy-surface-muted)] flex items-center gap-2.5 transition">
+                <i class="fas fa-lock text-amber-500 w-4 text-center"></i>
+                <span>Only Me</span>
+              </button>
+            </div>
+          </div>
+          <div id="create-post-active-badges" class="hidden flex items-center flex-wrap gap-1.5 pt-0.5"></div>
+        </div>
+      </div>
+
+      <!-- 4 Mode Switcher Tabs (Icons + Text, Zero Emojis) -->
+      <div class="grid grid-cols-4 gap-1.5 bg-[var(--sy-surface)] border border-[var(--sy-border)] p-1 rounded-2xl text-[11px] font-bold">
+        <button type="button" data-create-mode="text" class="py-2 rounded-xl bg-blue-600 text-white flex items-center justify-center gap-1.5 transition"><i class="fas fa-pen text-[10px]"></i><span>Text</span></button>
+        <button type="button" data-create-mode="image" class="py-2 rounded-xl text-[var(--sy-text-secondary)] flex items-center justify-center gap-1.5 transition"><i class="fas fa-image text-[10px]"></i><span>Photo</span></button>
+        <button type="button" data-create-mode="video" class="py-2 rounded-xl text-[var(--sy-text-secondary)] flex items-center justify-center gap-1.5 transition"><i class="fas fa-video text-[10px]"></i><span>Video</span></button>
+        <button type="button" data-create-mode="reel" class="py-2 rounded-xl text-[var(--sy-text-secondary)] flex items-center justify-center gap-1.5 transition"><i class="fas fa-clapperboard text-[10px]"></i><span>Reel</span></button>
+      </div>
+
+      <!-- Clean Caption Box with Left Vertical Accent & Character Counter -->
+      <div class="space-y-1">
+        <textarea id="create-post-caption" rows="5" maxlength="500" enterkeyhint="enter" placeholder="What's on your mind?" class="w-full py-2.5 pl-3.5 pr-3 bg-[var(--sy-surface)] border border-[var(--sy-border)] border-l-2 border-l-blue-500 rounded-r-2xl rounded-l-sm text-sm font-medium outline-none focus:border-blue-500 resize-none leading-relaxed hide-scrollbar"></textarea>
+        <div class="flex justify-end">
+          <span id="create-post-char-count" class="text-[10px] font-bold text-[var(--sy-text-muted)] tabular-nums">0/500</span>
+        </div>
+      </div>
+
+      <!-- Media Panels (Photo Grid / Video / 9:16 Reel) -->
+      <div id="create-post-media-box" class="hidden space-y-2.5">
+        <div id="create-post-media-preview" class="hidden w-full max-w-full mx-auto rounded-2xl bg-[var(--sy-surface)] border border-[var(--sy-border)] p-1.5 overflow-hidden"></div>
+        <div class="flex items-center gap-2">
+          <button type="button" onclick="triggerPostMediaPicker(false)" class="flex-1 py-3 rounded-2xl bg-[var(--sy-surface)] border border-[var(--sy-border)] text-xs font-extrabold hover:border-blue-500 transition flex items-center justify-center gap-2">
+            <i id="create-post-choose-icon" class="fas fa-images text-blue-500"></i><span id="create-post-choose-label">Select Photos</span>
+          </button>
+          <button id="btn-add-more-photos" type="button" onclick="triggerPostMediaPicker(true)" class="hidden px-3.5 py-3 rounded-2xl bg-blue-600/12 text-blue-500 text-xs font-bold shrink-0">
+            <i class="fas fa-plus mr-1"></i>Add More
+          </button>
+          <button type="button" id="btn-clear-post-media" onclick="clearCreatePostMedia()" class="hidden px-3.5 py-3 rounded-2xl bg-red-600/15 text-red-500 text-xs font-bold shrink-0">
+            Remove All
+          </button>
+        </div>
+
+        <div id="video-thumbnail-section" class="hidden space-y-2 border border-dashed border-[var(--sy-border)] bg-[var(--sy-surface)] p-3 rounded-2xl">
+          <p class="text-[10px] font-bold uppercase text-[var(--sy-text-muted)]">Video Poster / Thumbnail</p>
+          <div class="flex items-center gap-3">
+            <div id="thumbnail-preview-container" class="w-14 h-14 bg-[var(--sy-surface-muted)] rounded-xl overflow-hidden flex items-center justify-center text-[9px] text-[var(--sy-text-muted)] border border-[var(--sy-border)] shrink-0"></div>
+            <div class="flex flex-col gap-1.5 flex-1">
+              <button type="button" id="btn-auto-thumbnail" class="bg-blue-600/15 text-blue-500 font-bold py-1.5 px-3 rounded-lg text-[10px] text-left"><i class="fas fa-camera mr-1"></i> Auto Snapshot</button>
+              <button type="button" id="btn-custom-thumbnail" class="bg-[var(--sy-surface-muted)] font-bold py-1.5 px-3 rounded-lg text-[10px] text-left"><i class="fas fa-image mr-1"></i> Custom Image</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="create-post-reel-audio-box" class="hidden space-y-1.5 pt-1">
+          <p class="text-[10px] font-extrabold uppercase tracking-wider text-[var(--sy-text-muted)]">Reel Audio Track</p>
+          <div id="create-post-reel-audio-list" class="flex items-center gap-2 overflow-x-auto hide-scrollbar pb-1"></div>
+        </div>
+      </div>
+
+      <!-- Dynamic Tool Builder Panel (Emoji / Feeling / Location / Poll) -->
+      <div id="create-post-tool-panel" class="hidden"></div>
+    </div>
+
+    <!-- Keyboard-Aware Sticky Bottom Toolbar (Icon-Only Chrome, Zero Emojis) -->
+    <div id="create-post-bottom-toolbar" class="shrink-0 px-3 py-2.5 pb-safe border-t border-[var(--sy-border)] bg-[var(--sy-surface)]">
+      <div class="max-w-lg mx-auto grid grid-cols-4 gap-1.5">
+        <button type="button" data-post-tool="emoji" onclick="toggleCreatePostTool('emoji')" aria-label="Add emoji" class="py-2 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] hover:border-blue-500/50 flex items-center justify-center gap-1.5 text-[11px] font-bold transition">
+          <i class="far fa-smile text-amber-500 text-sm"></i><span>Emoji</span>
+        </button>
+        <button type="button" data-post-tool="feeling" onclick="toggleCreatePostTool('feeling')" aria-label="Add feeling" class="py-2 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] hover:border-blue-500/50 flex items-center justify-center gap-1.5 text-[11px] font-bold transition">
+          <i class="fas fa-heart text-rose-500 text-xs"></i><span>Feeling</span>
+        </button>
+        <button type="button" data-post-tool="location" onclick="toggleCreatePostTool('location')" aria-label="Add location" class="py-2 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] hover:border-blue-500/50 flex items-center justify-center gap-1.5 text-[11px] font-bold transition">
+          <i class="fas fa-map-marker-alt text-rose-500 text-xs"></i><span>Location</span>
+        </button>
+        <button type="button" data-post-tool="poll" onclick="toggleCreatePostTool('poll')" aria-label="Create poll" class="py-2 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] hover:border-blue-500/50 flex items-center justify-center gap-1.5 text-[11px] font-bold transition">
+          <i class="fas fa-poll text-blue-500 text-xs"></i><span>Poll</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- CHAT MEDIA PREVIEW SHEET (Preserved for Chat Media Uploads) -->
+  <div id="sheet-captured-preview" data-bottom-sheet class="fixed inset-0 z-[125] bg-black/75 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-md bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe max-h-[90vh] overflow-y-auto space-y-4">
+      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab"></div>
+      <div class="flex items-center justify-between gap-2">
+        <h3 id="preview-modal-title" class="text-xs font-black uppercase tracking-wider">Upload Preview</h3>
+        <span id="story-duration-badge" class="hidden"></span>
+      </div>
+      <div id="captured-preview-media-container" class="w-fit max-w-full mx-auto flex items-center justify-center bg-transparent rounded-2xl overflow-hidden max-h-[300px]"></div>
+      <div id="story-music-section" class="hidden space-y-2 border border-dashed border-[var(--sy-border)] p-3 rounded-2xl">
+        <p class="text-[10px] font-bold uppercase text-[var(--sy-text-muted)]">Add Background Music</p>
+        <div class="flex items-center justify-between gap-2">
+          <span id="story-music-status" class="text-[11px] text-[var(--sy-text-secondary)] font-semibold truncate flex-1">No Music Selected</span>
+          <button id="btn-clear-story-music" type="button" onclick="clearPendingStoryMusic()" class="hidden px-2 py-1 rounded-lg bg-red-500/15 text-red-500 text-[10px] font-bold shrink-0"><i class="fas fa-times"></i></button>
+          <button id="btn-select-music" type="button" onclick="document.getElementById('story-music-input')?.click()" class="bg-blue-600/15 text-blue-500 font-bold py-1.5 px-3 rounded-lg text-[10px] shrink-0"><i class="fas fa-music mr-1"></i> Select Audio</button>
+        </div>
+      </div>
+      <textarea id="captured-preview-caption" rows="1" enterkeyhint="enter" placeholder="Write a caption..." class="w-full p-3 bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-xl text-xs font-semibold outline-none focus:border-blue-500 resize-none max-h-[96px] leading-snug hide-scrollbar overflow-y-hidden"></textarea>
+      <div class="flex gap-2">
+        <button id="btn-submit-captured" type="button" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 rounded-xl text-xs transition">Send Now</button>
+        <button type="button" onclick="closeBottomSheet('sheet-captured-preview')" class="flex-1 bg-[var(--sy-surface-muted)] font-bold py-3 rounded-xl text-xs transition">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 2-STEP 9:16 INTERACTIVE STORY CREATOR STUDIO -->
+  <div id="modal-story-creator" class="fixed inset-0 z-[130] bg-zinc-950 text-white hidden flex flex-col justify-between select-none">
+    <!-- STEP 1: Clean Gallery Media Picker -->
+    <div id="story-creator-step-picker" class="flex-1 flex flex-col justify-between p-5 pt-safe pb-safe max-w-md w-full mx-auto">
+      <div class="flex items-center justify-between">
+        <button type="button" onclick="closeStoryCreator()" aria-label="Close story creator" class="w-10 h-10 rounded-full bg-white/10 hover:bg-white/15 flex items-center justify-center text-base transition">
+          <i class="fas fa-times"></i>
+        </button>
+        <h3 class="text-sm font-black tracking-tight">Create Story</h3>
+        <span class="w-10"></span>
+      </div>
+
+      <div class="my-auto space-y-4">
+        <div class="text-center space-y-1.5">
+          <div class="w-16 h-16 mx-auto rounded-3xl bg-gradient-to-tr from-blue-600 to-cyan-400 flex items-center justify-center text-2xl shadow-xl">
+            <i class="fas fa-photo-film"></i>
+          </div>
+          <h4 class="text-lg font-black tracking-tight">Select Media for Story</h4>
+          <p class="text-xs text-zinc-400 font-medium">Choose a photo or short video up to 30 seconds.</p>
+        </div>
+
+        <div class="grid grid-cols-2 gap-3 pt-2">
+          <button type="button" onclick="triggerStoryCreatorPicker('image')" class="p-5 rounded-3xl bg-white/8 hover:bg-white/12 border border-white/12 flex flex-col items-center gap-2.5 transition active:scale-95">
+            <span class="w-12 h-12 rounded-2xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center text-xl"><i class="fas fa-image"></i></span>
+            <span class="text-xs font-extrabold">Photo Story</span>
+          </button>
+          <button type="button" onclick="triggerStoryCreatorPicker('video')" class="p-5 rounded-3xl bg-white/8 hover:bg-white/12 border border-white/12 flex flex-col items-center gap-2.5 transition active:scale-95">
+            <span class="w-12 h-12 rounded-2xl bg-blue-500/20 text-blue-400 flex items-center justify-center text-xl"><i class="fas fa-video"></i></span>
+            <span class="text-xs font-extrabold">Video Story</span>
+          </button>
+        </div>
+
+        <button type="button" onclick="triggerStoryCreatorPicker('all')" class="w-full py-3.5 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-xs transition shadow-lg">
+          <i class="fas fa-folder-open mr-2"></i>Choose from Gallery
+        </button>
+      </div>
+
+      <div class="h-4"></div>
+    </div>
+
+    <!-- STEP 2: Full-Body Edge-to-Edge Interactive Story Preview Canvas -->
+    <div id="story-creator-step-canvas" class="hidden flex-1 relative w-full h-full overflow-hidden bg-black">
+      <div id="story-creator-canvas-stage" class="relative w-full h-full overflow-hidden bg-black">
+        <div id="story-canvas-media-host" class="absolute inset-0 w-full h-full"></div>
+        <div id="story-canvas-overlays" class="absolute inset-0 w-full h-full"></div>
+
+        <!-- Top-Left Close Button -->
+        <button type="button" onclick="closeStoryCreator()" aria-label="Close story studio" class="absolute top-4 left-4 z-30 sy-story-tool-btn">
+          <i class="fas fa-times text-sm"></i>
+        </button>
+
+        <!-- Top-Right Vertical Floating Tool Rail (Stacked Underneath Change Media) -->
+        <div id="story-creator-tool-rail" class="absolute top-4 right-4 z-30 flex flex-col items-center gap-2.5">
+          <button id="story-tool-change-media-btn" type="button" onclick="resetStoryMediaPicker()" aria-label="Change Media" title="Change Media" class="sy-story-tool-btn">
+            <i class="fas fa-rotate-left text-xs"></i>
+          </button>
+          <button id="story-tool-text-btn" type="button" onclick="openStoryTextEditor()" aria-label="Text" title="Text" class="sy-story-tool-btn font-black text-xs">
+            Aa
+          </button>
+          <button id="story-tool-audio-btn" type="button" onclick="openStoryCreatorToolSheet('audio')" aria-label="Audio" title="Audio" class="sy-story-tool-btn">
+            <i class="fas fa-music text-xs"></i>
+          </button>
+          <button id="story-tool-effects-btn" type="button" onclick="openStoryCreatorToolSheet('effects')" aria-label="Effects" title="Effects" class="sy-story-tool-btn">
+            <i class="fas fa-wand-magic-sparkles text-xs"></i>
+          </button>
+          <button id="story-tool-stickers-btn" type="button" onclick="openStoryCreatorToolSheet('stickers')" aria-label="Stickers" title="Stickers" class="sy-story-tool-btn">
+            <i class="far fa-smile text-sm"></i>
+          </button>
+          <button id="story-tool-location-btn" type="button" onclick="openStoryCreatorToolSheet('location')" aria-label="Location" title="Location" class="sy-story-tool-btn">
+            <i class="fas fa-map-marker-alt text-xs"></i>
+          </button>
+        </div>
+
+        <!-- Tool Sub-Drawer (Audio / Effects / Stickers / Location) -->
+        <div id="story-creator-tool-drawer" class="hidden absolute bottom-0 inset-x-0 z-40 bg-zinc-950/92 backdrop-blur-xl border-t border-white/15 rounded-t-3xl p-4 pb-safe"></div>
+
+        <!-- Bottom Share Bar Overlaid Cleanly (No Caption Input Below Preview) -->
+        <div class="absolute bottom-0 inset-x-0 z-30 px-4 pt-6 pb-safe bg-gradient-to-t from-black/75 via-black/35 to-transparent flex items-center justify-between gap-3 pointer-events-none">
+          <div id="story-creator-active-tags" class="hidden flex items-center gap-1.5 overflow-x-auto hide-scrollbar flex-1 pointer-events-auto"></div>
+          <button id="story-creator-share-btn" type="button" onclick="shareStoryFromCreator()" class="ml-auto px-6 py-3 rounded-full bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-xs shadow-xl transition active:scale-95 pointer-events-auto">
+            Share Story
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Full-Width Keyboard-Safe On-Screen Story Text Editor Overlay (Outside Canvas Stage) -->
+    <div id="story-text-editor-overlay" class="hidden fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex flex-col justify-between p-4 pt-safe pb-safe">
+      <div class="flex items-center justify-between gap-2.5 w-full">
+        <button id="story-text-bg-btn" type="button" onclick="toggleStoryTextBg()" aria-label="Toggle text background" class="w-9 h-9 rounded-full font-black text-xs flex items-center justify-center border border-white/30 shrink-0 transition">
+          A
+        </button>
+        <div id="story-text-color-swatches" class="flex-1 min-w-0 flex items-center gap-2 overflow-x-auto hide-scrollbar px-1 py-0.5"></div>
+        <button id="story-text-done-btn" type="button" onclick="saveStoryTextEditor()" class="px-4 py-1.5 rounded-full bg-white text-zinc-950 font-extrabold text-xs shrink-0">
+          Done
+        </button>
+      </div>
+
+      <div class="flex-1 min-h-0 flex items-center justify-center px-3 py-2 w-full">
+        <textarea id="story-text-editor-input" rows="2" enterkeyhint="enter" placeholder="Type text..." class="w-full max-w-md mx-auto text-center text-2xl font-bold outline-none resize-none leading-snug"></textarea>
+      </div>
+
+      <div id="story-font-picker" class="flex items-center gap-2 overflow-x-auto hide-scrollbar py-1 w-full shrink-0"></div>
+    </div>
+  </div>
+
+  <!-- POST DETAIL & COMMENTS SHEET -->
+  <div id="sheet-post-detail" data-bottom-sheet class="fixed inset-0 z-[115] bg-black/70 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-lg bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] px-5 pt-4 pb-safe flex flex-col max-h-[88dvh] overflow-hidden">
+      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab shrink-0 mb-3"></div>
+      <div class="flex items-center justify-between border-b border-[var(--sy-border)] pb-3 shrink-0">
+        <div class="flex items-center gap-3 min-w-0">
+          <img id="pd-user-img" src="" alt="" class="w-8 h-8 rounded-full object-cover border border-[var(--sy-border)] shrink-0">
+          <div class="min-w-0">
+            <h4 id="pd-user-name" class="font-black text-xs name-font flex items-center truncate">...</h4>
+            <span id="pd-time" class="text-[9px] text-[var(--sy-text-muted)] font-bold">...</span>
+          </div>
+        </div>
+        <div class="flex items-center gap-3 shrink-0">
+          <button id="pd-edit-btn" type="button" onclick="editCurrentPostCaption()" class="text-blue-500 text-xs hidden font-bold"><i class="fas fa-pen"></i> Edit</button>
+          <button id="pd-delete-btn" type="button" onclick="deleteCurrentPost()" class="text-red-500 text-xs hidden font-bold"><i class="fas fa-trash"></i> Delete</button>
+          <button type="button" onclick="closeBottomSheet('sheet-post-detail')" class="text-[var(--sy-text-muted)] text-sm"><i class="fas fa-times"></i></button>
+        </div>
+      </div>
+      <div class="flex-1 min-h-0 overflow-y-auto py-3 space-y-3 pr-1">
+        <div id="pd-media-container" class="w-fit max-w-full mx-auto flex items-center justify-center bg-transparent rounded-2xl overflow-hidden max-h-[260px]"></div>
+        <div class="space-y-1.5">
+          <p id="pd-caption" class="text-xs break-words leading-relaxed font-semibold whitespace-pre-wrap"></p>
+          <button id="pd-like-btn-action" type="button" class="flex items-center gap-1.5 text-xs font-bold text-[var(--sy-text-secondary)] hover:text-red-500">
+            <i id="pd-like-icon" class="far fa-heart"></i> <span id="pd-like-count">0</span> Reactions
+          </button>
+        </div>
+        <div id="pd-comments-container" class="space-y-2.5 min-h-[72px]"></div>
+      </div>
+      <div class="flex items-end gap-2 border-t border-[var(--sy-border)] pt-2.5 pb-3 shrink-0 bg-[var(--sy-surface)]">
+        <textarea id="pd-comment-input" rows="1" enterkeyhint="enter" placeholder="Write a comment..." class="flex-1 p-3 bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-xl text-xs outline-none focus:border-blue-500 font-semibold resize-none max-h-[110px] leading-snug hide-scrollbar overflow-y-hidden"></textarea>
+        <button type="button" onclick="submitPostComment()" class="bg-blue-600 hover:bg-blue-700 text-white font-black px-4 py-3 rounded-xl text-xs transition shrink-0">Post</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- SHARE POST SHEET -->
+  <div id="sheet-share-post" data-bottom-sheet class="fixed inset-0 z-[125] bg-black/70 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-md bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe max-h-[75vh] flex flex-col space-y-3">
+      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab"></div>
+      <h3 id="share-sheet-title" class="text-xs font-black uppercase tracking-wider text-center">Share Post</h3>
+      <button id="btn-copy-share-link" type="button" onclick="copyCurrentShareLink()" class="w-full py-2.5 rounded-xl bg-blue-600/15 text-blue-500 text-xs font-bold flex items-center justify-center gap-2"><i class="fas fa-link"></i> Copy Link</button>
+      <div id="share-chats-list" class="flex-1 overflow-y-auto space-y-2 min-h-[140px]"></div>
+      <button type="button" onclick="closeBottomSheet('sheet-share-post')" class="w-full py-2.5 rounded-xl bg-[var(--sy-surface-muted)] text-xs font-bold">Close</button>
+    </div>
+  </div>
+
+  <!-- FORWARD MESSAGE SHEET -->
+  <div id="sheet-forward-msg" data-bottom-sheet class="fixed inset-0 z-[130] bg-black/70 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-md bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe max-h-[75vh] flex flex-col space-y-3">
+      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab"></div>
+      <h3 class="text-xs font-black uppercase tracking-wider text-center">Forward Message</h3>
+      <div id="forward-chats-list" class="flex-1 overflow-y-auto space-y-2 min-h-[140px]"></div>
+      <button type="button" onclick="closeBottomSheet('sheet-forward-msg')" class="w-full py-2.5 rounded-xl bg-[var(--sy-surface-muted)] text-xs font-bold">Cancel</button>
+    </div>
+  </div>
+
+  <!-- CHAT MESSAGE ACTIONS & REACTIONS SHEET -->
+  <div id="sheet-msg-actions" data-bottom-sheet class="fixed inset-0 z-[125] bg-black/65 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-sm bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe space-y-3">
+      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab"></div>
+      <div class="flex items-center justify-around text-2xl py-2 bg-[var(--sy-bg)] rounded-2xl border border-[var(--sy-border)]">
+        <button type="button" onclick="submitMessageReaction('👍')" class="hover:scale-125 transition">👍</button>
+        <button type="button" onclick="submitMessageReaction('❤️')" class="hover:scale-125 transition">❤️</button>
+        <button type="button" onclick="submitMessageReaction('😂')" class="hover:scale-125 transition">😂</button>
+        <button type="button" onclick="submitMessageReaction('😮')" class="hover:scale-125 transition">😮</button>
+        <button type="button" onclick="submitMessageReaction('😢')" class="hover:scale-125 transition">😢</button>
+      </div>
+      <div class="space-y-2 text-xs font-bold">
+        <button type="button" onclick="replyToSelectedMessage()" class="w-full py-2.5 rounded-xl bg-[var(--sy-surface-muted)] hover:opacity-90 flex items-center justify-center gap-2"><i class="fas fa-reply text-blue-500"></i> Reply</button>
+        <button type="button" onclick="openForwardMessageSheet()" class="w-full py-2.5 rounded-xl bg-[var(--sy-surface-muted)] hover:opacity-90 flex items-center justify-center gap-2"><i class="fas fa-share text-emerald-500"></i> Forward</button>
+        <button type="button" onclick="deleteSelectedMessage('me')" class="w-full py-2.5 rounded-xl bg-[var(--sy-surface-muted)] hover:opacity-90 flex items-center justify-center gap-2"><i class="fas fa-trash-alt"></i> Delete for Me</button>
+        <button id="btn-msg-delete-everyone" type="button" onclick="deleteSelectedMessage('everyone')" class="w-full py-2.5 rounded-xl bg-red-600/15 text-red-500 hover:bg-red-600/25 flex items-center justify-center gap-2"><i class="fas fa-trash"></i> Delete for Everyone</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MESSAGE REACTION DETAILS SHEET -->
+  <div id="sheet-msg-react-info" data-bottom-sheet class="fixed inset-0 z-[130] bg-black/75 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-sm bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe space-y-3 max-h-[70vh] flex flex-col">
+      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab"></div>
+      <h3 class="text-xs font-black uppercase text-center border-b border-[var(--sy-border)] pb-2">Reactions</h3>
+      <div id="msg-react-info-list" class="space-y-2.5 overflow-y-auto flex-1 min-h-[140px]"></div>
+      <button type="button" onclick="closeBottomSheet('sheet-msg-react-info')" class="w-full py-2.5 rounded-xl bg-[var(--sy-surface-muted)] text-xs font-bold">Close</button>
+    </div>
+  </div>
+
+  <!-- APP MEDIA PREVIEW / FULL VIEWER MODAL -->
+  <div id="modal-chat-media-fullview" class="fixed inset-0 z-[300] bg-black/95 flex flex-col items-center justify-center p-4 hidden">
+    <div class="absolute top-0 inset-x-0 px-5 pt-safe pb-3 flex items-center justify-between z-50 bg-gradient-to-b from-black/75 to-transparent">
+      <span id="app-media-modal-title" class="text-xs font-extrabold uppercase tracking-wider text-white/90">Preview</span>
+      <button type="button" onclick="closeModal('modal-chat-media-fullview')" aria-label="Close preview" class="w-9 h-9 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center text-base transition">
+        <i class="fas fa-times"></i>
+      </button>
+    </div>
+    <div id="chat-media-fullview-content" class="w-full max-w-4xl h-full max-h-[82vh] flex items-center justify-center"></div>
+  </div>
+
+  <!-- EDIT PROFILE INFO SHEET -->
+  <div id="sheet-edit-info" data-bottom-sheet class="fixed inset-0 z-[115] bg-black/75 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-md bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe space-y-3 max-h-[90vh] overflow-y-auto">
+      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab"></div>
+      <h3 class="font-black text-sm uppercase tracking-wider text-center">Edit Profile Info</h3>
+      <div class="space-y-2.5 text-xs font-bold">
+        <div>
+          <label class="block text-[10px] text-[var(--sy-text-muted)] mb-1">Full Name</label>
+          <input id="edit-name-input" type="text" class="w-full p-3 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] outline-none font-semibold">
+        </div>
+        <div>
+          <label class="block text-[10px] text-[var(--sy-text-muted)] mb-1">Username</label>
+          <input id="edit-username-input" type="text" class="w-full p-3 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] outline-none font-semibold">
+          <p id="edit-username-error" class="text-red-500 text-[10px] mt-1 hidden"></p>
+        </div>
+        <div>
+          <label class="block text-[10px] text-[var(--sy-text-muted)] mb-1">Bio</label>
+          <textarea id="edit-bio-input" rows="2" enterkeyhint="enter" class="w-full p-3 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] outline-none resize-none font-semibold"></textarea>
+        </div>
+        <div>
+          <label class="block text-[10px] text-[var(--sy-text-muted)] mb-1">Phone Number</label>
+          <input id="edit-phone-input" type="text" class="w-full p-3 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] outline-none font-semibold">
+          <p id="edit-phone-error" class="text-red-500 text-[10px] mt-1 hidden"></p>
+        </div>
+        <div>
+          <label class="block text-[10px] text-[var(--sy-text-muted)] mb-1">Email</label>
+          <input id="edit-email-input" type="email" class="w-full p-3 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] outline-none font-semibold">
+          <p id="edit-email-error" class="text-red-500 text-[10px] mt-1 hidden"></p>
+        </div>
+      </div>
+      <div class="flex gap-2 pt-1">
+        <button id="btn-edit-profile-save" type="button" onclick="saveEditedInfo()" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white font-black py-3 rounded-xl text-xs">Save</button>
+        <button type="button" onclick="closeBottomSheet('sheet-edit-info')" class="flex-1 bg-[var(--sy-surface-muted)] font-bold py-3 rounded-xl text-xs">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- FOLLOWS SHEET -->
+  <div id="sheet-my-follows" data-bottom-sheet class="fixed inset-0 z-[120] bg-black/75 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-sm bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe space-y-3 max-h-[80vh] flex flex-col">
+      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab"></div>
+      <h3 id="my-follows-title" class="font-black text-sm uppercase tracking-wider text-center">...</h3>
+      <div id="my-follows-list" class="space-y-2.5 overflow-y-auto flex-1 min-h-[160px]"></div>
+      <button type="button" onclick="closeBottomSheet('sheet-my-follows')" class="w-full bg-[var(--sy-surface-muted)] py-3 rounded-xl text-xs font-bold">Close</button>
+    </div>
+  </div>
+
+  <!-- BLUE TICK REQUEST SHEET -->
+  <div id="sheet-blue-tick-request" data-bottom-sheet class="fixed inset-0 z-[120] bg-black/75 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-sm bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe space-y-3">
+      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab"></div>
+      <h3 class="font-black text-sm uppercase tracking-wider text-center flex items-center justify-center gap-1.5"><i class="fas fa-certificate text-blue-500"></i> Request Verification</h3>
+      <p class="text-xs text-[var(--sy-text-secondary)] text-center">Explain why your profile qualifies for verified status.</p>
+      <textarea id="blue-tick-details-input" rows="4" placeholder="Enter details..." class="w-full p-3 bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-xl outline-none focus:border-blue-500 resize-none text-xs font-semibold"></textarea>
+      <div class="flex gap-2 text-xs font-bold">
+        <button type="button" onclick="submitBlueTickRequest()" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white py-3 rounded-xl">Submit Request</button>
+        <button type="button" onclick="closeBottomSheet('sheet-blue-tick-request')" class="flex-1 bg-[var(--sy-surface-muted)] py-3 rounded-xl">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- CHAT THEME SHEET -->
+  <div id="sheet-chat-theme" data-bottom-sheet class="fixed inset-0 z-[120] bg-black/75 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-sm bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe space-y-4">
+      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab"></div>
+      <h3 class="font-black text-sm uppercase tracking-wider text-center">Select Chat Theme</h3>
+      <div class="grid grid-cols-4 gap-3 py-1 justify-items-center">
+        <button type="button" onclick="setChatTheme('#000000')" class="w-12 h-12 rounded-full border border-[var(--sy-border)] bg-[#000000]" title="OLED Black"></button>
+        <button type="button" onclick="setChatTheme('#111c2e')" class="w-12 h-12 rounded-full border border-[var(--sy-border)] bg-[#111c2e]" title="Slate Blue"></button>
+        <button type="button" onclick="setChatTheme('#0f172a')" class="w-12 h-12 rounded-full border border-[var(--sy-border)] bg-[#0f172a]" title="Midnight"></button>
+        <button type="button" onclick="setChatTheme('#16213e')" class="w-12 h-12 rounded-full border border-[var(--sy-border)] bg-[#16213e]" title="Deep Navy"></button>
+      </div>
+      <button type="button" onclick="triggerThemeGallery()" class="w-full bg-blue-600/15 border border-blue-500/20 text-blue-500 font-extrabold py-3 rounded-xl text-xs flex items-center justify-center gap-1.5"><i class="fas fa-images"></i> Choose Wallpaper</button>
+      <button type="button" onclick="closeBottomSheet('sheet-chat-theme')" class="w-full bg-[var(--sy-surface-muted)] font-bold py-3 rounded-xl text-xs">Cancel</button>
+    </div>
+  </div>
+
+  <!-- PASSWORD CHALLENGE SHEET -->
+  <div id="sheet-challenge-password" data-bottom-sheet class="fixed inset-0 z-[150] bg-black/75 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-sm bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe space-y-4">
+      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab"></div>
+      <h3 class="font-black text-sm uppercase tracking-wider text-center"><i class="fas fa-lock text-red-500 mr-1"></i> Password Verification</h3>
+      <p class="text-xs text-[var(--sy-text-secondary)] text-center font-semibold">Enter your account password to continue.</p>
+      <div class="relative">
+        <input id="challenge-password-input" type="password" placeholder="Account Password" class="w-full p-3.5 pr-11 bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-xl outline-none text-sm font-semibold">
+        <button type="button" data-toggle-pass="challenge-password-input" onclick="togglePasswordVisibility('challenge-password-input', this)" aria-label="Show password" aria-pressed="false" class="absolute right-3 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] transition">
+          <i class="far fa-eye text-xs"></i>
+        </button>
+      </div>
+      <div class="flex gap-2 font-bold">
+        <button id="btn-challenge-verify" type="button" onclick="submitPasswordChallenge()" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white py-3 rounded-xl text-xs">Verify</button>
+        <button type="button" onclick="closeBottomSheet('sheet-challenge-password')" class="flex-1 bg-[var(--sy-surface-muted)] py-3 rounded-xl text-xs">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- CHAT SECURE & LOCK SHEET -->
+  <div id="sheet-chat-secure" data-bottom-sheet class="fixed inset-0 z-[120] bg-black/75 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-sm bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe space-y-4">
+      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab"></div>
+      <div class="flex items-center gap-3">
+        <div class="w-10 h-10 bg-blue-600/15 text-blue-500 rounded-2xl flex items-center justify-center text-lg"><i class="fas fa-shield-alt"></i></div>
+        <div>
+          <h3 class="font-black text-base">Chat Secure & Lock</h3>
+          <p class="text-[10px] text-[var(--sy-text-muted)] font-bold">Server-hashed password protection</p>
+        </div>
+      </div>
+      <div class="space-y-3 bg-[var(--sy-bg)] p-4 rounded-2xl border border-[var(--sy-border)] font-bold">
+        <div class="flex items-center justify-between">
+          <div>
+            <p class="text-xs">Self-Destruct Chats</p>
+            <p class="text-[10px] text-[var(--sy-text-muted)]">Expire new messages after 24h</p>
+          </div>
+          <label class="relative inline-flex items-center cursor-pointer">
+            <input type="checkbox" id="secure-destruct" class="sr-only peer">
+            <div class="w-9 h-5 bg-zinc-700 rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-blue-600"></div>
+          </label>
+        </div>
+      </div>
+      <div class="grid grid-cols-2 gap-2 font-bold">
+        <button type="button" onclick="openChatLockSetup()" class="bg-[var(--sy-surface-muted)] py-3 rounded-xl text-[11px] flex items-center justify-center gap-1.5 border border-[var(--sy-border)]"><i class="fas fa-lock text-blue-500"></i> Chat Lock Password</button>
+        <button type="button" onclick="openPrivacySecurityModal()" class="bg-[var(--sy-surface-muted)] py-3 rounded-xl text-[11px] flex items-center justify-center gap-1.5 border border-[var(--sy-border)]"><i class="fas fa-key text-blue-500"></i> Change Password</button>
+      </div>
+      <div class="flex gap-2 pt-2 border-t border-[var(--sy-border)] font-bold">
+        <button type="button" onclick="saveSecureSettings()" class="flex-1 bg-blue-600 text-white py-2.5 rounded-xl text-xs">Apply</button>
+        <button type="button" onclick="closeBottomSheet('sheet-chat-secure')" class="flex-1 bg-[var(--sy-surface-muted)] py-2.5 rounded-xl text-xs">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- CHAT LOCK SETUP SHEET (Regular Password: min 8 chars, NO max length, all characters supported) -->
+  <div id="sheet-chat-lock-setup" data-bottom-sheet class="fixed inset-0 z-[135] bg-black/75 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-sm bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe space-y-3">
+      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab"></div>
+      <h3 class="text-base font-black flex items-center gap-2"><i class="fas fa-key text-blue-500"></i> Chat Lock Password</h3>
+      <p class="text-xs text-[var(--sy-text-secondary)]">Use any strong password with letters, numbers, and symbols.</p>
+      <div class="space-y-2.5">
+        <div class="relative">
+          <input id="setup-chatlock-pass" type="password" autocomplete="new-password" placeholder="Enter Chat Lock password" class="w-full p-3 pr-11 bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-xl outline-none text-xs font-semibold focus:border-blue-500">
+          <button type="button" data-toggle-pass="setup-chatlock-pass" onclick="togglePasswordVisibility('setup-chatlock-pass', this)" aria-label="Show password" aria-pressed="false" class="absolute right-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] transition">
+            <i class="far fa-eye text-xs"></i>
+          </button>
+        </div>
+        <div class="relative">
+          <input id="setup-chatlock-conf" type="password" autocomplete="new-password" placeholder="Confirm Chat Lock password" class="w-full p-3 pr-11 bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-xl outline-none text-xs font-semibold focus:border-blue-500">
+          <button type="button" data-toggle-pass="setup-chatlock-conf" onclick="togglePasswordVisibility('setup-chatlock-conf', this)" aria-label="Show password" aria-pressed="false" class="absolute right-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] transition">
+            <i class="far fa-eye text-xs"></i>
+          </button>
+        </div>
+        <p id="setup-chatlock-error" class="hidden text-[11px] font-semibold text-rose-500 pl-1"></p>
+      </div>
+      <div class="flex gap-2 font-bold">
+        <button id="btn-save-chatlock" type="button" onclick="submitNewChatLockPassword()" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white py-3 rounded-xl text-xs">Enable / Update Lock</button>
+        <button id="btn-disable-chatlock" type="button" onclick="disableChatLock()" class="hidden px-4 bg-red-600/15 text-red-500 py-3 rounded-xl text-xs">Disable</button>
+      </div>
+      <button type="button" onclick="closeBottomSheet('sheet-chat-lock-setup')" class="w-full bg-[var(--sy-surface-muted)] py-2.5 rounded-xl text-xs font-bold">Cancel</button>
+    </div>
+  </div>
+
+  <!-- CHAT LOCK VERIFICATION SCREEN -->
+  <div id="modal-chat-lock-verify" class="fixed inset-0 z-[140] bg-[var(--sy-bg)] text-[var(--sy-text)] flex flex-col items-center justify-center p-6 hidden">
+    <div class="w-16 h-16 bg-blue-600 rounded-2xl flex items-center justify-center text-2xl shadow-lg mb-4">
+      <i class="fas fa-lock text-white"></i>
+    </div>
+    <h3 class="text-lg font-black tracking-tight name-font">Chats Locked</h3>
+    <p class="text-xs text-[var(--sy-text-secondary)] mt-1 mb-5 font-semibold text-center">Enter your Chat Lock password to unlock</p>
+    <div class="relative w-full max-w-xs mb-4">
+      <input id="chat-lock-pass-input" type="password" autocomplete="current-password" placeholder="Enter Chat Lock password" class="w-full p-3.5 pr-11 bg-[var(--sy-surface)] border border-[var(--sy-border)] rounded-xl outline-none focus:border-blue-500 text-sm font-semibold">
+      <button type="button" data-toggle-pass="chat-lock-pass-input" onclick="togglePasswordVisibility('chat-lock-pass-input', this)" aria-label="Show password" aria-pressed="false" class="absolute right-3 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] transition">
+        <i class="far fa-eye text-xs"></i>
+      </button>
+    </div>
+    <p id="chat-lock-verify-error" class="hidden text-[11px] font-semibold text-rose-500 mb-3 text-center"></p>
+    <div class="flex gap-2 w-full max-w-xs font-bold">
+      <button type="button" onclick="submitChatUnlockVerify()" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white py-3.5 rounded-xl text-xs">Unlock</button>
+      <button type="button" onclick="cancelChatUnlockVerify()" class="flex-1 bg-[var(--sy-surface)] border border-[var(--sy-border)] py-3.5 rounded-xl text-xs">Cancel</button>
+    </div>
+  </div>
+
+  <!-- PRIVACY CHANGE PASSWORD SHEET -->
+  <div id="sheet-privacy-security" data-bottom-sheet class="fixed inset-0 z-[135] bg-black/75 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-sm bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe space-y-3">
+      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab"></div>
+      <h3 class="font-black text-sm uppercase tracking-wider text-center">Change Account Password</h3>
+      <div class="space-y-2.5 text-xs font-semibold">
+        <div class="relative">
+          <input id="ps-current-pass" type="password" placeholder="Current Password" class="w-full p-3 pr-11 bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-xl outline-none">
+          <button type="button" data-toggle-pass="ps-current-pass" onclick="togglePasswordVisibility('ps-current-pass', this)" aria-label="Show password" aria-pressed="false" class="absolute right-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] transition">
+            <i class="far fa-eye text-xs"></i>
+          </button>
+        </div>
+        <div class="relative">
+          <input id="ps-new-pass" type="password" placeholder="New Password" class="w-full p-3 pr-11 bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-xl outline-none">
+          <button type="button" data-toggle-pass="ps-new-pass" onclick="togglePasswordVisibility('ps-new-pass', this)" aria-label="Show password" aria-pressed="false" class="absolute right-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] transition">
+            <i class="far fa-eye text-xs"></i>
+          </button>
+        </div>
+        <div class="relative">
+          <input id="ps-conf-pass" type="password" placeholder="Confirm New Password" class="w-full p-3 pr-11 bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-xl outline-none">
+          <button type="button" data-toggle-pass="ps-conf-pass" onclick="togglePasswordVisibility('ps-conf-pass', this)" aria-label="Show password" aria-pressed="false" class="absolute right-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] transition">
+            <i class="far fa-eye text-xs"></i>
+          </button>
+        </div>
+        <p id="ps-pass-error" class="hidden text-[11px] font-semibold text-rose-500 pl-1"></p>
+      </div>
+      <div class="flex gap-2 font-bold">
+        <button type="button" onclick="updatePasswordAction()" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white py-3 rounded-xl text-xs">Update</button>
+        <button type="button" onclick="closeBottomSheet('sheet-privacy-security')" class="flex-1 bg-[var(--sy-surface-muted)] py-3 rounded-xl text-xs">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 2FA SETUP SHEET -->
+  <div id="sheet-2fa-setup" data-bottom-sheet class="fixed inset-0 z-[160] bg-black/80 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-sm bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe space-y-3">
+      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab"></div>
+      <h3 class="font-black text-sm uppercase tracking-wider text-center"><i class="fas fa-shield-alt text-blue-500 mr-1"></i> Two-Factor Auth (2FA)</h3>
+      <p class="text-xs text-[var(--sy-text-secondary)] text-center">Hashed server-side. Required after sign-in when active.</p>
+      <div class="space-y-2.5 text-xs font-semibold">
+        <div class="relative">
+          <input id="setup-2fa-current-pass" type="password" placeholder="Current Account Password" class="w-full p-3 pr-11 bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-xl outline-none">
+          <button type="button" data-toggle-pass="setup-2fa-current-pass" onclick="togglePasswordVisibility('setup-2fa-current-pass', this)" aria-label="Show password" aria-pressed="false" class="absolute right-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] transition">
+            <i class="far fa-eye text-xs"></i>
+          </button>
+        </div>
+        <div class="relative">
+          <input id="setup-2fa-new-pass" type="password" placeholder="New 2FA Passcode" class="w-full p-3 pr-11 bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-xl outline-none">
+          <button type="button" data-toggle-pass="setup-2fa-new-pass" onclick="togglePasswordVisibility('setup-2fa-new-pass', this)" aria-label="Show password" aria-pressed="false" class="absolute right-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] transition">
+            <i class="far fa-eye text-xs"></i>
+          </button>
+        </div>
+        <div class="relative">
+          <input id="setup-2fa-conf-pass" type="password" placeholder="Confirm 2FA Passcode" class="w-full p-3 pr-11 bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-xl outline-none">
+          <button type="button" data-toggle-pass="setup-2fa-conf-pass" onclick="togglePasswordVisibility('setup-2fa-conf-pass', this)" aria-label="Show password" aria-pressed="false" class="absolute right-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] transition">
+            <i class="far fa-eye text-xs"></i>
+          </button>
+        </div>
+        <p id="setup-2fa-error" class="hidden text-[11px] font-semibold text-rose-500 pl-1"></p>
+      </div>
+      <div class="flex gap-2 font-bold">
+        <button type="button" onclick="save2FASettings()" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white py-3 rounded-xl text-xs">Activate 2FA</button>
+        <button type="button" onclick="closeBottomSheet('sheet-2fa-setup')" class="flex-1 bg-[var(--sy-surface-muted)] py-3 rounded-xl text-xs">Cancel</button>
+      </div>
+      <div id="setup-2fa-disable-container" class="hidden pt-2 border-t border-[var(--sy-border)]">
+        <button type="button" onclick="disable2FA()" class="w-full py-2.5 bg-red-600/15 text-red-500 rounded-xl text-xs font-bold">Disable 2FA</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 2FA VERIFICATION SCREEN -->
+  <div id="modal-2fa-verify" class="fixed inset-0 z-[490] bg-[var(--sy-bg)] text-[var(--sy-text)] flex flex-col items-center justify-center p-6 hidden">
+    <div class="w-16 h-16 bg-blue-600 rounded-2xl flex items-center justify-center text-2xl shadow-lg mb-4 animate-pulse">
+      <i class="fas fa-shield-alt text-white"></i>
+    </div>
+    <h3 class="text-lg font-black tracking-tight name-font">Two-Factor Authentication</h3>
+    <p class="text-xs text-[var(--sy-text-secondary)] mt-1 mb-6 font-semibold text-center">Enter your 2FA passcode to continue</p>
+    <div class="relative w-full max-w-xs mb-5">
+      <input id="2fa-verify-input" type="password" placeholder="Enter 2FA passcode" class="w-full text-center p-3.5 pr-11 pl-11 bg-[var(--sy-surface)] border border-[var(--sy-border)] rounded-xl outline-none focus:border-blue-500 text-sm font-black">
+      <button type="button" data-toggle-pass="2fa-verify-input" onclick="togglePasswordVisibility('2fa-verify-input', this)" aria-label="Show password" aria-pressed="false" class="absolute right-3 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] transition">
+        <i class="far fa-eye text-xs"></i>
+      </button>
+    </div>
+    <div class="flex gap-2 w-full max-w-xs font-bold">
+      <button type="button" onclick="submit2FAVerification()" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white py-3.5 rounded-xl text-xs">Verify</button>
+      <button type="button" onclick="logoutFrom2FA()" class="flex-1 bg-[var(--sy-surface)] border border-[var(--sy-border)] py-3.5 rounded-xl text-xs">Logout</button>
+    </div>
+  </div>
+
+  <!-- WARNING & GUIDELINES SHEETS -->
+  <div id="sheet-warning-details" data-bottom-sheet class="fixed inset-0 z-[260] bg-black/80 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-sm bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-amber-500/40 p-6 pb-safe space-y-4 text-center">
+      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab"></div>
+      <div class="w-14 h-14 bg-amber-500/10 text-amber-500 rounded-full flex items-center justify-center text-3xl mx-auto"><i class="fas fa-exclamation-triangle"></i></div>
+      <h3 id="warning-details-title" class="font-black text-lg text-amber-500">Safety Guidelines Warning</h3>
+      <div id="warning-details-desc" class="text-xs text-[var(--sy-text-secondary)] space-y-2 text-left"></div>
+      <p class="bg-[var(--sy-bg)] p-3 rounded-xl border border-[var(--sy-border)] text-xs">
+        <strong>Issued:</strong> <span id="warning-details-issue-date" class="font-bold">...</span><br>
+        <strong>Auto-Restore:</strong> <span id="warning-details-expiry-date" class="font-bold">...</span>
+      </p>
+      <button type="button" onclick="closeBottomSheet('sheet-warning-details')" class="w-full bg-amber-500 text-black font-extrabold py-3 rounded-xl text-xs">Acknowledge</button>
+    </div>
+  </div>
+
+  <div id="sheet-community-guidelines" data-bottom-sheet class="fixed inset-0 z-[125] bg-black/75 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-md bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe space-y-3 max-h-[85vh] flex flex-col">
+      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab"></div>
+      <h3 class="text-base font-black uppercase text-center border-b border-[var(--sy-border)] pb-2"><i class="fas fa-book-open mr-1.5 text-blue-500"></i> Syphra Community Guidelines</h3>
+      <div class="text-xs text-[var(--sy-text-secondary)] space-y-3 overflow-y-auto flex-1">
+        <p class="font-bold text-red-500 border border-red-500/20 bg-red-500/10 p-3 rounded-xl">Syphra enforces a safe communication environment. Harassment, spam, or abuse triggers strikes or permanent bans.</p>
+        <div class="bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-2xl p-3 space-y-1.5">
+          <p>• <strong>Strike 1:</strong> Profile Warning active for 30 days.</p>
+          <p>• <strong>Strike 2:</strong> Escalates to High Risk status.</p>
+          <p>• <strong>Strike 3:</strong> Account is permanently disabled.</p>
+        </div>
+      </div>
+      <button type="button" onclick="closeBottomSheet('sheet-community-guidelines')" class="w-full bg-blue-600 text-white font-bold py-3 rounded-xl text-xs">I Understand</button>
+    </div>
+  </div>
+
+  <!-- GROUP SHEETS -->
+  <div id="sheet-create-group" data-bottom-sheet class="fixed inset-0 z-[120] bg-black/75 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-sm bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe space-y-3">
+      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab"></div>
+      <h3 class="text-base font-black flex items-center gap-2"><i class="fas fa-users text-blue-500"></i> Create New Group</h3>
+      <input id="create-group-name-input" type="text" placeholder="Group Name" class="w-full p-3.5 bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-xl outline-none text-sm font-semibold focus:border-blue-500">
+      <div class="flex gap-2 font-bold">
+        <button id="btn-create-group-confirm" type="button" onclick="submitCreateGroup()" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white py-3 rounded-xl text-xs">Create</button>
+        <button type="button" onclick="closeBottomSheet('sheet-create-group')" class="flex-1 bg-[var(--sy-surface-muted)] py-3 rounded-xl text-xs">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="sheet-group-member-list" data-bottom-sheet class="fixed inset-0 z-[120] bg-black/75 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-sm bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe space-y-3 max-h-[80vh] flex flex-col">
+      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab"></div>
+      <h3 id="group-member-list-title" class="font-black text-sm uppercase text-center">...</h3>
+      <div id="group-member-list-content" class="space-y-2.5 overflow-y-auto flex-1 min-h-[150px]"></div>
+      <button type="button" onclick="closeBottomSheet('sheet-group-member-list')" class="w-full bg-[var(--sy-surface-muted)] py-3 rounded-xl text-xs font-bold">Close</button>
+    </div>
+  </div>
+
+  <div id="sheet-group-edit-info" data-bottom-sheet class="fixed inset-0 z-[120] bg-black/75 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-sm bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe space-y-3">
+      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab"></div>
+      <h3 class="font-black text-sm uppercase text-center">Edit Group Info</h3>
+      <input id="edit-group-name-input-field" type="text" placeholder="Group Name" class="w-full p-3 bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-xl outline-none text-xs font-semibold">
+      <textarea id="edit-group-description-input" rows="3" placeholder="Group Description" class="w-full p-3 bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-xl outline-none resize-none text-xs font-semibold"></textarea>
+      <div class="flex gap-2 font-bold">
+        <button id="btn-edit-group-save" type="button" onclick="saveEditedGroupInfo()" class="flex-1 bg-blue-600 text-white py-3 rounded-xl text-xs">Save</button>
+        <button type="button" onclick="closeBottomSheet('sheet-group-edit-info')" class="flex-1 bg-[var(--sy-surface-muted)] py-3 rounded-xl text-xs">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="sheet-group-bluetick" data-bottom-sheet class="fixed inset-0 z-[120] bg-black/75 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-sm bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe space-y-3">
+      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab"></div>
+      <h3 class="font-black text-sm uppercase text-center"><i class="fas fa-certificate text-blue-500 mr-1"></i> Group Verification</h3>
+      <textarea id="group-blue-tick-details-input" rows="4" placeholder="Official community or organization details..." class="w-full p-3 bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-xl outline-none resize-none text-xs font-semibold"></textarea>
+      <div class="flex gap-2 font-bold text-xs">
+        <button type="button" onclick="submitGroupBlueTickRequest()" class="flex-1 bg-blue-600 text-white py-3 rounded-xl">Submit</button>
+        <button type="button" onclick="closeBottomSheet('sheet-group-bluetick')" class="flex-1 bg-[var(--sy-surface-muted)] py-3 rounded-xl">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="sheet-admin-add-member" data-bottom-sheet class="fixed inset-0 z-[120] bg-black/75 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-sm bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe space-y-3 max-h-[80vh] flex flex-col">
+      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab"></div>
+      <h3 class="text-sm font-black uppercase text-center">Add Member</h3>
+      <form action="javascript:void(0)" onsubmit="performGroupUserSearch(); return false;" class="relative shrink-0">
+        <input id="group-search-user-input" type="search" enterkeyhint="search" inputmode="search" placeholder="Search phone, email or username" class="w-full p-3 pr-20 bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-xl outline-none text-xs font-semibold">
+        <button id="btn-group-search-go" type="submit" class="absolute right-2 top-1/2 -translate-y-1/2 bg-blue-600 text-white rounded-lg px-3 py-1.5 text-[10px] font-bold">Search</button>
+      </form>
+      <div id="group-search-results" class="overflow-y-auto flex-1 space-y-2 max-h-[40vh]"></div>
+      <button type="button" onclick="closeBottomSheet('sheet-admin-add-member')" class="w-full bg-[var(--sy-surface-muted)] py-3 rounded-xl text-xs font-bold">Close</button>
+    </div>
+  </div>
+
+  <div id="sheet-admin-remove-member" data-bottom-sheet class="fixed inset-0 z-[120] bg-black/75 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-sm bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe space-y-3 max-h-[80vh] flex flex-col">
+      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab"></div>
+      <h3 class="text-sm font-black uppercase text-center">Remove Members</h3>
+      <div id="group-remove-members-list" class="overflow-y-auto flex-1 space-y-2.5 max-h-[50vh]"></div>
+      <button type="button" onclick="closeBottomSheet('sheet-admin-remove-member')" class="w-full bg-[var(--sy-surface-muted)] py-3 rounded-xl text-xs font-bold">Close</button>
+    </div>
+  </div>
+
+  <div id="sheet-admin-add-admin" data-bottom-sheet class="fixed inset-0 z-[120] bg-black/75 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-sm bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe space-y-3 max-h-[80vh] flex flex-col">
+      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab"></div>
+      <h3 class="text-sm font-black uppercase text-center">Manage Admins (Owner Only)</h3>
+      <div id="group-promote-members-list" class="overflow-y-auto flex-1 space-y-2.5 max-h-[50vh]"></div>
+      <button type="button" onclick="closeBottomSheet('sheet-admin-add-admin')" class="w-full bg-[var(--sy-surface-muted)] py-3 rounded-xl text-xs font-bold">Close</button>
+    </div>
+  </div>
+
+  <div id="sheet-admin-restrict-member" data-bottom-sheet class="fixed inset-0 z-[120] bg-black/75 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-sm bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe space-y-3 max-h-[80vh] flex flex-col">
+      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab"></div>
+      <h3 class="text-sm font-black uppercase text-center">Restrict Member</h3>
+      <div id="group-restrict-members-list" class="overflow-y-auto flex-1 space-y-2.5 max-h-[50vh]"></div>
+      <button type="button" onclick="closeBottomSheet('sheet-admin-restrict-member')" class="w-full bg-[var(--sy-surface-muted)] py-3 rounded-xl text-xs font-bold">Close</button>
+    </div>
+  </div>
+
+  <div id="sheet-admin-restrict-choices" data-bottom-sheet class="fixed inset-0 z-[130] bg-black/80 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-xs bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe space-y-3 text-center">
+      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab"></div>
+      <h3 class="text-xs font-black uppercase">Select Duration</h3>
+      <p id="restrict-choices-username" class="text-[11px] text-[var(--sy-text-secondary)] font-bold">Restrict member from sending messages</p>
+      <div class="space-y-2">
+        <button type="button" onclick="applyMemberRestriction(1)" class="w-full bg-[var(--sy-bg)] border border-[var(--sy-border)] py-2.5 rounded-xl text-xs font-bold">1 Minute</button>
+        <button type="button" onclick="applyMemberRestriction(60)" class="w-full bg-[var(--sy-bg)] border border-[var(--sy-border)] py-2.5 rounded-xl text-xs font-bold">1 Hour</button>
+        <button type="button" onclick="applyMemberRestriction(1440)" class="w-full bg-[var(--sy-bg)] border border-[var(--sy-border)] py-2.5 rounded-xl text-xs font-bold">24 Hours</button>
+        <button type="button" onclick="applyMemberRestriction(-1)" class="w-full bg-red-600/15 border border-red-500/30 text-red-500 py-2.5 rounded-xl text-xs font-bold">Always / Indefinitely</button>
+      </div>
+      <button type="button" onclick="closeBottomSheet('sheet-admin-restrict-choices')" class="w-full bg-[var(--sy-surface-muted)] py-2.5 rounded-xl text-xs font-bold">Cancel</button>
+    </div>
+  </div>
+
+  <div id="sheet-admin-unrestrict-member" data-bottom-sheet class="fixed inset-0 z-[120] bg-black/75 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-sm bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe space-y-3 max-h-[80vh] flex flex-col">
+      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab"></div>
+      <h3 class="text-sm font-black uppercase text-center">Restrictions List</h3>
+      <div id="group-unrestrict-members-list" class="overflow-y-auto flex-1 space-y-2.5 max-h-[50vh]"></div>
+      <button type="button" onclick="closeBottomSheet('sheet-admin-unrestrict-member')" class="w-full bg-[var(--sy-surface-muted)] py-3 rounded-xl text-xs font-bold">Close</button>
+    </div>
+  </div>
+
+  <div id="sheet-admin-secure-group" data-bottom-sheet class="fixed inset-0 z-[120] bg-black/75 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-sm bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe space-y-4 text-center">
+      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab"></div>
+      <h3 class="text-sm font-black uppercase flex items-center justify-center gap-1.5"><i class="fas fa-shield-alt text-teal-500"></i> Secure Group</h3>
+      <p class="text-xs text-[var(--sy-text-secondary)] leading-relaxed text-left">
+        Enabling Secure Mode restricts regular members from sending messages. Only admins and the group owner can post.
+      </p>
+      <div class="bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-2xl p-4 flex items-center justify-between font-bold">
+        <div class="text-left">
+          <p class="text-xs">Admins-Only Messaging</p>
+          <p class="text-[10px] text-[var(--sy-text-muted)]">Restrict regular members</p>
+        </div>
+        <label class="relative inline-flex items-center cursor-pointer">
+          <input type="checkbox" id="secure-group-toggle" class="sr-only peer" onchange="toggleGroupSecureOnServer()">
+          <div class="w-9 h-5 bg-zinc-700 rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-teal-600"></div>
+        </label>
+      </div>
+      <button type="button" onclick="closeBottomSheet('sheet-admin-secure-group')" class="w-full bg-[var(--sy-surface-muted)] font-bold py-3 rounded-xl text-xs">Close</button>
+    </div>
+  </div>
+
+  <!-- COUNTRY DIAL CODE PICKER BOTTOM SHEET -->
+  <div id="sheet-country-picker" data-bottom-sheet class="fixed inset-0 z-[230] bg-black/75 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-md bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe max-h-[82vh] flex flex-col space-y-3">
+      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab shrink-0"></div>
+      <div class="flex items-center justify-between shrink-0">
+        <h3 class="text-sm font-black uppercase tracking-wider">Select Country</h3>
+        <button type="button" onclick="closeBottomSheet('sheet-country-picker')" aria-label="Close country picker" class="w-8 h-8 rounded-full hover:bg-[var(--sy-surface-muted)] flex items-center justify-center text-[var(--sy-text-muted)]">
+          <i class="fas fa-times text-xs"></i>
+        </button>
+      </div>
+      <form action="javascript:void(0)" onsubmit="filterCountryPicker(); return false;" class="relative shrink-0">
+        <input id="country-picker-search" type="search" enterkeyhint="search" inputmode="search" placeholder="Search country or code (e.g. +880, India)..." oninput="filterCountryPicker()" class="w-full p-3 pl-9 bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-xl text-xs font-semibold outline-none focus:border-blue-500">
+        <i class="fas fa-search absolute left-3 top-1/2 -translate-y-1/2 text-[var(--sy-text-muted)] text-xs"></i>
+      </form>
+      <div id="country-picker-list" class="flex-1 overflow-y-auto divide-y divide-[var(--sy-border)] min-h-[220px] pr-1"></div>
+    </div>
+  </div>
+
+  <!-- TIKTOK-STYLE COVER PHOTO CROP MODAL -->
+  <div id="modal-cover-crop" class="fixed inset-0 z-[250] bg-black text-white flex flex-col justify-between hidden select-none">
+    <div class="pt-safe px-5 pt-4 pb-2 text-center shrink-0">
+      <h3 class="text-base font-black tracking-tight name-font">Crop</h3>
+      <p class="text-[11px] text-zinc-400 font-medium mt-0.5">Drag and zoom to position your cover banner</p>
+    </div>
+
+    <div class="flex-1 flex items-center justify-center px-4 overflow-hidden">
+      <div id="cover-crop-stage" class="relative w-full max-w-md aspect-square overflow-hidden flex items-center justify-center bg-zinc-950 rounded-xl touch-none cursor-grab">
+        <img id="cover-crop-img" src="" alt="Cover crop preview" class="absolute pointer-events-none select-none max-w-none will-change-transform">
+        <div id="cover-crop-frame" class="pointer-events-none relative w-full aspect-[10/3] border-y border-white/85 sy-cover-crop-mask z-10"></div>
+      </div>
+    </div>
+
+    <div class="pb-safe px-5 pb-6 pt-3 space-y-4 max-w-md w-full mx-auto shrink-0">
+      <div class="flex items-center gap-3 px-2">
+        <i class="fas fa-search-minus text-xs text-zinc-400"></i>
+        <input id="cover-crop-zoom" type="range" min="1" max="3" step="0.02" value="1" oninput="onCoverCropZoomChange(this.value)" class="flex-1 accent-blue-500 h-1.5 bg-zinc-800 rounded-full cursor-pointer">
+        <i class="fas fa-search-plus text-xs text-zinc-400"></i>
+      </div>
+      <div class="flex items-center gap-3 font-bold text-xs">
+        <button id="btn-cover-crop-cancel" type="button" onclick="closeCoverCropModal()" class="flex-1 py-3.5 rounded-full bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-white transition active:scale-95">Cancel</button>
+        <button id="btn-cover-crop-save" type="button" onclick="saveCroppedCoverPhoto()" class="flex-1 py-3.5 rounded-full bg-blue-600 hover:bg-blue-700 text-white transition active:scale-95 shadow-lg shadow-blue-600/25">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- TIKTOK-STYLE CIRCULAR AVATAR CROP MODAL (Profile Pic & Group Pic) -->
+  <div id="modal-avatar-crop" class="fixed inset-0 z-[255] bg-[var(--sy-bg)] text-[var(--sy-text)] flex flex-col justify-between hidden select-none">
+    <div class="pt-safe px-5 pt-4 pb-2 text-center shrink-0">
+      <h3 id="avatar-crop-title" class="text-base font-black tracking-tight name-font">Crop</h3>
+      <p id="avatar-crop-subtitle" class="text-[11px] text-[var(--sy-text-muted)] font-medium mt-0.5">Drag and zoom inside the circle</p>
+    </div>
+
+    <div class="flex-1 flex items-center justify-center px-4 overflow-hidden">
+      <div id="avatar-crop-stage" class="relative w-full max-w-md aspect-square overflow-hidden flex items-center justify-center bg-black rounded-2xl touch-none cursor-grab">
+        <img id="avatar-crop-img" src="" alt="Avatar crop preview" class="absolute pointer-events-none select-none max-w-none will-change-transform">
+        <div id="avatar-crop-frame" class="pointer-events-none relative w-[76%] aspect-square rounded-full border-2 border-white/85 sy-avatar-crop-mask z-10"></div>
+      </div>
+    </div>
+
+    <div class="pb-safe px-5 pb-6 pt-3 space-y-3.5 max-w-md w-full mx-auto shrink-0">
+      <div class="flex items-center gap-3 px-2">
+        <i class="fas fa-search-minus text-xs text-[var(--sy-text-muted)]"></i>
+        <input id="avatar-crop-zoom" type="range" min="1" max="3.5" step="0.02" value="1" oninput="onAvatarCropZoomChange(this.value)" class="flex-1 accent-blue-500 h-1.5 bg-[var(--sy-surface-muted)] rounded-full cursor-pointer">
+        <i class="fas fa-search-plus text-xs text-[var(--sy-text-muted)]"></i>
+      </div>
+      <label id="avatar-crop-story-row" class="flex items-center gap-2.5 px-2 py-1 cursor-pointer select-none">
+        <input id="avatar-crop-post-story" type="checkbox" class="w-4 h-4 rounded-full accent-blue-600 cursor-pointer">
+        <span class="text-xs font-bold text-[var(--sy-text-secondary)]">Post this photo to Story</span>
+      </label>
+      <div class="flex items-center gap-3 font-bold text-xs">
+        <button id="btn-avatar-crop-cancel" type="button" onclick="closeAvatarCropModal()" class="flex-1 py-3.5 rounded-full bg-[var(--sy-surface-muted)] hover:opacity-90 border border-[var(--sy-border)] transition active:scale-95">Cancel</button>
+        <button id="btn-avatar-crop-save" type="button" onclick="saveCroppedAvatarPhoto()" class="flex-1 py-3.5 rounded-full bg-rose-600 hover:bg-rose-700 text-white transition active:scale-95 shadow-lg shadow-rose-600/25">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- PROFESSIONAL OWN-STORY INSIGHTS (Views & Reactions List) SHEET -->
+  <div id="sheet-story-insights" data-bottom-sheet class="fixed inset-0 z-[225] bg-black/75 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-md bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe max-h-[75vh] flex flex-col space-y-3">
+      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab shrink-0"></div>
+      <div class="flex items-center justify-between px-1 shrink-0">
+        <h3 class="text-sm font-black uppercase tracking-wider">Story Activity</h3>
+        <button type="button" onclick="closeBottomSheet('sheet-story-insights')" aria-label="Close story insights" class="w-8 h-8 rounded-full hover:bg-[var(--sy-surface-muted)] flex items-center justify-center text-[var(--sy-text-muted)]">
+          <i class="fas fa-times text-xs"></i>
+        </button>
+      </div>
+      <div class="grid grid-cols-2 gap-1.5 bg-[var(--sy-surface-muted)] p-1 rounded-xl text-xs font-bold shrink-0">
+        <button id="story-insights-tab-views" type="button" onclick="switchStoryInsightsTab('views')" class="py-2 rounded-lg bg-blue-600 text-white">Views (0)</button>
+        <button id="story-insights-tab-reactions" type="button" onclick="switchStoryInsightsTab('reactions')" class="py-2 rounded-lg text-[var(--sy-text-secondary)]">Reactions (0)</button>
+      </div>
+      <div id="story-insights-list" class="flex-1 overflow-y-auto space-y-2 min-h-[160px] pr-1"></div>
+    </div>
+  </div>
+
+  <!-- SINGLE CHAT CLEAR OPTIONS SHEET -->
+  <div id="sheet-single-chat-clear" data-bottom-sheet class="fixed inset-0 z-[225] bg-black/75 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-sm bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe space-y-3 font-bold">
+      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab"></div>
+      <div class="space-y-1">
+        <h3 id="single-chat-clear-title" class="text-sm font-black">Clear Chat</h3>
+        <p class="text-[11px] text-[var(--sy-text-muted)] font-medium">Choose how you want to clear this conversation.</p>
+      </div>
+      <button type="button" onclick="executeSingleChatClear('messages')" class="w-full py-3.5 px-4 rounded-2xl bg-[var(--sy-bg)] border border-[var(--sy-border)] text-left flex items-center gap-3 hover:bg-[var(--sy-surface-muted)] transition">
+        <span class="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-500 flex items-center justify-center shrink-0"><i class="fas fa-eraser text-sm"></i></span>
+        <div>
+          <p class="text-xs font-extrabold">Clear Messages Only</p>
+          <p class="text-[10px] text-[var(--sy-text-muted)] font-medium">Removes messages for you while keeping chat in list</p>
+        </div>
+      </button>
+      <button type="button" onclick="executeSingleChatClear('conversation')" class="w-full py-3.5 px-4 rounded-2xl bg-[var(--sy-bg)] border border-[var(--sy-border)] text-left flex items-center gap-3 hover:bg-[var(--sy-surface-muted)] transition">
+        <span class="w-9 h-9 rounded-xl bg-red-500/15 text-red-500 flex items-center justify-center shrink-0"><i class="fas fa-trash-alt text-sm"></i></span>
+        <div>
+          <p class="text-xs font-extrabold text-red-500">Delete Chat from List</p>
+          <p class="text-[10px] text-[var(--sy-text-muted)] font-medium">Clears history and removes chat from Chats tab</p>
+        </div>
+      </button>
+      <button type="button" onclick="closeBottomSheet('sheet-single-chat-clear')" class="w-full py-3 rounded-xl bg-[var(--sy-surface-muted)] text-xs">Cancel</button>
+    </div>
+  </div>
+
+  <!-- SAVED COLLECTIONS SUB-PAGE (SETTINGS) -->
+  <div id="screen-settings-collections" class="fixed inset-0 z-[65] bg-[var(--sy-bg)] text-[var(--sy-text)] hidden flex flex-col">
+    <header class="glass sticky top-0 px-4 py-3 pt-safe border-b border-[var(--sy-border)] flex items-center gap-3 shrink-0">
+      <button type="button" onclick="handleCollectionsBackClick()" aria-label="Back" class="p-1.5 text-blue-500"><i class="fas fa-arrow-left text-lg"></i></button>
+      <h1 id="collections-page-title" class="text-base font-black name-font truncate">Saved Collections</h1>
+    </header>
+    <div id="collections-create-bar" class="px-4 pt-3 pb-1 max-w-xl w-full mx-auto shrink-0">
+      <div class="flex items-center gap-2">
+        <input id="settings-new-collection-name" type="text" maxlength="40" placeholder="New collection name..." class="flex-1 px-3.5 py-2.5 rounded-xl bg-[var(--sy-surface)] border border-[var(--sy-border)] text-xs font-semibold outline-none focus:border-blue-500">
+        <button type="button" onclick="createCollectionFromSettings()" class="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold shrink-0 transition">Create</button>
+      </div>
+    </div>
+    <div id="collections-page-body" class="flex-1 overflow-y-auto p-4 space-y-3 max-w-xl w-full mx-auto pb-12"></div>
+  </div>
+
+  <!-- FEED POST 3-DOT OPTIONS SHEET -->
+  <div id="sheet-post-options" data-bottom-sheet class="fixed inset-0 z-[125] bg-black/75 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-md bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe max-h-[82vh] flex flex-col space-y-3">
+      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab shrink-0"></div>
+      <div class="flex items-center justify-between px-1 shrink-0">
+        <div>
+          <h3 class="text-sm font-black uppercase tracking-wider">Post Options</h3>
+          <p id="post-options-subtitle" class="text-[11px] text-[var(--sy-text-muted)] font-semibold">Post actions</p>
+        </div>
+        <button type="button" onclick="closeBottomSheet('sheet-post-options')" aria-label="Close post options" class="w-8 h-8 rounded-full hover:bg-[var(--sy-surface-muted)] flex items-center justify-center text-[var(--sy-text-muted)]">
+          <i class="fas fa-times text-xs"></i>
+        </button>
+      </div>
+      <div id="post-options-list" class="overflow-y-auto space-y-2 pr-0.5"></div>
+      <button type="button" onclick="closeBottomSheet('sheet-post-options')" class="w-full py-3 rounded-xl bg-[var(--sy-surface-muted)] text-xs font-bold shrink-0">Cancel</button>
+    </div>
+  </div>
+
+  <!-- FEED POST REPORT SHEET -->
+  <div id="sheet-post-report" data-bottom-sheet class="fixed inset-0 z-[130] bg-black/75 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-md bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe max-h-[86vh] flex flex-col space-y-3.5">
+      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab shrink-0"></div>
+      <div class="flex items-center justify-between px-1 shrink-0">
+        <h3 class="text-sm font-black uppercase tracking-wider flex items-center gap-2"><i class="fas fa-flag text-red-500"></i> Report Post</h3>
+        <button type="button" onclick="closeBottomSheet('sheet-post-report')" aria-label="Close report sheet" class="w-8 h-8 rounded-full hover:bg-[var(--sy-surface-muted)] flex items-center justify-center text-[var(--sy-text-muted)]">
+          <i class="fas fa-times text-xs"></i>
+        </button>
+      </div>
+      <p class="text-[11px] text-[var(--sy-text-secondary)] font-medium">Why are you reporting this post? Your report stays confidential.</p>
+      <div class="grid grid-cols-2 gap-2 text-xs font-bold shrink-0">
+        <button type="button" data-post-report-reason="nudity" onclick="selectPostReportReason('nudity')" class="p-2.5 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] text-left transition">18+ / Nudity</button>
+        <button type="button" data-post-report-reason="harassment" onclick="selectPostReportReason('harassment')" class="p-2.5 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] text-left transition">Harassment</button>
+        <button type="button" data-post-report-reason="spam" onclick="selectPostReportReason('spam')" class="p-2.5 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] text-left transition">Spam / Scam</button>
+        <button type="button" data-post-report-reason="violence" onclick="selectPostReportReason('violence')" class="p-2.5 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] text-left transition">Violence</button>
+        <button type="button" data-post-report-reason="misinfo" onclick="selectPostReportReason('misinfo')" class="p-2.5 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] text-left transition">Misinformation</button>
+        <button type="button" data-post-report-reason="other" onclick="selectPostReportReason('other')" class="p-2.5 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] text-left transition">Other Issue</button>
+      </div>
+      <textarea id="post-report-details" rows="3" enterkeyhint="enter" placeholder="Add optional context for our safety team..." class="w-full p-3 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] text-xs font-semibold outline-none focus:border-blue-500 resize-none"></textarea>
+      <div class="flex gap-2 font-bold shrink-0">
+        <button type="button" onclick="submitPostReport()" class="flex-1 py-3 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs transition">Submit Report</button>
+        <button type="button" onclick="closeBottomSheet('sheet-post-report')" class="flex-1 py-3 rounded-xl bg-[var(--sy-surface-muted)] text-xs transition">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- SAVE TO COLLECTION SHEET -->
+  <div id="sheet-save-collection" data-bottom-sheet class="fixed inset-0 z-[125] bg-black/75 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-md bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe max-h-[82vh] flex flex-col space-y-3">
+      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab shrink-0"></div>
+      <div class="flex items-center justify-between px-1 shrink-0">
+        <h3 class="text-sm font-black uppercase tracking-wider flex items-center gap-2"><i class="fas fa-bookmark text-blue-500"></i> Save to Collection</h3>
+        <button type="button" onclick="closeBottomSheet('sheet-save-collection')" aria-label="Close save sheet" class="w-8 h-8 rounded-full hover:bg-[var(--sy-surface-muted)] flex items-center justify-center text-[var(--sy-text-muted)]">
+          <i class="fas fa-times text-xs"></i>
+        </button>
+      </div>
+      <div id="save-collection-list" class="flex-1 overflow-y-auto space-y-2 min-h-[120px] pr-0.5"></div>
+      <div class="pt-2 border-t border-[var(--sy-border)] space-y-2 shrink-0">
+        <p class="text-[10px] font-extrabold uppercase tracking-wider text-[var(--sy-text-muted)]">Create New Collection</p>
+        <div class="flex items-center gap-2">
+          <input id="save-collection-new-name" type="text" maxlength="40" placeholder="Collection name (e.g. Favorites)..." class="flex-1 px-3.5 py-2.5 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] text-xs font-semibold outline-none focus:border-blue-500">
+          <button type="button" onclick="createCollectionAndSaveActivePost()" class="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold shrink-0 transition">Create &amp; Save</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- CUSTOM APP RADIO PICKER BOTTOM SHEET (Replaces native Android/browser select popups) -->
+  <div id="sheet-custom-select" data-bottom-sheet class="fixed inset-0 z-[235] bg-black/75 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-md bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe max-h-[75vh] flex flex-col space-y-3">
+      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab shrink-0"></div>
+      <div class="flex items-center justify-between px-1 shrink-0">
+        <h3 id="custom-select-sheet-title" class="text-sm font-black uppercase tracking-wider">Choose Option</h3>
+        <button type="button" onclick="closeBottomSheet('sheet-custom-select')" aria-label="Close selector" class="w-8 h-8 rounded-full hover:bg-[var(--sy-surface-muted)] flex items-center justify-center text-[var(--sy-text-muted)]">
+          <i class="fas fa-times text-xs"></i>
+        </button>
+      </div>
+      <div id="custom-select-sheet-options" class="overflow-y-auto space-y-1.5 pb-1"></div>
+    </div>
+  </div>
+
+  <!-- CHAT / GROUP CONVERSATION LONG-PRESS OPTIONS SHEET -->
+  <div id="sheet-chat-conv-options" data-bottom-sheet class="fixed inset-0 z-[128] bg-black/75 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-md bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe max-h-[82vh] flex flex-col space-y-3">
+      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab shrink-0"></div>
+      <div class="flex items-center justify-between gap-3 px-1 pb-2 border-b border-[var(--sy-border)] shrink-0">
+        <div class="flex items-center gap-3 min-w-0">
+          <img id="chat-conv-opt-pfp" src="${BRAND_FALLBACK_ICON}" alt="" class="w-10 h-10 rounded-full object-cover border border-[var(--sy-border)] shrink-0">
+          <div class="min-w-0">
+            <h3 id="chat-conv-opt-name" class="text-sm font-black truncate">Conversation</h3>
+            <p id="chat-conv-opt-sub" class="text-[11px] text-[var(--sy-text-muted)] font-semibold truncate">Chat options</p>
+          </div>
+        </div>
+        <button type="button" onclick="closeBottomSheet('sheet-chat-conv-options')" aria-label="Close conversation options" class="w-8 h-8 rounded-full hover:bg-[var(--sy-surface-muted)] flex items-center justify-center text-[var(--sy-text-muted)] shrink-0">
+          <i class="fas fa-times text-xs"></i>
+        </button>
+      </div>
+      <div id="chat-conv-options-list" class="overflow-y-auto space-y-2 pr-0.5"></div>
+      <button type="button" onclick="closeBottomSheet('sheet-chat-conv-options')" class="w-full py-3 rounded-xl bg-[var(--sy-surface-muted)] text-xs font-bold shrink-0">Cancel</button>
+    </div>
+  </div>
+
+  <!-- CONFIRMATION BOTTOM SHEET (Replaces window.confirm/alert) -->
+  <div id="sheet-confirm-dialog" data-bottom-sheet class="fixed inset-0 z-[240] bg-black/75 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-sm bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe space-y-4">
+      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab"></div>
+      <div class="space-y-1.5">
+        <h3 id="confirm-sheet-title" class="text-base font-black">Confirm Action</h3>
+        <p id="confirm-sheet-message" class="text-xs text-[var(--sy-text-secondary)] leading-relaxed"></p>
+      </div>
+      <div class="flex gap-2 font-bold">
+        <button id="confirm-sheet-confirm-btn" type="button" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white py-3 rounded-xl text-xs">Confirm</button>
+        <button id="confirm-sheet-cancel-btn" type="button" class="flex-1 bg-[var(--sy-surface-muted)] py-3 rounded-xl text-xs">Cancel</button>
+      </div>
+    </div>
+  </div>
+`;
+}

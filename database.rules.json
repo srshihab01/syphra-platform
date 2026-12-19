@@ -1,0 +1,253 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+
+    "users": {
+      "$uid": {
+        ".read": "auth != null",
+        ".write": "auth != null && (auth.uid == $uid || auth.token.admin === true || (auth.token.email == 'admin@nexgen.com' && auth.token.email_verified == true))",
+        "isVerified": {
+          ".write": "auth != null && (auth.token.admin === true || (auth.token.email == 'admin@nexgen.com' && auth.token.email_verified == true) || (!data.exists() && newData.val() === false))"
+        },
+        "permanentlyDisabled": {
+          ".write": "auth != null && (auth.token.admin === true || (auth.token.email == 'admin@nexgen.com' && auth.token.email_verified == true))"
+        },
+        "blocked_until": {
+          ".write": "auth != null && (auth.token.admin === true || (auth.token.email == 'admin@nexgen.com' && auth.token.email_verified == true))"
+        },
+        "warning": {
+          ".write": "auth != null && (auth.token.admin === true || (auth.token.email == 'admin@nexgen.com' && auth.token.email_verified == true) || (auth.uid == $uid && newData.val() == null))"
+        },
+        "two_factor_pass": {
+          ".read": "auth != null && auth.uid == $uid",
+          ".write": "auth != null && auth.uid == $uid"
+        }
+      }
+    },
+
+    "phone_index": {
+      "$phone": {
+        ".read": "auth != null || !data.exists()",
+        ".write": "auth != null && (newData.val() === auth.uid || newData.val() === null)"
+      }
+    },
+
+    "username_index": {
+      "$uname": {
+        ".read": "auth != null || !data.exists()",
+        ".write": "auth != null && (newData.val() === auth.uid || newData.val() === null)"
+      }
+    },
+
+    "status": {
+      "$uid": {
+        ".read": "auth != null",
+        ".write": "auth != null && auth.uid == $uid"
+      }
+    },
+
+    "broadcast_channel": {
+      ".read": "auth != null",
+      ".write": "auth != null && (auth.token.admin === true || (auth.token.email == 'admin@nexgen.com' && auth.token.email_verified == true))"
+    },
+
+    "system_settings": {
+      ".read": "auth != null",
+      ".write": "auth != null && (auth.token.admin === true || (auth.token.email == 'admin@nexgen.com' && auth.token.email_verified == true))"
+    },
+
+    "blue_tick_requests": {
+      ".indexOn": ["uid", "status", "time"],
+      ".read": "auth != null",
+      "$reqId": {
+        ".write": "auth != null && ((newData.child('uid').val() === auth.uid && newData.child('status').val() === 'pending') || auth.token.admin === true || (auth.token.email == 'admin@nexgen.com' && auth.token.email_verified == true))"
+      }
+    },
+
+    "posts": {
+      ".indexOn": ["time"],
+      ".read": "auth != null",
+      "$authorUid": {
+        ".indexOn": ["time"],
+        ".write": "auth != null && (auth.uid == $authorUid || auth.token.admin === true || (auth.token.email == 'admin@nexgen.com' && auth.token.email_verified == true))"
+      }
+    },
+
+    "post_reactions": {
+      "$postKey": {
+        ".read": "auth != null",
+        "$uid": {
+          ".write": "auth != null && auth.uid == $uid"
+        },
+        ".write": "auth != null && data.exists() && newData.val() == null && $postKey.beginsWith(auth.uid + '_')"
+      }
+    },
+
+    "post_comments": {
+      "$postKey": {
+        ".read": "auth != null",
+        "$commentId": {
+          ".write": "auth != null && (newData.child('uid').val() === auth.uid || data.child('uid').val() === auth.uid || $postKey.beginsWith(auth.uid + '_'))"
+        },
+        ".write": "auth != null && newData.val() == null && $postKey.beginsWith(auth.uid + '_')"
+      }
+    },
+
+    "stories": {
+      ".indexOn": ["time"],
+      ".read": "auth != null",
+      "$authorUid": {
+        ".indexOn": ["time"],
+        "$storyId": {
+          ".write": "auth != null && auth.uid == $authorUid",
+          "views": {
+            "$viewerUid": {
+              ".write": "auth != null && auth.uid == $viewerUid"
+            }
+          },
+          "reactions": {
+            "$viewerUid": {
+              ".write": "auth != null && auth.uid == $viewerUid"
+            }
+          }
+        }
+      }
+    },
+
+    "user_chats": {
+      "$uid": {
+        ".indexOn": ["time"],
+        ".read": "auth != null && auth.uid == $uid",
+        ".write": "auth != null && (auth.uid == $uid || auth.token.admin === true || (auth.token.email == 'admin@nexgen.com' && auth.token.email_verified == true))",
+        "$partnerId": {
+          ".write": "auth != null && (auth.uid == $uid || auth.uid == $partnerId || root.child('groups/' + $partnerId + '/members/' + auth.uid).exists())"
+        }
+      }
+    },
+
+    "chats": {
+      "$chatId": {
+        ".read": "auth != null && ($chatId.contains(auth.uid) || $chatId == 'nexgen_broadcast' || auth.token.admin === true || (auth.token.email == 'admin@nexgen.com' && auth.token.email_verified == true))",
+        "messages": {
+          ".indexOn": ["time"],
+          ".write": "auth != null && ($chatId.contains(auth.uid) || auth.token.admin === true || (auth.token.email == 'admin@nexgen.com' && auth.token.email_verified == true))"
+        },
+        "typing": {
+          "$uid": {
+            ".write": "auth != null && auth.uid == $uid && $chatId.contains(auth.uid)"
+          }
+        }
+      }
+    },
+
+    "groups": {
+      ".read": "auth != null",
+      "$groupId": {
+        ".write": "auth != null && ((!data.exists() && newData.child('members/' + auth.uid).val() === 'admin') || data.child('members/' + auth.uid).exists() || newData.child('members/' + auth.uid).exists() || auth.token.admin === true || (auth.token.email == 'admin@nexgen.com' && auth.token.email_verified == true))",
+        "isVerified": {
+          ".write": "auth != null && (auth.token.admin === true || (auth.token.email == 'admin@nexgen.com' && auth.token.email_verified == true) || (!data.exists() && newData.val() === false))"
+        }
+      }
+    },
+
+    "group_messages": {
+      "$groupId": {
+        ".indexOn": ["time"],
+        ".read": "auth != null && root.child('groups/' + $groupId + '/members/' + auth.uid).exists()",
+        ".write": "auth != null && root.child('groups/' + $groupId + '/members/' + auth.uid).exists()"
+      }
+    },
+
+    "calls": {
+      "$uid": {
+        ".read": "auth != null && auth.uid == $uid",
+        ".write": "auth != null"
+      }
+    },
+
+    "call_history": {
+      "$uid": {
+        ".indexOn": ["time"],
+        ".read": "auth != null && auth.uid == $uid",
+        ".write": "auth != null && auth.uid == $uid"
+      }
+    },
+
+    "blocks": {
+      "$uid": {
+        ".read": "auth != null && (auth.uid == $uid || $uid == auth.uid)",
+        "$targetUid": {
+          ".read": "auth != null && (auth.uid == $uid || auth.uid == $targetUid)",
+          ".write": "auth != null && auth.uid == $uid"
+        }
+      }
+    },
+
+    "followers": {
+      "$targetUid": {
+        ".read": "auth != null",
+        "$followerUid": {
+          ".write": "auth != null && (auth.uid == $followerUid || auth.uid == $targetUid)"
+        }
+      }
+    },
+
+    "follows": {
+      "$uid": {
+        ".read": "auth != null",
+        "$targetUid": {
+          ".write": "auth != null && (auth.uid == $uid || auth.uid == $targetUid)"
+        }
+      }
+    },
+
+    "following": {
+      "$uid": {
+        ".read": "auth != null",
+        "$targetUid": {
+          ".write": "auth != null && (auth.uid == $uid || auth.uid == $targetUid)"
+        }
+      }
+    },
+
+    "pinned_chats": {
+      "$uid": {
+        ".read": "auth != null && auth.uid == $uid",
+        ".write": "auth != null && auth.uid == $uid"
+      }
+    },
+
+    "locked_chats": {
+      "$uid": {
+        ".read": "auth != null && auth.uid == $uid",
+        ".write": "auth != null && auth.uid == $uid"
+      }
+    },
+
+    "user_deleted_chats": {
+      "$uid": {
+        ".read": "auth != null && auth.uid == $uid",
+        ".write": "auth != null && auth.uid == $uid"
+      }
+    },
+
+    "user_deleted_msgs": {
+      "$uid": {
+        ".read": "auth != null && auth.uid == $uid",
+        ".write": "auth != null && auth.uid == $uid"
+      }
+    },
+
+    "user_notifications": {
+      "$uid": {
+        ".indexOn": ["createdAt"],
+        ".read": "auth != null && auth.uid == $uid",
+        ".write": "auth != null && auth.uid == $uid",
+        "$notifId": {
+          ".write": "auth != null && (auth.uid == $uid || (!data.exists() && newData.child('actorUid').val() === auth.uid && newData.child('recipientUid').val() === $uid))"
+        }
+      }
+    }
+  }
+}

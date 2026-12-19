@@ -1,0 +1,1215 @@
+import { get, onValue, push, ref, remove, set, update } from 'firebase/database';
+import { appState, BRAND_FALLBACK_ICON } from '../app/state';
+import { closeBottomSheet, openBottomSheet, registerSheetCloseHandler } from '../components/bottomSheet';
+import { showToast } from '../components/toast';
+import { rtdb } from '../firebase/client';
+import { extractModerationFrames, scheduleThreePassSafetyCheck } from '../moderation/safetyGuard';
+import { syncDrawerProfileCard, switchTab } from '../navigation/navigation';
+import { pushAppNotification } from '../notifications/notifications';
+import { openReportPage } from '../pages/subpages';
+import {
+  canViewerAccessPostVisibility,
+  fetchActiveContactUidSet,
+  getCachedUserProfile,
+  openPostDetail,
+  syncFollowStateAcrossUI,
+} from '../posts/posts';
+import { syncTelegramSettingsOverview } from '../settings/settings';
+import { applyStoryRingToElement } from '../stories/storyRing';
+import type { PostRecord, ProfileVisibility, UserProfile } from '../types/models';
+import {
+  AVATAR_FIXED_SIZE,
+  computeInteractiveCoverCropRect,
+  COVER_FIXED_HEIGHT,
+  COVER_FIXED_WIDTH,
+  prepareFixedCoverImageBlob,
+  renderCroppedAvatarBlob,
+  renderCroppedCoverBlob,
+  uploadMediaFile,
+} from '../utils/media';
+import { requireOnline, runLockedAction } from '../utils/network';
+import { buildAvatarFallback, escapeHtml, getVerifiedBadgeMarkup, linkifyText, sanitizeUrl } from '../utils/sanitize';
+
+let profileViewToken = 0;
+let followsModalToken = 0;
+
+export interface ProfileHooks {
+  onStartChat?: (partnerUid: string, partnerName: string, partnerPfp: string) => void;
+  verifyGroupAdmin?: (groupId: string) => Promise<boolean>;
+  onStoryPosted?: () => Promise<void> | void;
+}
+
+let profileHooks: ProfileHooks = {};
+
+export function configureProfileHooks(hooks: ProfileHooks): void {
+  profileHooks = { ...profileHooks, ...hooks };
+}
+
+export function loadMyProfile(): void {
+  const user = appState.myData;
+  if (!user) return;
+
+  const safePfp = sanitizeUrl(user.pfp, buildAvatarFallback(user.name));
+  const nameEl = document.getElementById('prof-name');
+  const usernameEl = document.getElementById('prof-username');
+  const bioEl = document.getElementById('prof-bio');
+  const phoneEl = document.getElementById('prof-phone');
+  const emailEl = document.getElementById('prof-email');
+  const imgEl = document.getElementById('prof-img') as HTMLImageElement | null;
+
+  if (nameEl) {
+    nameEl.innerHTML = `${escapeHtml(user.name)}${user.isVerified ? getVerifiedBadgeMarkup(18) : ''}`;
+  }
+  if (usernameEl) usernameEl.textContent = `@${user.username}`;
+  if (bioEl) bioEl.innerHTML = user.bio ? linkifyText(user.bio) : 'No bio added yet.';
+  if (phoneEl) phoneEl.textContent = user.phone || 'Not set';
+  if (emailEl) emailEl.textContent = user.email || 'Not set';
+  if (imgEl) imgEl.src = safePfp;
+  applyStoryRingToElement(document.getElementById('prof-img-ring'), user.uid, 'profile');
+  const safeCover = sanitizeUrl(user.coverPhoto);
+  applyCoverPhotoLayout('prof', safeCover);
+  syncTelegramSettingsOverview();
+
+  // Live followers / following counts
+  const unsubFollowing = onValue(ref(rtdb, `follows/${user.uid}`), (snap) => {
+    const count = snap.exists() ? Object.keys(snap.val() || {}).length : 0;
+    const el = document.getElementById('prof-following-count');
+    if (el) el.textContent = String(count);
+  });
+  appState.listeners.register('profile:my-following', unsubFollowing);
+
+  const unsubFollowers = onValue(ref(rtdb, `followers/${user.uid}`), (snap) => {
+    const count = snap.exists() ? Object.keys(snap.val() || {}).length : 0;
+    const el = document.getElementById('prof-followers-count');
+    if (el) el.textContent = String(count);
+  });
+  appState.listeners.register('profile:my-followers', unsubFollowers);
+
+  void loadProfilePosts(user.uid, 'my-posts-grid', 'my-videos-grid', 'prof-posts-count', user);
+}
+
+export function canViewerAccessVisibility(params: {
+  visibility?: ProfileVisibility;
+  isOwner: boolean;
+  isContact: boolean;
+}): boolean {
+  if (params.isOwner) return true;
+  const vis = params.visibility || 'public';
+  if (vis === 'public') return true;
+  if (vis === 'contacts') return params.isContact;
+  return false;
+}
+
+async function checkIsProfileContact(myUid: string | undefined, ownerUid: string): Promise<boolean> {
+  if (!myUid || !ownerUid) return false;
+  if (myUid === ownerUid) return true;
+  try {
+    const chatSnap = await get(ref(rtdb, `user_chats/${myUid}/${ownerUid}`));
+    if (chatSnap.exists()) return true;
+    const ownerFollowsMeSnap = await get(ref(rtdb, `follows/${ownerUid}/${myUid}`));
+    return ownerFollowsMeSnap.exists();
+  } catch {
+    return false;
+  }
+}
+
+async function loadProfilePosts(
+  uid: string,
+  photosGridId: string,
+  videosGridId: string,
+  postsCountId: string,
+  ownerProfile?: UserProfile | null,
+  expectedViewToken?: number,
+): Promise<void> {
+  const photosGrid = document.getElementById(photosGridId);
+  const videosGrid = document.getElementById(videosGridId);
+  const postsCountEl = document.getElementById(postsCountId);
+  if (!photosGrid || !videosGrid) return;
+
+  const isStale = () => expectedViewToken !== undefined && expectedViewToken !== profileViewToken;
+
+  try {
+    const snap = await get(ref(rtdb, `posts/${uid}`));
+    if (isStale()) return;
+
+    const rawMap = snap.exists() ? (snap.val() as Record<string, Partial<PostRecord>>) : {};
+    const entries = Object.entries(rawMap).sort(
+      (a, b) => Number(b[1].time || 0) - Number(a[1].time || 0),
+    );
+
+    const myUid = appState.myData?.uid;
+    const isOwner = Boolean(myUid && myUid === uid);
+    const postsVis: ProfileVisibility = ownerProfile?.postsVisibility || 'public';
+
+    if (!isOwner && postsVis !== 'public') {
+      const isContact = postsVis === 'contacts' ? await checkIsProfileContact(myUid, uid) : false;
+      if (isStale()) return;
+      const allowed = canViewerAccessVisibility({
+        visibility: postsVis,
+        isOwner: false,
+        isContact,
+      });
+      if (!allowed) {
+        if (postsCountEl) postsCountEl.textContent = String(entries.length);
+        const lockedMsg = postsVis === 'private' ? 'Posts are private.' : 'Posts are visible to contacts only.';
+        const lockedMarkup = `
+          <div class="col-span-3 text-center text-slate-400 py-10 space-y-2">
+            <i class="fas fa-lock text-lg"></i>
+            <p class="text-xs font-bold">${escapeHtml(lockedMsg)}</p>
+          </div>`;
+        photosGrid.innerHTML = lockedMarkup;
+        videosGrid.innerHTML = lockedMarkup;
+        return;
+      }
+    }
+
+    const contactSet = !isOwner && myUid ? await fetchActiveContactUidSet(myUid) : new Set<string>();
+    if (isStale()) return;
+
+    const visibleEntries = entries.filter(([, p]) =>
+      isOwner
+        ? true
+        : canViewerAccessPostVisibility(
+            { authorUid: uid, visibility: p.visibility },
+            myUid || '',
+            contactSet,
+          ),
+    );
+
+    if (postsCountEl) postsCountEl.textContent = String(visibleEntries.length);
+
+    if (visibleEntries.length === 0) {
+      photosGrid.innerHTML = `<p class="col-span-3 text-center text-slate-400 text-xs py-8 font-semibold">No photos yet.</p>`;
+      videosGrid.innerHTML = `<p class="col-span-3 text-center text-slate-400 text-xs py-8 font-semibold">No videos yet.</p>`;
+      return;
+    }
+
+    const photos: Array<[string, Partial<PostRecord>]> = [];
+    const videos: Array<[string, Partial<PostRecord>]> = [];
+
+    visibleEntries.forEach(([id, p]) => {
+      const url = sanitizeUrl(p.url);
+      if (!url) return;
+      if (p.type === 'video' || p.type === 'reel') videos.push([id, p]);
+      else photos.push([id, p]);
+    });
+
+    photosGrid.innerHTML = photos.length
+      ? photos
+          .map(
+            ([id, p]) => `
+            <button type="button" onclick="openPostDetail('${escapeHtml(id)}','${escapeHtml(uid)}')" class="aspect-square bg-zinc-950 overflow-hidden rounded-lg">
+              <img src="${escapeHtml(sanitizeUrl(p.url))}" alt="" loading="lazy" class="w-full h-full object-cover">
+            </button>`,
+          )
+          .join('')
+      : `<p class="col-span-3 text-center text-slate-400 text-xs py-8 font-semibold">No photos yet.</p>`;
+
+    videosGrid.innerHTML = videos.length
+      ? videos
+          .map(([id, p]) => {
+            const thumb = sanitizeUrl(p.thumbnail);
+            return `
+              <button type="button" onclick="openPostDetail('${escapeHtml(id)}','${escapeHtml(uid)}')" class="aspect-square bg-zinc-950 overflow-hidden rounded-lg relative flex items-center justify-center">
+                ${thumb ? `<img src="${escapeHtml(thumb)}" alt="" class="w-full h-full object-cover">` : `<video src="${escapeHtml(sanitizeUrl(p.url))}" class="w-full h-full object-cover" muted preload="metadata"></video>`}
+                <span class="absolute top-1.5 right-1.5 text-white drop-shadow text-xs"><i class="fas fa-play"></i></span>
+              </button>`;
+          })
+          .join('')
+      : `<p class="col-span-3 text-center text-slate-400 text-xs py-8 font-semibold">No videos yet.</p>`;
+  } catch (err) {
+    console.warn('Error loading profile posts:', err);
+  }
+}
+
+export function switchProfileSubTab(tab: 'photos' | 'videos' | 'details'): void {
+  const photosBtn = document.getElementById('prof-tab-photos-btn');
+  const videosBtn = document.getElementById('prof-tab-videos-btn');
+  const detailsBtn = document.getElementById('prof-tab-details-btn');
+
+  [photosBtn, videosBtn, detailsBtn].forEach((b) => {
+    b?.classList.remove('border-b-2', 'border-blue-500', 'text-white');
+    b?.classList.add('text-slate-400');
+  });
+
+  const activeBtn = tab === 'photos' ? photosBtn : tab === 'videos' ? videosBtn : detailsBtn;
+  activeBtn?.classList.add('border-b-2', 'border-blue-500', 'text-white');
+  activeBtn?.classList.remove('text-slate-400');
+
+  document.getElementById('prof-photos-section')?.classList.toggle('hidden', tab !== 'photos');
+  document.getElementById('prof-videos-section')?.classList.toggle('hidden', tab !== 'videos');
+  document.getElementById('prof-details-section')?.classList.toggle('hidden', tab !== 'details');
+}
+
+export function switchUpProfileSubTab(tab: 'photos' | 'videos' | 'details'): void {
+  const photosBtn = document.getElementById('up-tab-photos-btn');
+  const videosBtn = document.getElementById('up-tab-videos-btn');
+  const detailsBtn = document.getElementById('up-tab-details-btn');
+
+  [photosBtn, videosBtn, detailsBtn].forEach((b) => {
+    b?.classList.remove('border-b-2', 'border-blue-500');
+    b?.classList.add('text-slate-400');
+  });
+
+  const activeBtn = tab === 'photos' ? photosBtn : tab === 'videos' ? videosBtn : detailsBtn;
+  activeBtn?.classList.add('border-b-2', 'border-blue-500');
+  activeBtn?.classList.remove('text-slate-400');
+
+  document.getElementById('up-photos-section')?.classList.toggle('hidden', tab !== 'photos');
+  document.getElementById('up-videos-section')?.classList.toggle('hidden', tab !== 'videos');
+  document.getElementById('up-details-section')?.classList.toggle('hidden', tab !== 'details');
+}
+
+export function openMyUserProfile(): void {
+  void switchTab('profile');
+}
+
+export function closeUserProfileModal(): void {
+  profileViewToken += 1;
+  document.getElementById('modal-user-profile')?.classList.add('hidden');
+  appState.listeners.unregister('profile:up-following');
+  appState.listeners.unregister('profile:up-followers');
+  appState.listeners.unregister('profile:am-following');
+  appState.viewingProfileUid = null;
+  appState.viewingProfileUserObj = null;
+  applyStoryRingToElement(document.getElementById('up-img-ring'), '', 'profile');
+  const photosGrid = document.getElementById('up-posts-grid');
+  const videosGrid = document.getElementById('up-videos-grid');
+  if (photosGrid) photosGrid.innerHTML = '';
+  if (videosGrid) videosGrid.innerHTML = '';
+}
+
+export async function viewUserProfile(targetUid: string): Promise<void> {
+  const myUid = appState.myData?.uid;
+  if (!targetUid || targetUid === myUid) {
+    openMyUserProfile();
+    return;
+  }
+
+  const token = ++profileViewToken;
+  appState.viewingProfileUid = targetUid;
+  appState.viewingProfileUserObj = null;
+
+  appState.listeners.unregister('profile:up-following');
+  appState.listeners.unregister('profile:up-followers');
+  appState.listeners.unregister('profile:am-following');
+
+  const modal = document.getElementById('modal-user-profile');
+  if (!modal) return;
+
+  const nameEl = document.getElementById('up-name');
+  const userEl = document.getElementById('up-username');
+  const bioEl = document.getElementById('up-bio');
+  const imgEl = document.getElementById('up-img') as HTMLImageElement | null;
+  const phoneEl = document.getElementById('up-phone');
+  const emailEl = document.getElementById('up-email');
+  const channelBtn = document.getElementById('up-channel-btn') as HTMLAnchorElement | null;
+  const followingCountEl = document.getElementById('up-following-count');
+  const followersCountEl = document.getElementById('up-followers-count');
+  const postsCountEl = document.getElementById('up-posts-count');
+  const photosGrid = document.getElementById('up-posts-grid');
+  const videosGrid = document.getElementById('up-videos-grid');
+
+  // Clear previous user's UI immediately to prevent stale-data flash
+  if (nameEl) nameEl.textContent = 'Loading...';
+  if (userEl) userEl.textContent = '@...';
+  if (bioEl) bioEl.textContent = '';
+  if (imgEl) imgEl.src = buildAvatarFallback('User');
+  applyStoryRingToElement(document.getElementById('up-img-ring'), '', 'profile');
+  applyCoverPhotoLayout('up', '');
+  if (phoneEl) phoneEl.textContent = '...';
+  if (emailEl) emailEl.textContent = '...';
+  if (followingCountEl) followingCountEl.textContent = '0';
+  if (followersCountEl) followersCountEl.textContent = '0';
+  if (postsCountEl) postsCountEl.textContent = '0';
+  channelBtn?.classList.add('hidden');
+  if (photosGrid) photosGrid.innerHTML = `<p class="col-span-3 text-center text-slate-400 text-xs py-8 font-semibold">Loading...</p>`;
+  if (videosGrid) videosGrid.innerHTML = `<p class="col-span-3 text-center text-slate-400 text-xs py-8 font-semibold">Loading...</p>`;
+  switchUpProfileSubTab('photos');
+
+  modal.classList.remove('hidden');
+
+  let userObj: UserProfile | null = null;
+  if (targetUid === 'nexgen_broadcast' || targetUid === 'nexgen_officials') {
+    const cfg = appState.broadcastConfig;
+    userObj = {
+      uid: 'nexgen_officials',
+      name: cfg.name,
+      username: cfg.username,
+      bio: cfg.bio,
+      pfp: cfg.pfp || BRAND_FALLBACK_ICON,
+      phone: cfg.phone,
+      email: cfg.email,
+      isVerified: cfg.isVerified,
+      channelLink: cfg.channelLink,
+      joined: Date.now(),
+    };
+  } else {
+    userObj = await getCachedUserProfile(targetUid);
+  }
+
+  if (token !== profileViewToken) return;
+
+  if (!userObj) {
+    showToast('User profile not found.', 'error');
+    closeUserProfileModal();
+    return;
+  }
+
+  appState.viewingProfileUserObj = userObj;
+
+  if (nameEl) {
+    nameEl.innerHTML = `${escapeHtml(userObj.name)}${userObj.isVerified ? getVerifiedBadgeMarkup(18) : ''}`;
+  }
+  if (userEl) userEl.textContent = `@${userObj.username}`;
+  if (bioEl) bioEl.innerHTML = userObj.bio ? linkifyText(userObj.bio) : 'No bio yet.';
+  if (imgEl) imgEl.src = sanitizeUrl(userObj.pfp, buildAvatarFallback(userObj.name));
+  applyStoryRingToElement(document.getElementById('up-img-ring'), userObj.uid, 'profile');
+  const safeCover = sanitizeUrl(userObj.coverPhoto);
+  applyCoverPhotoLayout('up', safeCover);
+  if (phoneEl) phoneEl.textContent = userObj.phone || 'Hidden';
+  if (emailEl) emailEl.textContent = userObj.email || 'Not set';
+
+  if (channelBtn) {
+    const link = sanitizeUrl(userObj.channelLink);
+    channelBtn.classList.toggle('hidden', !link);
+    if (link) channelBtn.href = link;
+  }
+
+  const realUid = userObj.uid;
+  const unsubFollowing = onValue(ref(rtdb, `follows/${realUid}`), (snap) => {
+    if (token !== profileViewToken) return;
+    const el = document.getElementById('up-following-count');
+    if (el) el.textContent = String(snap.exists() ? Object.keys(snap.val() || {}).length : 0);
+  });
+  appState.listeners.register('profile:up-following', unsubFollowing);
+
+  const unsubFollowers = onValue(ref(rtdb, `followers/${realUid}`), (snap) => {
+    if (token !== profileViewToken) return;
+    const el = document.getElementById('up-followers-count');
+    if (el) el.textContent = String(snap.exists() ? Object.keys(snap.val() || {}).length : 0);
+  });
+  appState.listeners.register('profile:up-followers', unsubFollowers);
+
+  if (myUid) {
+    const unsubAmFollowing = onValue(ref(rtdb, `follows/${myUid}/${realUid}`), (snap) => {
+      if (token !== profileViewToken) return;
+      const btn = document.getElementById('up-follow-btn');
+      if (!btn) return;
+      if (snap.exists()) {
+        btn.innerHTML = '<i class="fas fa-user-check text-blue-500"></i> Following';
+        btn.classList.remove('bg-blue-600', 'hover:bg-blue-700', 'text-white');
+        btn.classList.add('bg-[var(--sy-surface)]', 'text-[var(--sy-text)]', 'border', 'border-[var(--sy-border)]');
+      } else {
+        btn.innerHTML = '<i class="fas fa-user-plus"></i> Follow';
+        btn.classList.add('bg-blue-600', 'hover:bg-blue-700', 'text-white');
+        btn.classList.remove('bg-[var(--sy-surface)]', 'text-[var(--sy-text)]', 'border', 'border-[var(--sy-border)]');
+      }
+    });
+    appState.listeners.register('profile:am-following', unsubAmFollowing);
+  }
+
+  void loadProfilePosts(realUid, 'up-posts-grid', 'up-videos-grid', 'up-posts-count', userObj, token);
+}
+
+export async function toggleFollowUser(): Promise<void> {
+  const myUid = appState.myData?.uid;
+  const target = appState.viewingProfileUserObj;
+  if (!myUid || !target) return;
+
+  await runLockedAction(`follow:${target.uid}`, async () => {
+    const followRef = ref(rtdb, `follows/${myUid}/${target.uid}`);
+    const followerRef = ref(rtdb, `followers/${target.uid}/${myUid}`);
+    const snap = await get(followRef);
+    if (snap.exists()) {
+      appState.followingUidSet.delete(target.uid);
+      syncFollowStateAcrossUI(target.uid);
+      await Promise.all([remove(followRef), remove(followerRef)]);
+      showToast(`Unfollowed ${target.name}`, 'info');
+    } else {
+      appState.followingUidSet.add(target.uid);
+      syncFollowStateAcrossUI(target.uid);
+      await Promise.all([set(followRef, true), set(followerRef, true)]);
+      showToast(`Following ${target.name}`, 'success');
+      if (target.uid !== myUid) {
+        void pushAppNotification({
+          recipientUid: target.uid,
+          type: 'follow',
+          title: 'New Follower',
+          body: `${appState.myData?.name || 'Someone'} started following you.`,
+          targetId: myUid,
+        });
+      }
+    }
+  });
+}
+
+export function profileStartChat(): void {
+  const target = appState.viewingProfileUserObj;
+  if (!target) return;
+  closeUserProfileModal();
+  const partnerId = target.uid === 'nexgen_officials' ? 'nexgen_broadcast' : target.uid;
+  profileHooks.onStartChat?.(partnerId, target.name, target.pfp);
+}
+
+export function openReportFromProfile(): void {
+  const target = appState.viewingProfileUserObj;
+  closeUserProfileModal();
+  openReportPage('user', target ? `@${target.username}` : '');
+}
+
+export function openEditInfoModal(): void {
+  const user = appState.myData;
+  if (!user) return;
+  (document.getElementById('edit-name-input') as HTMLInputElement).value = user.name || '';
+  (document.getElementById('edit-username-input') as HTMLInputElement).value = user.username || '';
+  (document.getElementById('edit-bio-input') as HTMLTextAreaElement).value = user.bio || '';
+  (document.getElementById('edit-phone-input') as HTMLInputElement).value = user.phone || '';
+  (document.getElementById('edit-email-input') as HTMLInputElement).value = user.email || '';
+  document.getElementById('edit-username-error')?.classList.add('hidden');
+  document.getElementById('edit-phone-error')?.classList.add('hidden');
+  document.getElementById('edit-email-error')?.classList.add('hidden');
+  openBottomSheet('sheet-edit-info');
+}
+
+export async function saveEditedInfo(): Promise<void> {
+  const user = appState.myData;
+  if (!user) return;
+  if (!requireOnline()) return;
+
+  const name = (document.getElementById('edit-name-input') as HTMLInputElement).value.trim();
+  const username = (document.getElementById('edit-username-input') as HTMLInputElement).value.trim().toLowerCase();
+  const bio = (document.getElementById('edit-bio-input') as HTMLTextAreaElement).value.trim();
+  const phone = (document.getElementById('edit-phone-input') as HTMLInputElement).value.trim();
+  const email = (document.getElementById('edit-email-input') as HTMLInputElement).value.trim().toLowerCase();
+
+  const uErr = document.getElementById('edit-username-error');
+  uErr?.classList.add('hidden');
+
+  if (!name || !username || !/^[a-z0-9_]{3,24}$/.test(username)) {
+    if (uErr) {
+      uErr.textContent = 'Username must be 3-24 characters (letters, numbers, underscores).';
+      uErr.classList.remove('hidden');
+    }
+    return;
+  }
+
+  const now = Date.now();
+  const updates: Record<string, unknown> = {
+    [`users/${user.uid}/name`]: name,
+    [`users/${user.uid}/bio`]: bio,
+  };
+
+  if (username !== user.username) {
+    const cooldownMs = 14 * 24 * 60 * 60 * 1000;
+    if (user.usernameChangedAt && now - user.usernameChangedAt < cooldownMs) {
+      if (uErr) {
+        uErr.textContent = 'Username can only be changed once every 14 days.';
+        uErr.classList.remove('hidden');
+      }
+      return;
+    }
+    const existing = await get(ref(rtdb, `username_index/${username}`));
+    if (existing.exists() && existing.val() !== user.uid) {
+      if (uErr) {
+        uErr.textContent = 'Username already taken.';
+        uErr.classList.remove('hidden');
+      }
+      return;
+    }
+    if (user.username) updates[`username_index/${user.username}`] = null;
+    updates[`username_index/${username}`] = user.uid;
+    updates[`users/${user.uid}/username`] = username;
+    updates[`users/${user.uid}/usernameChangedAt`] = now;
+  }
+
+  if (phone && phone !== user.phone) {
+    updates[`users/${user.uid}/phone`] = phone;
+    updates[`users/${user.uid}/phoneChangedAt`] = now;
+  }
+  if (email !== (user.email || '')) {
+    updates[`users/${user.uid}/email`] = email;
+    updates[`users/${user.uid}/emailChangedAt`] = now;
+  }
+
+  await update(ref(rtdb), updates);
+
+  user.name = name;
+  user.username = username;
+  user.bio = bio;
+  user.phone = phone;
+  user.email = email;
+
+  syncDrawerProfileCard();
+  loadMyProfile();
+  syncTelegramSettingsOverview();
+  closeBottomSheet('sheet-edit-info');
+  showToast('Profile info updated!', 'success');
+}
+
+export async function openMyFollowsModal(mode: 'following' | 'followers', targetUid?: string): Promise<void> {
+  const uid = targetUid || appState.myData?.uid;
+  const myUid = appState.myData?.uid;
+  const titleEl = document.getElementById('my-follows-title');
+  const listEl = document.getElementById('my-follows-list');
+  if (!uid || !titleEl || !listEl) return;
+
+  const token = ++followsModalToken;
+  appState.listeners.unregister('profile:my-follows-modal');
+  registerSheetCloseHandler('sheet-my-follows', () => {
+    followsModalToken += 1;
+    appState.listeners.unregister('profile:my-follows-modal');
+    const l = document.getElementById('my-follows-list');
+    if (l) l.innerHTML = '';
+  });
+
+  titleEl.textContent = mode === 'following' ? 'Following' : 'Followers';
+  listEl.innerHTML = `<p class="text-xs text-[var(--sy-text-muted)] text-center py-6">Loading...</p>`;
+  openBottomSheet('sheet-my-follows');
+
+  // Followers list is always public; Following list respects owner's followingVisibility
+  if (mode === 'following' && uid !== myUid) {
+    const ownerProfile =
+      appState.viewingProfileUserObj?.uid === uid
+        ? appState.viewingProfileUserObj
+        : await getCachedUserProfile(uid);
+    if (token !== followsModalToken) return;
+
+    const vis: ProfileVisibility = ownerProfile?.followingVisibility || 'public';
+    if (vis !== 'public') {
+      const isContact = vis === 'contacts' ? await checkIsProfileContact(myUid, uid) : false;
+      if (token !== followsModalToken) return;
+      const allowed = canViewerAccessVisibility({
+        visibility: vis,
+        isOwner: false,
+        isContact,
+      });
+      if (!allowed) {
+        const msg =
+          vis === 'private'
+            ? 'This following list is private.'
+            : 'Following list is visible to contacts only.';
+        listEl.innerHTML = `
+          <div class="py-10 px-4 text-center space-y-2 text-[var(--sy-text-muted)]">
+            <i class="fas fa-lock text-2xl"></i>
+            <p class="text-xs font-bold">${escapeHtml(msg)}</p>
+          </div>`;
+        return;
+      }
+    }
+  }
+
+  const path = mode === 'following' ? `follows/${uid}` : `followers/${uid}`;
+  const unsub = onValue(ref(rtdb, path), async (snap) => {
+    if (token !== followsModalToken) return;
+    if (!snap.exists()) {
+      listEl.innerHTML = `<p class="text-xs text-[var(--sy-text-muted)] text-center py-6">List is empty.</p>`;
+      return;
+    }
+    const uids = Object.keys(snap.val() || {});
+    const profiles = await Promise.all(uids.map((id) => getCachedUserProfile(id)));
+    if (token !== followsModalToken) return;
+
+    listEl.innerHTML = uids
+      .map((id, i) => {
+        const u = profiles[i];
+        const name = u?.name || 'Syphra User';
+        const avatar = sanitizeUrl(u?.pfp, buildAvatarFallback(name));
+        return `
+          <button type="button" onclick="closeBottomSheet('sheet-my-follows'); viewUserProfile('${escapeHtml(id)}')" class="w-full p-2.5 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] flex items-center gap-3 text-left">
+            <img src="${escapeHtml(avatar)}" alt="" class="w-9 h-9 rounded-full object-cover">
+            <div class="min-w-0">
+              <p class="text-xs font-bold truncate">${escapeHtml(name)}</p>
+              <p class="text-[10px] text-[var(--sy-text-muted)] truncate">@${escapeHtml(u?.username || id.slice(0, 6))}</p>
+            </div>
+          </button>`;
+      })
+      .join('');
+  });
+
+  appState.listeners.register('profile:my-follows-modal', unsub);
+}
+
+export function openBlueTickRequestModal(): void {
+  document.getElementById('chat-dropdown-menu')?.classList.add('hidden');
+  const input = document.getElementById('blue-tick-details-input') as HTMLTextAreaElement | null;
+  if (input) input.value = '';
+  openBottomSheet('sheet-blue-tick-request');
+}
+
+export async function submitBlueTickRequest(): Promise<void> {
+  const user = appState.myData;
+  const details = (document.getElementById('blue-tick-details-input') as HTMLTextAreaElement | null)?.value.trim() ?? '';
+  if (!user || details.length < 8) {
+    showToast('Please provide details explaining your verification eligibility.', 'warning');
+    return;
+  }
+  if (!requireOnline()) return;
+
+  await set(ref(rtdb, `blue_tick_requests/${user.uid}`), {
+    uid: user.uid,
+    name: user.name,
+    username: user.username,
+    details,
+    status: 'pending',
+    time: Date.now(),
+  });
+  closeBottomSheet('sheet-blue-tick-request');
+  showToast('Verification request submitted!', 'success');
+}
+
+interface AvatarCropSessionState {
+  mode: 'user' | 'group';
+  groupId?: string;
+  file: File;
+  objectUrl: string;
+  image: HTMLImageElement;
+  zoom: number;
+  panX: number;
+  panY: number;
+}
+
+let activeAvatarCrop: AvatarCropSessionState | null = null;
+let avatarCropStageBound = false;
+
+function getAvatarCropFrameSize(): number {
+  const frameEl = document.getElementById('avatar-crop-frame');
+  const stageEl = document.getElementById('avatar-crop-stage');
+  return Math.max(180, frameEl?.clientWidth || Math.round((stageEl?.clientWidth || 320) * 0.76));
+}
+
+function updateAvatarCropPreviewTransform(): void {
+  if (!activeAvatarCrop) return;
+  const imgEl = document.getElementById('avatar-crop-img') as HTMLImageElement | null;
+  if (!imgEl) return;
+
+  const frameSize = getAvatarCropFrameSize();
+  const rect = computeInteractiveCoverCropRect({
+    natWidth: activeAvatarCrop.image.naturalWidth || activeAvatarCrop.image.width || AVATAR_FIXED_SIZE,
+    natHeight: activeAvatarCrop.image.naturalHeight || activeAvatarCrop.image.height || AVATAR_FIXED_SIZE,
+    frameWidth: frameSize,
+    frameHeight: frameSize,
+    zoom: activeAvatarCrop.zoom,
+    panX: activeAvatarCrop.panX,
+    panY: activeAvatarCrop.panY,
+  });
+
+  activeAvatarCrop.panX = rect.clampedPanX;
+  activeAvatarCrop.panY = rect.clampedPanY;
+
+  imgEl.style.width = `${rect.dispW}px`;
+  imgEl.style.height = `${rect.dispH}px`;
+  imgEl.style.left = '50%';
+  imgEl.style.top = '50%';
+  imgEl.style.transform = `translate3d(calc(-50% + ${rect.clampedPanX}px), calc(-50% + ${rect.clampedPanY}px), 0)`;
+}
+
+function bindAvatarCropStageDrag(): void {
+  if (avatarCropStageBound) return;
+  const stage = document.getElementById('avatar-crop-stage');
+  if (!stage) return;
+  avatarCropStageBound = true;
+
+  let dragging = false;
+  let lastX = 0;
+  let lastY = 0;
+
+  stage.addEventListener('pointerdown', (ev) => {
+    if (!activeAvatarCrop) return;
+    dragging = true;
+    lastX = ev.clientX;
+    lastY = ev.clientY;
+    stage.classList.add('cursor-grabbing');
+    try {
+      stage.setPointerCapture(ev.pointerId);
+    } catch {
+      // ignore synthetic events
+    }
+  });
+
+  stage.addEventListener('pointermove', (ev) => {
+    if (!dragging || !activeAvatarCrop) return;
+    const dx = ev.clientX - lastX;
+    const dy = ev.clientY - lastY;
+    lastX = ev.clientX;
+    lastY = ev.clientY;
+    activeAvatarCrop.panX += dx;
+    activeAvatarCrop.panY += dy;
+    updateAvatarCropPreviewTransform();
+  });
+
+  const endDrag = () => {
+    if (!dragging) return;
+    dragging = false;
+    stage.classList.remove('cursor-grabbing');
+  };
+
+  stage.addEventListener('pointerup', endDrag);
+  stage.addEventListener('pointercancel', endDrag);
+}
+
+export function onAvatarCropZoomChange(value: string): void {
+  if (!activeAvatarCrop) return;
+  const parsed = Number(value);
+  activeAvatarCrop.zoom = Number.isFinite(parsed) ? Math.min(3.5, Math.max(1, parsed)) : 1;
+  updateAvatarCropPreviewTransform();
+}
+
+export function closeAvatarCropModal(): void {
+  document.getElementById('modal-avatar-crop')?.classList.add('hidden');
+  if (activeAvatarCrop) {
+    URL.revokeObjectURL(activeAvatarCrop.objectUrl);
+    activeAvatarCrop = null;
+  }
+  const imgEl = document.getElementById('avatar-crop-img') as HTMLImageElement | null;
+  if (imgEl) imgEl.src = '';
+}
+
+export async function openAvatarCropModal(
+  file: File,
+  opts: { mode: 'user' | 'group'; groupId?: string },
+): Promise<void> {
+  const modal = document.getElementById('modal-avatar-crop');
+  const imgEl = document.getElementById('avatar-crop-img') as HTMLImageElement | null;
+  const zoomInput = document.getElementById('avatar-crop-zoom') as HTMLInputElement | null;
+  const storyRow = document.getElementById('avatar-crop-story-row');
+  const storyCheckbox = document.getElementById('avatar-crop-post-story') as HTMLInputElement | null;
+  const titleEl = document.getElementById('avatar-crop-title');
+  if (!modal || !imgEl) return;
+
+  if (activeAvatarCrop) {
+    URL.revokeObjectURL(activeAvatarCrop.objectUrl);
+    activeAvatarCrop = null;
+  }
+
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const loadedImg = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Invalid image file.'));
+      el.src = objectUrl;
+    });
+
+    activeAvatarCrop = {
+      mode: opts.mode,
+      groupId: opts.groupId,
+      file,
+      objectUrl,
+      image: loadedImg,
+      zoom: 1,
+      panX: 0,
+      panY: 0,
+    };
+
+    if (titleEl) titleEl.textContent = 'Crop';
+    if (zoomInput) zoomInput.value = '1';
+    if (storyCheckbox) storyCheckbox.checked = false;
+    storyRow?.classList.toggle('hidden', opts.mode !== 'user');
+    imgEl.src = objectUrl;
+    modal.classList.remove('hidden');
+    bindAvatarCropStageDrag();
+    requestAnimationFrame(() => updateAvatarCropPreviewTransform());
+  } catch (err) {
+    URL.revokeObjectURL(objectUrl);
+    showToast(err instanceof Error ? err.message : 'Unable to open crop preview.', 'error');
+  }
+}
+
+export async function saveCroppedAvatarPhoto(): Promise<void> {
+  const session = activeAvatarCrop;
+  const user = appState.myData;
+  if (!session || !user) return;
+  if (!requireOnline()) return;
+
+  const postToStory =
+    session.mode === 'user' &&
+    Boolean((document.getElementById('avatar-crop-post-story') as HTMLInputElement | null)?.checked);
+
+  await runLockedAction(`avatar:crop:${session.mode}:${session.groupId || user.uid}`, async () => {
+    const saveBtn = document.getElementById('btn-avatar-crop-save') as HTMLButtonElement | null;
+    const overlay = document.getElementById('upload-progress-overlay');
+    if (saveBtn) saveBtn.disabled = true;
+    overlay?.classList.remove('hidden');
+
+    try {
+      const frameSize = getAvatarCropFrameSize();
+      let croppedBlob: Blob;
+      try {
+        croppedBlob = await renderCroppedAvatarBlob({
+          image: session.image,
+          frameSize,
+          zoom: session.zoom,
+          panX: session.panX,
+          panY: session.panY,
+          targetSize: AVATAR_FIXED_SIZE,
+        });
+      } catch {
+        croppedBlob = session.file;
+      }
+
+      const sampledFramesPromise = extractModerationFrames(croppedBlob, 'image').catch(() => [] as string[]);
+
+      if (session.mode === 'group') {
+        const groupId = session.groupId || appState.activeGroupId;
+        if (!groupId) throw new Error('Group not selected.');
+        if (profileHooks.verifyGroupAdmin) {
+          const allowed = await profileHooks.verifyGroupAdmin(groupId);
+          if (!allowed) throw new Error('Group admin permissions required.');
+        }
+        const uploaded = await uploadMediaFile(croppedBlob, 'image', {
+          folder: 'syphra/groups',
+          skipImageResize: true,
+        });
+        await update(ref(rtdb, `groups/${groupId}`), { pfp: uploaded.url });
+        const sampledFrames = await sampledFramesPromise;
+        closeAvatarCropModal();
+        showToast('Group avatar updated!', 'success');
+        void pushAppNotification({
+          recipientUid: user.uid,
+          type: 'system',
+          title: 'Group Photo Updated',
+          body: 'Your cropped group photo has been saved.',
+          targetId: groupId,
+        });
+        void scheduleThreePassSafetyCheck({
+          kind: 'group',
+          uid: user.uid,
+          itemId: groupId,
+          mediaType: 'image',
+          mediaUrl: uploaded.url,
+          sampledFrames,
+        });
+      } else {
+        const uploaded = await uploadMediaFile(croppedBlob, 'image', {
+          folder: 'syphra/avatars',
+          skipImageResize: true,
+        });
+        await update(ref(rtdb, `users/${user.uid}`), { pfp: uploaded.url });
+        user.pfp = uploaded.url;
+
+        let createdStoryKey = '';
+        if (postToStory) {
+          const storyRef = push(ref(rtdb, `stories/${user.uid}`));
+          createdStoryKey = storyRef.key || '';
+          await set(storyRef, {
+            url: uploaded.url,
+            type: 'image',
+            musicUrl: '',
+            caption: 'Updated profile photo',
+            durationSec: 15,
+            time: Date.now(),
+          });
+        }
+
+        const sampledFrames = await sampledFramesPromise;
+        closeAvatarCropModal();
+        loadMyProfile();
+        syncDrawerProfileCard();
+        syncTelegramSettingsOverview();
+        const homeSmall = document.getElementById('home-small-pfp') as HTMLImageElement | null;
+        if (homeSmall) homeSmall.src = uploaded.url;
+        const navImg = document.getElementById('nav-profile-img') as HTMLImageElement | null;
+        if (navImg) navImg.src = uploaded.url;
+        if (postToStory) {
+          void profileHooks.onStoryPosted?.();
+        }
+        showToast(postToStory ? 'Profile photo updated & shared to Story!' : 'Profile photo updated!', 'success');
+        void pushAppNotification({
+          recipientUid: user.uid,
+          type: 'system',
+          title: 'Profile Photo Updated',
+          body: postToStory ? 'Your new photo was saved and shared to Story.' : 'Your cropped profile photo has been saved.',
+          targetId: user.uid,
+        });
+        void scheduleThreePassSafetyCheck({
+          kind: 'profile',
+          uid: user.uid,
+          itemId: user.uid,
+          mediaType: 'image',
+          mediaUrl: uploaded.url,
+          sampledFrames,
+          onFlagged: async () => {
+            if (createdStoryKey) {
+              await remove(ref(rtdb, `stories/${user.uid}/${createdStoryKey}`)).catch(() => undefined);
+              void profileHooks.onStoryPosted?.();
+            }
+            loadMyProfile();
+            syncDrawerProfileCard();
+            syncTelegramSettingsOverview();
+          },
+        });
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to save cropped photo.', 'error');
+    } finally {
+      if (saveBtn) saveBtn.disabled = false;
+      overlay?.classList.add('hidden');
+    }
+  });
+}
+
+export function setupPfpUploadHandler(): void {
+  const pfpInput = document.getElementById('pfp-file-input') as HTMLInputElement | null;
+  pfpInput?.addEventListener('change', (ev) => {
+    const file = (ev.target as HTMLInputElement).files?.[0];
+    pfpInput.value = '';
+    if (!file || !appState.myData) return;
+    if (!requireOnline()) return;
+    void openAvatarCropModal(file, { mode: 'user' });
+  });
+}
+
+export function applyCoverPhotoLayout(prefix: 'prof' | 'up', safeCover: string): void {
+  const wrap = document.getElementById(`${prefix}-cover-wrap`);
+  const img = document.getElementById(`${prefix}-cover-img`) as HTMLImageElement | null;
+  const blur = document.getElementById(`${prefix}-cover-blur`);
+  const grad = document.getElementById(`${prefix}-cover-grad`);
+  const inner = document.getElementById(`${prefix}-header-inner`);
+  const infoCol = document.getElementById(`${prefix}-info-col`);
+
+  const hasCover = Boolean(safeCover);
+  if (img) {
+    if (img.getAttribute('src') !== safeCover) {
+      img.src = safeCover;
+    }
+    img.classList.toggle('hidden', !hasCover);
+  }
+  blur?.classList.toggle('hidden', !hasCover);
+  grad?.classList.toggle('hidden', !hasCover);
+
+  if (wrap) {
+    wrap.classList.toggle('h-40', hasCover);
+    wrap.classList.toggle('sm:h-44', hasCover);
+    wrap.classList.toggle('h-14', !hasCover);
+  }
+  if (inner) {
+    inner.classList.toggle('-mt-16', hasCover);
+    inner.classList.toggle('mt-0', !hasCover);
+  }
+  if (infoCol) {
+    infoCol.classList.remove('pt-2');
+    infoCol.classList.add('pt-1');
+  }
+}
+
+interface CoverCropSessionState {
+  file: File;
+  objectUrl: string;
+  image: HTMLImageElement;
+  zoom: number;
+  panX: number;
+  panY: number;
+}
+
+let activeCoverCrop: CoverCropSessionState | null = null;
+let coverCropStageBound = false;
+
+function getCoverCropFrameMetrics(): { frameW: number; frameH: number } {
+  const frameEl = document.getElementById('cover-crop-frame');
+  const stageEl = document.getElementById('cover-crop-stage');
+  const frameW = Math.max(240, frameEl?.clientWidth || stageEl?.clientWidth || 320);
+  const frameH = Math.max(72, frameEl?.clientHeight || Math.round(frameW * (COVER_FIXED_HEIGHT / COVER_FIXED_WIDTH)));
+  return { frameW, frameH };
+}
+
+function updateCoverCropPreviewTransform(): void {
+  if (!activeCoverCrop) return;
+  const imgEl = document.getElementById('cover-crop-img') as HTMLImageElement | null;
+  if (!imgEl) return;
+
+  const { frameW, frameH } = getCoverCropFrameMetrics();
+  const rect = computeInteractiveCoverCropRect({
+    natWidth: activeCoverCrop.image.naturalWidth || activeCoverCrop.image.width || COVER_FIXED_WIDTH,
+    natHeight: activeCoverCrop.image.naturalHeight || activeCoverCrop.image.height || COVER_FIXED_HEIGHT,
+    frameWidth: frameW,
+    frameHeight: frameH,
+    zoom: activeCoverCrop.zoom,
+    panX: activeCoverCrop.panX,
+    panY: activeCoverCrop.panY,
+  });
+
+  activeCoverCrop.panX = rect.clampedPanX;
+  activeCoverCrop.panY = rect.clampedPanY;
+
+  imgEl.style.width = `${rect.dispW}px`;
+  imgEl.style.height = `${rect.dispH}px`;
+  imgEl.style.left = '50%';
+  imgEl.style.top = '50%';
+  imgEl.style.transform = `translate3d(calc(-50% + ${rect.clampedPanX}px), calc(-50% + ${rect.clampedPanY}px), 0)`;
+}
+
+function bindCoverCropStageDrag(): void {
+  if (coverCropStageBound) return;
+  const stage = document.getElementById('cover-crop-stage');
+  if (!stage) return;
+  coverCropStageBound = true;
+
+  let dragging = false;
+  let lastX = 0;
+  let lastY = 0;
+
+  stage.addEventListener('pointerdown', (ev) => {
+    if (!activeCoverCrop) return;
+    dragging = true;
+    lastX = ev.clientX;
+    lastY = ev.clientY;
+    stage.classList.add('cursor-grabbing');
+    try {
+      stage.setPointerCapture(ev.pointerId);
+    } catch {
+      // ignore synthetic events
+    }
+  });
+
+  stage.addEventListener('pointermove', (ev) => {
+    if (!dragging || !activeCoverCrop) return;
+    const dx = ev.clientX - lastX;
+    const dy = ev.clientY - lastY;
+    lastX = ev.clientX;
+    lastY = ev.clientY;
+    activeCoverCrop.panX += dx;
+    activeCoverCrop.panY += dy;
+    updateCoverCropPreviewTransform();
+  });
+
+  const endDrag = () => {
+    if (!dragging) return;
+    dragging = false;
+    stage.classList.remove('cursor-grabbing');
+  };
+
+  stage.addEventListener('pointerup', endDrag);
+  stage.addEventListener('pointercancel', endDrag);
+}
+
+export function onCoverCropZoomChange(value: string): void {
+  if (!activeCoverCrop) return;
+  const parsed = Number(value);
+  activeCoverCrop.zoom = Number.isFinite(parsed) ? Math.min(3, Math.max(1, parsed)) : 1;
+  updateCoverCropPreviewTransform();
+}
+
+export function closeCoverCropModal(): void {
+  document.getElementById('modal-cover-crop')?.classList.add('hidden');
+  if (activeCoverCrop) {
+    URL.revokeObjectURL(activeCoverCrop.objectUrl);
+    activeCoverCrop = null;
+  }
+  const imgEl = document.getElementById('cover-crop-img') as HTMLImageElement | null;
+  if (imgEl) imgEl.src = '';
+}
+
+export async function openCoverCropModal(file: File): Promise<void> {
+  const modal = document.getElementById('modal-cover-crop');
+  const imgEl = document.getElementById('cover-crop-img') as HTMLImageElement | null;
+  const zoomInput = document.getElementById('cover-crop-zoom') as HTMLInputElement | null;
+  if (!modal || !imgEl) return;
+
+  if (activeCoverCrop) {
+    URL.revokeObjectURL(activeCoverCrop.objectUrl);
+    activeCoverCrop = null;
+  }
+
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const loadedImg = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Invalid cover image file.'));
+      el.src = objectUrl;
+    });
+
+    activeCoverCrop = {
+      file,
+      objectUrl,
+      image: loadedImg,
+      zoom: 1,
+      panX: 0,
+      panY: 0,
+    };
+    if (zoomInput) zoomInput.value = '1';
+    imgEl.src = objectUrl;
+    modal.classList.remove('hidden');
+    bindCoverCropStageDrag();
+    requestAnimationFrame(() => updateCoverCropPreviewTransform());
+  } catch (err) {
+    URL.revokeObjectURL(objectUrl);
+    showToast(err instanceof Error ? err.message : 'Unable to open cover preview.', 'error');
+  }
+}
+
+export async function saveCroppedCoverPhoto(): Promise<void> {
+  const user = appState.myData;
+  const session = activeCoverCrop;
+  if (!user || !session) return;
+  if (!requireOnline()) return;
+
+  await runLockedAction('profile:upload-cover', async () => {
+    const saveBtn = document.getElementById('btn-cover-crop-save') as HTMLButtonElement | null;
+    const overlay = document.getElementById('upload-progress-overlay');
+    if (saveBtn) saveBtn.disabled = true;
+    overlay?.classList.remove('hidden');
+
+    try {
+      const { frameW, frameH } = getCoverCropFrameMetrics();
+      let fixedCoverBlob: Blob;
+      try {
+        fixedCoverBlob = await renderCroppedCoverBlob({
+          image: session.image,
+          frameWidth: frameW,
+          frameHeight: frameH,
+          zoom: session.zoom,
+          panX: session.panX,
+          panY: session.panY,
+          targetWidth: COVER_FIXED_WIDTH,
+          targetHeight: COVER_FIXED_HEIGHT,
+        });
+      } catch {
+        fixedCoverBlob = await prepareFixedCoverImageBlob(session.file);
+      }
+
+      const sampledFramesPromise = extractModerationFrames(fixedCoverBlob, 'image').catch(() => [] as string[]);
+      const uploaded = await uploadMediaFile(fixedCoverBlob, 'image', {
+        folder: 'syphra/covers',
+        skipImageResize: true,
+      });
+      await update(ref(rtdb, `users/${user.uid}`), { coverPhoto: uploaded.url });
+      user.coverPhoto = uploaded.url;
+      const sampledFrames = await sampledFramesPromise;
+      closeCoverCropModal();
+      loadMyProfile();
+      showToast('Cover photo updated!', 'success');
+      void scheduleThreePassSafetyCheck({
+        kind: 'cover',
+        uid: user.uid,
+        itemId: user.uid,
+        mediaType: 'image',
+        mediaUrl: uploaded.url,
+        sampledFrames,
+        onFlagged: () => {
+          if (appState.myData) appState.myData.coverPhoto = '';
+          loadMyProfile();
+        },
+      });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to upload cover photo.', 'error');
+    } finally {
+      if (saveBtn) saveBtn.disabled = false;
+      overlay?.classList.add('hidden');
+    }
+  });
+}
+
+export function setupCoverUploadHandler(): void {
+  const coverInput = document.getElementById('cover-file-input') as HTMLInputElement | null;
+  coverInput?.addEventListener('change', (ev) => {
+    const file = (ev.target as HTMLInputElement).files?.[0];
+    coverInput.value = '';
+    if (!file) return;
+    if (!requireOnline()) return;
+    void openCoverCropModal(file);
+  });
+}
+
+export { openPostDetail };

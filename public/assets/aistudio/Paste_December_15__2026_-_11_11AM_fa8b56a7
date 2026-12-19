@@ -1,0 +1,1053 @@
+MASTER PROMPT — SYPHRA
+
+COMPLETE SELECTIVE UI/UX REDESIGN, TYPESCRIPT MODERNIZATION, FIREBASE SPARK OPTIMIZATION, SECURITY HARDENING & PERFORMANCE ENGINEERING
+
+ROLE & RESPONSIBILITY
+
+Act as a Principal Software Architect, Senior TypeScript Engineer, Senior Full-Stack Developer, Firebase Security Architect, Backend Engineer, Performance Engineer, and Professional UI/UX Designer.
+
+Your mission is to audit, modernize, secure, optimize, and selectively redesign my existing Syphra Private Messenger project.
+
+Work with professional software engineering standards, production-oriented architecture, strong security practices, and maintainable TypeScript code.
+
+This is an existing application improvement project, NOT a complete rebuild.
+
+Your highest priorities are:
+
+1. Preserve all existing working functionality.
+2. Preserve existing user data and database compatibility.
+3. Modernize the codebase using TypeScript.
+4. Improve security without breaking existing functionality.
+5. Redesign only the specifically approved UI components.
+6. Optimize the application for Android mobile devices.
+7. Keep the backend compatible with the Firebase Spark free plan.
+8. Deliver a complete, tested, deployable project.
+
+---
+
+1. COMPLETE PROJECT AUDIT — BEFORE IMPLEMENTATION
+
+Before changing any code, thoroughly inspect the entire uploaded project ZIP.
+
+You must:
+
+1. Extract the complete project.
+2. Inspect every file and directory.
+3. Read the existing source code.
+4. Identify the existing application architecture.
+5. Identify all dependencies and libraries.
+6. Identify every existing button, event handler, navigation item, popup, modal, page, and interactive feature.
+7. Understand the current Firebase implementation.
+8. Inspect existing Realtime Database and Firestore operations.
+9. Identify existing media upload and storage dependencies.
+10. Inspect the existing Netlify configuration and backend functions.
+11. Identify security vulnerabilities.
+12. Identify performance bottlenecks.
+13. Identify duplicated code and architectural problems.
+14. Determine which changes can safely be implemented without breaking existing functionality.
+
+Do not begin implementation before completing the audit.
+
+Required Audit Deliverables
+
+Provide:
+
+- Complete project architecture report.
+- File and directory inventory.
+- Existing feature inventory.
+- Database architecture report.
+- Authentication and authorization analysis.
+- Security vulnerability report.
+- Performance analysis.
+- Existing UI/UX analysis.
+- Media storage dependency report.
+- File-by-file modification plan.
+- Migration and compatibility risks.
+- Recommended implementation architecture.
+
+After the audit, present the implementation plan and wait for my approval before making major changes.
+
+Do not pretend to have inspected files that you have not actually opened.
+
+---
+
+2. NON-NEGOTIABLE RULE — PRESERVE EXISTING FUNCTIONALITY
+
+This project must be improved, not unnecessarily replaced.
+
+Preserve all existing working features, including:
+
+- User registration and authentication.
+- User profiles and profile editing.
+- Stories and story viewing.
+- Background music and audio functionality.
+- Vertical swipe navigation.
+- Home feed and posts.
+- Reels and video playback.
+- Private messaging.
+- Group messaging.
+- Voice messages and waveform visualization.
+- Image and video messages.
+- Message reactions.
+- Reply and forwarding.
+- Delete for me.
+- Delete for everyone.
+- Message timestamps.
+- Delivery and read status.
+- Chat wallpapers and themes.
+- Group administration.
+- User blocking and reporting.
+- Notifications.
+- Existing calls and call-related functionality.
+- Admin controls.
+- Verification systems.
+- Warnings and strikes.
+- Suspensions and account restrictions.
+- Existing full-page subpages.
+- Existing light and dark themes.
+
+Do not remove, disable, replace with fake functionality, or silently simplify any working feature.
+
+If a feature depends on an external service that is incompatible with the new free-plan restrictions, identify the dependency and propose a compatible solution before changing it.
+
+---
+
+3. TECHNOLOGY STACK & ARCHITECTURE
+
+Use TypeScript as the primary language for new and refactored code.
+
+Preferred technologies:
+
+- TypeScript.
+- Modern JavaScript.
+- HTML5.
+- CSS3.
+- Firebase Realtime Database.
+- Cloud Firestore.
+- Firebase Authentication, only if already used by the existing project.
+- Firebase Admin SDK for appropriate server-side operations.
+- Netlify Functions.
+- Node.js.
+
+Framework Requirements
+
+Do not automatically introduce:
+
+- React.
+- Next.js.
+- Vue.
+- Angular.
+- Another unnecessary framework.
+
+First inspect the existing application.
+
+Prefer gradual modernization over a complete framework migration.
+
+Use strict TypeScript settings where practical.
+
+Implement:
+
+- Clear module boundaries.
+- Reusable services.
+- Strong type definitions.
+- Centralized error handling.
+- Input validation.
+- Consistent naming conventions.
+- Maintainable interfaces.
+- Secure API abstractions.
+- Proper dependency management.
+
+Do not introduce unnecessary dependencies.
+
+---
+
+4. STRICT FIREBASE SPARK FREE-PLAN REQUIREMENTS
+
+<IMPORTANT: THIS SECTION OVERRIDES ANY CONFLICTING DATABASE OR STORAGE INSTRUCTION ELSEWHERE IN THIS PROMPT.>
+
+The application must be designed around the Firebase Spark (No-cost) plan.
+
+My goal is to operate Syphra without upgrading to a paid Firebase plan.
+
+Approved Firebase Database Services
+
+Use ONLY these two Firebase database services:
+
+1. Firebase Realtime Database.
+2. Cloud Firestore.
+
+Both must remain the application's only database systems.
+
+Strictly Prohibited
+
+Do not introduce:
+
+- Supabase.
+- MongoDB.
+- PostgreSQL.
+- MySQL.
+- Another external database.
+- Firebase Storage as a new storage dependency.
+- Paid Firebase services.
+- Paid Google Cloud infrastructure.
+- Firebase Cloud Functions.
+- Other paid serverless infrastructure.
+- A requirement to upgrade to the Firebase Blaze plan.
+
+Do not silently introduce a service that requires billing.
+
+Firebase Authentication
+
+If Firebase Authentication is already used by the existing application, preserve it where necessary for compatibility.
+
+Firebase Authentication is an identity service, not an additional database.
+
+Do not replace the existing authentication system without first presenting the security implications and receiving approval.
+
+Firebase Realtime Database Responsibilities
+
+Use Realtime Database for suitable real-time information, including:
+
+- Online presence.
+- Last active status.
+- Typing indicators.
+- Call signaling.
+- Lightweight real-time communication data.
+- Unread indicators where appropriate.
+- Other suitable real-time state.
+
+Cloud Firestore Responsibilities
+
+Use Cloud Firestore for structured application information, including:
+
+- Public user profiles.
+- User settings.
+- Posts.
+- Reels metadata.
+- Comments.
+- Reactions.
+- Follows.
+- Groups.
+- Notifications.
+- Reports.
+- Verification requests.
+- Other structured application records.
+
+Chat messages may use the database that best fits the existing implementation and real-time requirements.
+
+Do not duplicate the same information unnecessarily across both databases.
+
+Firebase Admin SDK
+
+Firebase Admin SDK may be used only on the server side.
+
+Use appropriate server credentials and Netlify environment variables.
+
+Never expose service account credentials or private keys in frontend code.
+
+Do not assume Admin SDK operations are automatically free. Verify compatibility with the Firebase Spark plan and the project's actual configuration.
+
+Firebase Quota Optimization
+
+Design the application to minimize:
+
+- Database reads.
+- Database writes.
+- Database downloads.
+- Unnecessary listeners.
+- Repeated queries.
+- Full-tree downloads.
+- Duplicate requests.
+- Unnecessary polling.
+
+Use:
+
+- Pagination.
+- Efficient queries.
+- Listener cleanup.
+- Data caching.
+- Debounced search.
+- Optimized real-time subscriptions.
+
+Check the current official Spark-plan quotas rather than hardcoding outdated quota assumptions.
+
+Implement graceful quota-exceeded handling.
+
+Never automatically upgrade the project or enable paid billing.
+
+---
+
+5. MEDIA STORAGE — STRICT RESTRICTIONS
+
+Do not introduce Firebase Storage as a new dependency.
+
+Do not store large images, videos, or audio files as Base64 inside Realtime Database or Firestore.
+
+First inspect the existing media storage architecture.
+
+If existing media features depend on Firebase Storage:
+
+1. Identify every affected feature.
+2. Explain the existing dependency.
+3. Explain the compatibility problem.
+4. Propose suitable no-cost alternatives.
+5. Estimate relevant limitations and restrictions.
+6. Wait for my approval before migrating.
+
+Do not remove existing media functionality.
+
+Do not silently migrate user-uploaded files.
+
+Do not create fake upload functionality.
+
+Until an alternative storage solution is explicitly approved, preserve the existing implementation and document its dependency.
+
+---
+
+6. VISUAL REFERENCE IMAGES — FOLLOW THE ATTACHED SCREENSHOTS
+
+The three attached screenshots are explicit visual references.
+
+Use them as the primary reference for the redesigned navigation drawer, social media section, pinned profile card, and floating bottom navigation.
+
+Match their:
+
+- Layout.
+- Spacing.
+- Proportions.
+- Dark visual appearance.
+- Circular social buttons.
+- Rounded profile card.
+- Active navigation pill.
+- Separate circular plus button.
+- Mobile responsiveness.
+
+Maintain Syphra's own branding.
+
+Do not create an unrelated generic design.
+
+A. Navigation Drawer
+
+Create a modern, full-height, mobile-friendly left-side drawer.
+
+Drawer Header
+
+Display:
+
+- Syphra brand image from "./assets/brand.png".
+- Application name: Syphra.
+- Subtitle: PRIVATE MESSENGER.
+- Circular theme toggle button on the right.
+- Clean divider below the header.
+
+The drawer header must retain the brand image.
+
+Navigation Items
+
+Main navigation:
+
+- Home.
+- Chats.
+- Reels.
+- Notifications.
+
+Account and assistance:
+
+- Settings.
+- Support.
+- Report.
+
+Company and legal:
+
+- About Us.
+- Contact Us.
+- Disclaimer.
+- Privacy Policy.
+- Terms & Conditions.
+
+Use recognizable outline icons and consistent spacing.
+
+Use small uppercase section headings.
+
+Follow Us Section
+
+Create a dedicated social media section.
+
+Include:
+
+- Facebook.
+- Telegram.
+- YouTube.
+- WhatsApp.
+- Instagram.
+
+Requirements:
+
+- Recognizable icons.
+- Circular backgrounds.
+- Subtle borders.
+- Touch feedback.
+- Configurable URLs.
+- Working external links.
+
+Do not use incorrect or unrelated icons.
+
+Pinned Profile Card
+
+At the bottom of the drawer, create a profile card matching the second screenshot.
+
+Display:
+
+- Authenticated user's avatar.
+- Online status indicator.
+- Display name.
+- Genuine verification badge.
+- Username.
+
+Requirements:
+
+- Load real user information.
+- Keep the card pinned to the bottom.
+- Allow the navigation area to scroll independently.
+- Respect Android safe-area insets.
+- Avoid overlapping system navigation.
+- Open the existing profile page when tapped.
+
+Drawer Interaction
+
+- Open from the hamburger button.
+- Close using outside-tap interaction.
+- Support Android back-button behavior.
+- Prevent background scrolling when open.
+- Use lightweight transitions.
+- Maintain correct overlay and z-index behavior.
+- Support keyboard accessibility.
+
+B. Floating Bottom Navigation
+
+Follow the third screenshot.
+
+Create a floating pill-shaped navigation bar.
+
+Items:
+
+1. Home.
+2. Chats.
+3. Reels.
+4. Profile.
+
+Add a separate circular blue plus button beside the pill.
+
+Requirements:
+
+- Active item uses a blue highlighted pill.
+- Inactive items use outline icons.
+- Profile displays the real authenticated user's avatar.
+- Active item displays its label where appropriate.
+- Smooth active-state transitions.
+- Compact mobile layout.
+- Android safe-area support.
+- No horizontal overflow.
+- No overlap with chat controls or calls.
+- Correct behavior when the keyboard is open.
+- Separate plus button for post creation.
+
+The plus button must open the actual post creation interface.
+
+Do not create duplicate navigation systems.
+
+C. Main Header
+
+Create a clean main header.
+
+Order:
+
+1. Hamburger.
+2. Syphra text.
+3. Plus button where appropriate.
+4. Search.
+5. Notifications.
+
+The main header must display Syphra text without the brand image.
+
+The drawer header must retain the brand image.
+
+Do not confuse these two components.
+
+---
+
+7. TOAST NOTIFICATION REDESIGN
+
+Modernize the existing toast system.
+
+Requirements:
+
+- Only one toast visible at a time.
+- Queue additional notifications.
+- Never stack notifications vertically.
+- Automatically show the next queued notification.
+- Support success, error, warning, and information.
+- Prevent unnecessary duplicates.
+- Smooth lightweight transitions.
+- Mobile safe-area support.
+- Avoid blocking important interactions.
+
+Create one centralized notification manager.
+
+Do not create multiple competing notification systems.
+
+---
+
+8. POST CREATION INTERFACE
+
+Create a modern post creation interface inspired by familiar social publishing layouts without copying proprietary branding.
+
+Support:
+
+- Text posts.
+- Captions.
+- Image posts.
+- Video posts.
+- Reels creation where supported.
+- Media previews.
+- Upload progress.
+- Cancel and remove media.
+- Publish action.
+- Upload error handling.
+
+Preserve existing post creation functionality.
+
+Do not introduce a new media storage provider without approval.
+
+Do not store large media files as Base64 in either database.
+
+---
+
+9. FEED POST CARD REDESIGN
+
+Modernize the feed post cards.
+
+Support:
+
+- User avatar.
+- Display name.
+- Genuine verification badge.
+- Username.
+- Timestamp.
+- Caption.
+- Text content.
+- Image and video content.
+- Reactions.
+- Comments.
+- Sharing.
+- Existing post actions.
+
+Requirements:
+
+- Responsive media sizing.
+- Correct aspect ratios.
+- Smooth scrolling.
+- Lazy loading.
+- Pagination.
+- Accessible buttons.
+- Proper text wrapping.
+- No horizontal overflow.
+
+Do not create fake users or engagement data.
+
+---
+
+10. CHAT MESSAGE BUBBLE REDESIGN
+
+Modernize message bubbles with a slim, clean messenger-style appearance.
+
+Preserve every existing messaging feature.
+
+Support:
+
+- Incoming messages.
+- Outgoing messages.
+- Long text.
+- Image messages.
+- Video messages.
+- Voice messages.
+- Waveform visualization.
+- Reactions.
+- Reply previews.
+- Timestamps.
+- Delivery status.
+- Read status.
+- Long-press actions.
+- Delete for me.
+- Delete for everyone.
+- Existing message menu actions.
+
+Requirements:
+
+- Correct alignment.
+- Proper wrapping.
+- No horizontal overflow.
+- Responsive media sizing.
+- Correct keyboard positioning.
+- No broken message events.
+- Preserve existing database behavior.
+
+---
+
+11. MODALS AND BOTTOM SHEETS
+
+Convert appropriate popup modals into a consistent bottom-sheet system.
+
+Requirements:
+
+- Rounded upper corners.
+- Smooth opening and closing.
+- Mobile-friendly height.
+- Internal scrolling.
+- Outside-tap dismissal where appropriate.
+- Android back-button support.
+- Proper focus management.
+- Accessible controls.
+- Correct z-index.
+
+Important:
+
+Do not convert dedicated full-page subpages into bottom sheets.
+
+Settings pages, profile pages, admin pages, and other dedicated full-page experiences must remain full pages unless explicitly approved.
+
+---
+
+12. PROFILE AND STORIES — NO REDESIGN
+
+Keep the existing Profile and Stories interfaces visually unchanged.
+
+Do not modify:
+
+- Their layouts.
+- Their visual identity.
+- Their animation style.
+- Their existing interaction patterns.
+
+Only fix confirmed bugs or compatibility issues when necessary.
+
+Do not apply global styling changes that unintentionally alter these interfaces.
+
+---
+
+13. REAL SECURITY ENGINEERING
+
+Security must be implemented at the backend and database levels.
+
+Do not create decorative security settings that do nothing.
+
+Server-Side Security
+
+Use Firebase Admin SDK only on the server side.
+
+Never expose:
+
+- Private service account keys.
+- Private signing keys.
+- Administrative credentials.
+- Server secrets.
+- Private access tokens.
+
+Store sensitive server credentials in Netlify environment variables.
+
+Firebase Web SDK configuration is public client configuration, not an Admin SDK secret.
+
+Do not unnecessarily require public Firebase configuration values to be stored as private environment variables.
+
+Authentication and Authorization
+
+For protected backend operations:
+
+- Verify Firebase ID tokens.
+- Use revocation checks where appropriate.
+- Validate account status.
+- Check bans and suspensions.
+- Verify ownership.
+- Verify permissions.
+- Validate request schemas.
+- Apply rate limits.
+- Reject unauthorized requests.
+- Never trust client-side admin flags.
+
+Admin permissions must be verified using trusted server-side authorization.
+
+Database Security Rules
+
+Review and improve:
+
+- "database.rules.json".
+- "firestore.rules".
+
+Use least-privilege access rules.
+
+Do not blindly deny all client access if the existing application depends on Firebase client SDK listeners.
+
+Every allowed read and write must be scoped to the authenticated user's legitimate permissions.
+
+Remember that Firebase Admin SDK bypasses Firebase Security Rules.
+
+Therefore, every privileged server function must independently enforce authentication, authorization, validation, and access control.
+
+Do not promise persistent WebSocket functionality through ordinary Netlify Functions.
+
+Explain real-time limitations and design accordingly.
+
+Additional Security Features
+
+Where compatible with the existing architecture, implement:
+
+- Active session management.
+- Device management.
+- Logout from other sessions.
+- Two-factor authentication where supported.
+- Login rate limiting.
+- Brute-force protection.
+- Suspicious login alerts.
+- Account security settings.
+- User blocking.
+- Report handling.
+- Secure password verification.
+- Chat Lock.
+
+Chat Lock Requirements
+
+- Use a regular password.
+- Accept letters, numbers, symbols, and mixed characters.
+- Require a reasonable minimum length.
+- Do not impose an arbitrary application-level maximum length.
+- Do not restrict passwords to numeric PINs.
+- Never store plaintext passwords.
+- Never store Chat Lock passwords in localStorage.
+- Use secure password verification.
+- Allow account password and Chat Lock password to be different.
+
+Do not claim a security feature is implemented unless it is actually implemented and verified.
+
+---
+
+14. DATABASE ARCHITECTURE AND DATA PRESERVATION
+
+The only approved database systems are:
+
+1. Firebase Realtime Database.
+2. Cloud Firestore.
+
+Review the existing database architecture before making changes.
+
+Requirements:
+
+- Preserve existing user data.
+- Avoid unnecessary duplication.
+- Use efficient queries.
+- Use pagination.
+- Minimize reads and writes.
+- Clean up listeners.
+- Prevent duplicate subscriptions.
+- Add required Firestore indexes.
+- Validate all writes.
+- Enforce ownership and access control.
+- Avoid unnecessary full-tree downloads.
+
+Do not migrate data between the two databases without:
+
+- A documented migration plan.
+- A verified backup.
+- A rollback strategy.
+- My explicit approval.
+
+Do not introduce another database.
+
+---
+
+15. NETLIFY BACKEND ARCHITECTURE
+
+Use Netlify Functions for appropriate backend operations.
+
+The implementation must remain compatible with the available free Netlify plan and its current execution limits.
+
+Suggested structure:
+
+syphra/
+├── assets/
+├── src/
+│   ├── app/
+│   ├── components/
+│   ├── pages/
+│   ├── navigation/
+│   ├── services/
+│   ├── firebase/
+│   ├── auth/
+│   ├── chat/
+│   ├── posts/
+│   ├── stories/
+│   ├── reels/
+│   ├── notifications/
+│   ├── security/
+│   ├── styles/
+│   ├── types/
+│   └── utils/
+├── netlify/
+│   └── functions/
+│       ├── auth/
+│       ├── users/
+│       ├── chat/
+│       ├── posts/
+│       ├── admin/
+│       ├── security/
+│       └── shared/
+├── database.rules.json
+├── firestore.rules
+├── netlify.toml
+├── package.json
+├── tsconfig.json
+├── .env.example
+└── README.md
+
+This is a suggested target structure, not permission to discard or unnecessarily relocate existing working files.
+
+Adapt it to the actual project after the audit.
+
+Do not use Firebase Cloud Functions.
+
+Do not create a backend architecture that requires paid Firebase infrastructure.
+
+---
+
+16. PERFORMANCE OPTIMIZATION
+
+Optimize real-world performance, especially on Android mobile devices.
+
+Implement where appropriate:
+
+- Lazy loading.
+- Efficient media loading.
+- Pagination.
+- Debounced search.
+- Efficient event handling.
+- Listener cleanup.
+- Duplicate-listener prevention.
+- Reduced unnecessary DOM updates.
+- Non-blocking initialization.
+- Proper caching.
+- Efficient database queries.
+- Memory leak prevention.
+- Optimized CSS and JavaScript.
+- Error recovery.
+
+Do not add artificial loading delays.
+
+Avoid unnecessary animations.
+
+Prioritize:
+
+- Fast startup.
+- Smooth scrolling.
+- Stable messaging.
+- Low memory usage.
+- Reduced database usage.
+- Efficient mobile performance.
+
+---
+
+17. RESPONSIVENESS AND ACCESSIBILITY
+
+Support:
+
+- Android phones.
+- Small mobile screens.
+- Tablets.
+- Desktop browsers.
+- Light mode.
+- Dark mode.
+
+Ensure:
+
+- Readable typography.
+- Proper contrast.
+- Touch-friendly controls.
+- Keyboard accessibility.
+- Correct focus states.
+- Safe-area support.
+- Responsive layouts.
+- No unwanted horizontal scrolling.
+
+---
+
+18. IMPLEMENTATION WORKFLOW
+
+Work in clearly separated phases.
+
+Phase 1 — Complete Audit
+
+Inspect the project and deliver the full audit report.
+
+Do not modify the project yet.
+
+Phase 2 — Architecture and Planning
+
+Provide:
+
+- Proposed architecture.
+- TypeScript migration strategy.
+- Database usage plan.
+- Firebase Spark compatibility analysis.
+- Media storage dependency plan.
+- Security design.
+- File modification plan.
+- Risk analysis.
+
+Wait for approval before major implementation.
+
+Phase 3 — Selective UI/UX Redesign
+
+Implement only the approved UI changes.
+
+Preserve all unrelated visual designs.
+
+Phase 4 — TypeScript Modernization
+
+Gradually modernize the codebase.
+
+Do not break existing functionality.
+
+Phase 5 — Backend and Security
+
+Implement and verify the approved security improvements.
+
+Remain compatible with the Firebase Spark plan.
+
+Phase 6 — Performance Optimization
+
+Optimize the application and reduce unnecessary database usage.
+
+Phase 7 — Testing
+
+Test:
+
+- Authentication.
+- Registration.
+- Navigation.
+- Drawer.
+- Bottom navigation.
+- Theme switching.
+- Post creation.
+- Feed.
+- Messaging.
+- Stories.
+- Reels.
+- Notifications.
+- Profile.
+- Media functionality.
+- Database operations.
+- Security rules.
+- Backend authorization.
+- Mobile responsiveness.
+- Existing features.
+
+Run available:
+
+- TypeScript checks.
+- Linting.
+- Build checks.
+- Automated tests.
+- Security tests where available.
+
+Do not claim that a test passed unless it was actually executed.
+
+Phase 8 — Final Delivery
+
+Provide:
+
+1. Complete modified project ZIP.
+2. Updated source code.
+3. TypeScript configuration.
+4. Netlify configuration.
+5. Firebase Realtime Database rules.
+6. Firestore security rules.
+7. ".env.example".
+8. Updated README.
+9. Deployment instructions.
+10. Database migration instructions, if required.
+11. Security audit report.
+12. Performance report.
+13. Test results.
+14. Completed feature list.
+15. Unfinished work and known limitations.
+
+---
+
+19. STRICT DEVELOPMENT RULES
+
+- Never rebuild the entire project unnecessarily.
+- Never remove existing working functionality.
+- Never replace real backend functionality with fake demo data.
+- Never expose server secrets.
+- Never trust client-side authorization.
+- Never introduce an unapproved database.
+- Never introduce Firebase Storage as a new dependency.
+- Never silently migrate existing media.
+- Never silently change existing database schemas.
+- Never redesign Profile or Stories.
+- Never convert full-page subpages into modals.
+- Never introduce unnecessary dependencies.
+- Never require a Firebase paid plan.
+- Never enable paid billing automatically.
+- Never claim untested functionality is verified.
+- Never deliver an incomplete ZIP as a completed project.
+- Always explain compatibility problems.
+- Always preserve existing user data.
+- Always follow the approved design scope.
+- Always prioritize security, maintainability, and performance.
+
+---
+
+20. TWO ADDITIONAL MANDATORY REQUIREMENTS
+
+VISUAL ACCURACY
+
+Treat all attached screenshots as explicit design references for the navigation drawer, social media section, pinned profile card, and floating bottom navigation.
+
+Match their layout, spacing, proportions, dark appearance, and mobile behavior while maintaining Syphra's branding.
+
+Do not redesign unrelated application screens.
+
+IMPLEMENTATION HONESTY
+
+Never pretend that a feature, security measure, test, migration, or deployment is complete.
+
+If something cannot be implemented within the available tools, free-plan restrictions, or execution limits:
+
+1. Clearly identify the limitation.
+2. Explain why it exists.
+3. Explain which features are affected.
+4. Propose a suitable alternative.
+5. Wait for approval where a new service or migration is required.
+
+Never fabricate test results, completed work, or delivery files.
+
+---
+
+FINAL OBJECTIVE
+
+Transform the existing Syphra project into a secure, modern, fast, maintainable, and professionally engineered private messaging and social application.
+
+The final application must:
+
+- Preserve all existing working features.
+- Preserve existing user data.
+- Use only Firebase Realtime Database and Cloud Firestore as database systems.
+- Remain compatible with the Firebase Spark free plan.
+- Use Netlify Functions within available free limits.
+- Use TypeScript for modernized code.
+- Redesign only the specifically approved UI components.
+- Preserve the existing Profile and Stories designs.
+- Improve security and performance.
+- Remain responsive on Android devices.
+- Be fully tested to the extent possible.
+
+PRESERVE FIRST. AUDIT EVERYTHING. PLAN CAREFULLY. REDESIGN SELECTIVELY. USE ONLY APPROVED SERVICES. IMPLEMENT SECURELY. TEST HONESTLY. DELIVER COMPLETELY.
