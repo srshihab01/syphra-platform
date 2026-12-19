@@ -5,7 +5,7 @@ import { openConfirmSheet } from '../components/confirmModal';
 import { showToast } from '../components/toast';
 import { clearSyphraVideoContainer, mountSyphraVideoPlayer } from '../components/videoPlayer';
 import { rtdb } from '../firebase/client';
-import { getCachedUserProfile } from '../posts/posts';
+import { getCachedUserProfile, seedContactsCache } from '../posts/posts';
 import type { ChatMessage, ChatSummary, GroupRecord, MessageReplyPreview } from '../types/models';
 import { uploadMediaFile } from '../utils/media';
 import { requireOnline, runLockedAction } from '../utils/network';
@@ -337,6 +337,12 @@ export function loadChatList(): void {
         return Number(b[1].time || 0) - Number(a[1].time || 0);
       });
 
+    const activeContacts = new Set<string>();
+    items.forEach(([partnerId]) => {
+      if (partnerId && !partnerId.startsWith('-')) activeContacts.add(partnerId);
+    });
+    seedContactsCache(myUid, activeContacts);
+
     chatListMetaMap.clear();
 
     let unreadCount = 0;
@@ -433,7 +439,9 @@ export function loadChatList(): void {
         needsMetaResolution.map(async ([partnerId, item]) => {
           const meta = await resolveChatPartnerMeta(partnerId, item);
           if (token !== chatListRenderToken || isPlaceholderChatName(meta.name)) return;
-          const row = listEl.querySelector<HTMLButtonElement>(`[data-chat-partner-id="${partnerId}"]`);
+          const row = Array.from(listEl.querySelectorAll<HTMLButtonElement>('[data-chat-partner-id]')).find(
+            (el) => el.dataset.chatPartnerId === partnerId,
+          );
           if (!row) return;
           const safePfp = sanitizeUrl(meta.pfp, buildAvatarFallback(meta.name));
           row.dataset.chatRowName = meta.name.toLowerCase();
@@ -685,6 +693,19 @@ export async function openChat(partnerUid: string, partnerName: string, partnerP
       if (statusEl) statusEl.textContent = `${memberCount} members`;
       if (nameEl) {
         nameEl.innerHTML = `${escapeHtml(grp.name)}${grp.isVerified ? getVerifiedBadgeMarkup(15) : ''}`;
+      }
+      if (grp.pfp) {
+        const liveGroupPfp = sanitizeUrl(grp.pfp, buildAvatarFallback(grp.name));
+        appState.currentChatWithPfp = liveGroupPfp;
+        if (imgEl) imgEl.src = liveGroupPfp;
+        document.querySelectorAll<HTMLElement>('[data-chat-partner-id]').forEach((row) => {
+          if (row.dataset.chatPartnerId === partnerUid) {
+            const rowImg = row.querySelector<HTMLImageElement>('[data-chat-row-img]');
+            if (rowImg) rowImg.src = liveGroupPfp;
+            const rowTitle = row.querySelector<HTMLElement>('[data-chat-row-title]');
+            if (rowTitle && grp.name) rowTitle.textContent = grp.name;
+          }
+        });
       }
 
       const isAdmin = grp.owner === myUid || Boolean(grp.admins?.[myUid]);

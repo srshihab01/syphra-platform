@@ -122,6 +122,15 @@ export function syncFeedBookmarkIcons(postId?: string): void {
     btn.classList.toggle('text-blue-500', saved);
     btn.innerHTML = `<i class="${saved ? 'fas' : 'far'} fa-bookmark text-xs"></i>`;
   });
+  document.querySelectorAll<HTMLButtonElement>('[data-reel-bookmark]').forEach((btn) => {
+    const id = btn.dataset.reelBookmark || '';
+    if (postId && id !== postId) return;
+    const saved = isPostSavedInAnyCollection(id);
+    const iconWrap = btn.querySelector<HTMLElement>(`#reel-save-icon-${id}`) || btn;
+    iconWrap.innerHTML = saved
+      ? '<i class="fas fa-bookmark text-blue-400"></i>'
+      : '<i class="far fa-bookmark"></i>';
+  });
 }
 
 function buildCollectionItemSnapshot(postId: string, authorUid: string): SavedCollectionItem {

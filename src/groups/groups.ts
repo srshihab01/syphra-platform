@@ -282,7 +282,7 @@ export async function openGroupMemberListModal(mode: 'members' | 'admins'): Prom
     ? uids
         .map((id, i) => {
           const u = profiles[i];
-          const name = u?.name || 'Syphra User';
+          const name = u?.name || (u?.username ? `@${u.username}` : 'Member');
           const avatar = sanitizeUrl(u?.pfp, buildAvatarFallback(name));
           return `
             <button type="button" onclick="closeBottomSheet('sheet-group-member-list'); viewUserProfile('${escapeHtml(id)}')" class="w-full p-2.5 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] flex items-center justify-between gap-2 text-left">
@@ -403,10 +403,12 @@ export async function openAdminPopup(
   if (token !== groupAdminListToken || !grp) return;
 
   if (action === 'add-member') {
-    (document.getElementById('group-search-user-input') as HTMLInputElement).value = '';
+    const searchInput = document.getElementById('group-search-user-input') as HTMLInputElement | null;
+    if (searchInput) searchInput.value = '';
     const resEl = document.getElementById('group-search-results');
-    if (resEl) resEl.innerHTML = '';
+    if (resEl) resEl.innerHTML = `<p class="text-xs text-[var(--sy-text-muted)] text-center py-4">Loading your chat contacts...</p>`;
     openBottomSheet('sheet-admin-add-member');
+    void performGroupUserSearch();
     return;
   }
 
@@ -508,49 +510,125 @@ export async function openAdminPopup(
   }
 }
 
+function isDirectChatContactId(partnerId: string, myUid: string): boolean {
+  return Boolean(partnerId) && partnerId !== myUid && !partnerId.startsWith('-') && partnerId !== 'nexgen_broadcast';
+}
+
 export async function performGroupUserSearch(): Promise<void> {
-  const q = (document.getElementById('group-search-user-input') as HTMLInputElement).value.trim().toLowerCase();
+  const inputEl = document.getElementById('group-search-user-input') as HTMLInputElement | null;
+  const q = (inputEl?.value || '').trim().toLowerCase();
   const resEl = document.getElementById('group-search-results');
   const groupId = appState.activeGroupId;
-  if (!q || !resEl || !groupId) return;
+  const myUid = appState.myData?.uid;
+  if (!resEl || !groupId || !myUid) return;
   if (!requireOnline()) return;
 
   const grp = await verifyGroupAuthority(groupId, 'admin');
   if (!grp) return;
 
-  const snap = await get(ref(rtdb, 'users'));
-  if (!snap.exists()) return;
-  const allUsers = Object.values(snap.val() as Record<string, UserProfile>).filter(
-    (u) =>
-      u?.uid &&
-      (u.name?.toLowerCase().includes(q) || u.username?.toLowerCase().includes(q) || u.phone?.includes(q)),
-  );
+  // High-security scope: ONLY load direct contacts from the caller's own chat list (never scan global /users)
+  const chatsSnap = await get(ref(rtdb, `user_chats/${myUid}`));
+  const rawChats = (chatsSnap.exists() ? chatsSnap.val() : {}) as Record<string, { name?: string; pfp?: string } | null>;
+  const contactIds = Object.keys(rawChats).filter((id) => rawChats[id] && isDirectChatContactId(id, myUid));
 
-  resEl.innerHTML = allUsers.slice(0, 12).length
-    ? allUsers
-        .slice(0, 12)
+  if (contactIds.length === 0) {
+    resEl.innerHTML = `<p class="text-xs text-[var(--sy-text-muted)] text-center py-6">No contacts in your chat list yet.</p>`;
+    return;
+  }
+
+  const profiles = await Promise.all(contactIds.map((uid) => getCachedUserProfile(uid)));
+  const contacts: UserProfile[] = contactIds
+    .map((uid, idx) => {
+      const p = profiles[idx];
+      const chatEntry = rawChats[uid];
+      if (p) return p;
+      const fallbackName = (chatEntry?.name || '').trim();
+      if (!fallbackName) return null;
+      return {
+        uid,
+        name: fallbackName,
+        username: uid.slice(0, 6),
+        phone: '',
+        email: '',
+        bio: '',
+        pfp: chatEntry?.pfp || '',
+        joined: Date.now(),
+      } as UserProfile;
+    })
+    .filter((u): u is UserProfile => Boolean(u?.uid));
+
+  const filtered = q
+    ? contacts.filter(
+        (u) =>
+          u.name?.toLowerCase().includes(q) ||
+          u.username?.toLowerCase().includes(q) ||
+          u.phone?.toLowerCase().includes(q) ||
+          u.email?.toLowerCase().includes(q),
+      )
+    : contacts;
+
+  const existingMembers = grp.members || {};
+
+  resEl.innerHTML = filtered.slice(0, 25).length
+    ? filtered
+        .slice(0, 25)
         .map((u) => {
+          const isAlreadyAdded = Boolean(existingMembers[u.uid]);
           const avatar = sanitizeUrl(u.pfp, buildAvatarFallback(u.name));
+          const safeBtn = isAlreadyAdded
+            ? `<button type="button" data-group-add-uid="${escapeHtml(u.uid)}" disabled aria-disabled="true" class="px-3 py-1 rounded-lg bg-[var(--sy-surface-muted)] text-[var(--sy-text-muted)] text-[10px] font-bold cursor-not-allowed">Added</button>`
+            : `<button type="button" data-group-add-uid="${escapeHtml(u.uid)}" onclick="addMemberToActiveGroup('${escapeHtml(u.uid)}')" class="px-3 py-1 rounded-lg bg-blue-600 text-white text-[10px] font-bold">Add</button>`;
           return `
             <div class="p-2 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] flex items-center justify-between gap-2">
               <div class="flex items-center gap-2 min-w-0">
-                <img src="${escapeHtml(avatar)}" alt="" class="w-8 h-8 rounded-full object-cover">
-                <span class="text-xs font-bold truncate">${escapeHtml(u.name)}</span>
+                <img src="${escapeHtml(avatar)}" alt="" class="w-8 h-8 rounded-full object-cover shrink-0">
+                <div class="min-w-0">
+                  <p class="text-xs font-bold truncate">${escapeHtml(u.name)}</p>
+                  <p class="text-[10px] text-[var(--sy-text-muted)] truncate">@${escapeHtml(u.username || u.uid.slice(0, 6))}</p>
+                </div>
               </div>
-              <button type="button" onclick="addMemberToActiveGroup('${escapeHtml(u.uid)}')" class="px-3 py-1 rounded-lg bg-blue-600 text-white text-[10px] font-bold">Add</button>
+              ${safeBtn}
             </div>`;
         })
         .join('')
-    : `<p class="text-xs text-[var(--sy-text-muted)] text-center py-4">No matching users.</p>`;
+    : `<p class="text-xs text-[var(--sy-text-muted)] text-center py-4">No matching contacts in your chat list.</p>`;
 }
 
 export async function addMemberToActiveGroup(targetUid: string): Promise<void> {
   const groupId = appState.activeGroupId;
-  if (!groupId || !targetUid) return;
+  const myUid = appState.myData?.uid;
+  if (!groupId || !targetUid || !myUid) return;
+
+  if (!isDirectChatContactId(targetUid, myUid)) {
+    showToast('Only contacts from your chat list can be added.', 'error');
+    return;
+  }
 
   await runLockedAction(`group:add:${groupId}:${targetUid}`, async () => {
     const grp = await verifyGroupAuthority(groupId, 'admin');
     if (!grp) return;
+
+    // Prevent adding duplicate / already-added members
+    if (grp.members?.[targetUid]) {
+      showToast('This user is already in the group.', 'info');
+      document.querySelectorAll<HTMLButtonElement>('[data-group-add-uid]').forEach((btn) => {
+        if (btn.dataset.groupAddUid === targetUid) {
+          btn.disabled = true;
+          btn.setAttribute('aria-disabled', 'true');
+          btn.textContent = 'Added';
+          btn.className = 'px-3 py-1 rounded-lg bg-[var(--sy-surface-muted)] text-[var(--sy-text-muted)] text-[10px] font-bold cursor-not-allowed';
+        }
+      });
+      return;
+    }
+
+    // Strict security check: target MUST exist inside caller's active chat list
+    const contactSnap = await get(ref(rtdb, `user_chats/${myUid}/${targetUid}`));
+    if (!contactSnap.exists()) {
+      showToast('You can only add users who are in your chat list.', 'error');
+      return;
+    }
+
     await update(ref(rtdb), {
       [`groups/${groupId}/members/${targetUid}`]: true,
       [`user_chats/${targetUid}/${groupId}`]: {
@@ -560,6 +638,15 @@ export async function addMemberToActiveGroup(targetUid: string): Promise<void> {
         time: Date.now(),
         unread: true,
       },
+    });
+
+    document.querySelectorAll<HTMLButtonElement>('[data-group-add-uid]').forEach((btn) => {
+      if (btn.dataset.groupAddUid === targetUid) {
+        btn.disabled = true;
+        btn.setAttribute('aria-disabled', 'true');
+        btn.textContent = 'Added';
+        btn.className = 'px-3 py-1 rounded-lg bg-[var(--sy-surface-muted)] text-[var(--sy-text-muted)] text-[10px] font-bold cursor-not-allowed';
+      }
     });
     showToast('Member added to group', 'success');
   });
@@ -680,6 +767,50 @@ export async function triggerGroupPfpUpload(): Promise<void> {
   }
 }
 
+export async function syncGroupAvatarEverywhere(
+  groupId: string,
+  newPfp: string,
+  knownMembers?: Record<string, boolean>,
+): Promise<void> {
+  if (!groupId || !newPfp || !rtdb) return;
+  let members = knownMembers;
+  if (!members) {
+    try {
+      const snap = await get(ref(rtdb, `groups/${groupId}/members`));
+      if (snap.exists()) members = snap.val() as Record<string, boolean>;
+    } catch {
+      members = undefined;
+    }
+  }
+
+  const updates: Record<string, unknown> = {
+    [`groups/${groupId}/pfp`]: newPfp,
+  };
+  Object.keys(members || {}).forEach((memberUid) => {
+    if (memberUid) {
+      updates[`user_chats/${memberUid}/${groupId}/pfp`] = newPfp;
+    }
+  });
+  await update(ref(rtdb), updates);
+
+  const safePfp = sanitizeUrl(newPfp, BRAND_FALLBACK_ICON);
+  if (appState.activeGroupId === groupId) {
+    const gpImg = document.getElementById('gp-img') as HTMLImageElement | null;
+    if (gpImg) gpImg.src = safePfp;
+  }
+  if (appState.currentChatWithId === groupId) {
+    appState.currentChatWithPfp = safePfp;
+    const headerImg = document.getElementById('chat-with-img') as HTMLImageElement | null;
+    if (headerImg) headerImg.src = safePfp;
+  }
+  document.querySelectorAll<HTMLElement>('[data-chat-partner-id]').forEach((row) => {
+    if (row.dataset.chatPartnerId === groupId) {
+      const img = row.querySelector<HTMLImageElement>('[data-chat-row-img]');
+      if (img) img.src = safePfp;
+    }
+  });
+}
+
 export function setupGroupPfpHandler(): void {
   document.getElementById('group-pfp-file-input')?.addEventListener('change', async (ev) => {
     const file = (ev.target as HTMLInputElement).files?.[0];
@@ -698,7 +829,7 @@ export function setupGroupPfpHandler(): void {
       try {
         const framesPromise = extractModerationFrames(file, 'image').catch(() => [] as string[]);
         const uploaded = await uploadMediaFile(file, 'image', { folder: 'syphra/groups' });
-        await update(ref(rtdb, `groups/${groupId}`), { pfp: uploaded.url });
+        await syncGroupAvatarEverywhere(groupId, uploaded.url, grp.members);
         showToast('Group avatar updated!', 'success');
         const frames = await framesPromise;
         void scheduleThreePassSafetyCheck({
@@ -710,7 +841,7 @@ export function setupGroupPfpHandler(): void {
           sampledFrames: frames,
           onFlagged: async () => {
             const fallback = buildAvatarFallback(grp.name || 'Group');
-            await update(ref(rtdb, `groups/${groupId}`), { pfp: fallback }).catch(() => undefined);
+            await syncGroupAvatarEverywhere(groupId, fallback, grp.members).catch(() => undefined);
           },
         });
       } catch (err) {

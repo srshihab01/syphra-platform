@@ -8,7 +8,12 @@ import { showToast } from '../components/toast';
 import { clearSyphraVideoContainer, mountSyphraVideoPlayer } from '../components/videoPlayer';
 import { rtdb } from '../firebase/client';
 import { pushAppNotification } from '../notifications/notifications';
-import { getCachedUserProfile, pauseAllFeedVideos, spawnFloatingReactionBurst } from '../posts/posts';
+import {
+  fetchActiveContactUidSet,
+  getCachedUserProfile,
+  pauseAllFeedVideos,
+  spawnFloatingReactionBurst,
+} from '../posts/posts';
 import { extractModerationFrames, scheduleThreePassSafetyCheck } from '../moderation/safetyGuard';
 import type {
   StoryChainUser,
@@ -207,38 +212,29 @@ export function isAllowedStoryOwner(params: {
   return contactUidSet.has(ownerUid) || followingUidSet.has(ownerUid);
 }
 
+let cachedBlocksUid = '';
+let cachedBlocksAt = 0;
+
 async function fetchStoryAccessSets(myUid: string): Promise<{
   contactUidSet: Set<string>;
   followingUidSet: Set<string>;
   blockedUidSet: Set<string>;
 }> {
-  const contactUidSet = new Set<string>();
-  const followingUidSet = new Set<string>(appState.followingUidSet);
   const liveBlockedSet = getMyBlockedUidSet();
-  const blockedUidSet = new Set<string>(liveBlockedSet);
-  if (!rtdb || !myUid) {
-    return { contactUidSet, followingUidSet, blockedUidSet };
-  }
+  const shouldFetchBlocks =
+    Boolean(rtdb && myUid) && (cachedBlocksUid !== myUid || Date.now() - cachedBlocksAt > 60_000);
+  const shouldFetchFollows = Boolean(rtdb && myUid) && appState.followingUidSet.size === 0;
 
-  const [chatsRes, followsRes, blocksRes] = await Promise.allSettled([
-    get(ref(rtdb, `user_chats/${myUid}`)),
-    get(ref(rtdb, `follows/${myUid}`)),
-    get(ref(rtdb, `blocks/${myUid}`)),
+  // Reuse shared deduplicated contacts cache instead of reading user_chats twice!
+  const [contactUidSet, followsRes, blocksRes] = await Promise.all([
+    fetchActiveContactUidSet(myUid),
+    shouldFetchFollows ? get(ref(rtdb, `follows/${myUid}`)).catch(() => null) : Promise.resolve(null),
+    shouldFetchBlocks ? get(ref(rtdb, `blocks/${myUid}`)).catch(() => null) : Promise.resolve(null),
   ]);
 
-  if (chatsRes.status === 'fulfilled' && chatsRes.value.exists()) {
-    const val = (chatsRes.value.val() as Record<string, unknown>) || {};
-    Object.keys(val).forEach((key) => {
-      if (key && !key.startsWith('-') && key !== 'nexgen_broadcast') {
-        contactUidSet.add(key);
-      }
-    });
-  }
-
-  if (followsRes.status === 'fulfilled' && followsRes.value.exists()) {
-    const val = (followsRes.value.val() as Record<string, unknown>) || {};
-    followingUidSet.clear();
-    appState.followingUidSet.clear();
+  const followingUidSet = new Set<string>(appState.followingUidSet);
+  if (followsRes && followsRes.exists()) {
+    const val = (followsRes.val() as Record<string, unknown>) || {};
     Object.keys(val).forEach((key) => {
       if (key) {
         followingUidSet.add(key);
@@ -247,16 +243,21 @@ async function fetchStoryAccessSets(myUid: string): Promise<{
     });
   }
 
-  if (blocksRes.status === 'fulfilled' && blocksRes.value.exists()) {
-    const val = (blocksRes.value.val() as Record<string, unknown>) || {};
+  const blockedUidSet = new Set<string>(liveBlockedSet);
+  if (blocksRes) {
+    cachedBlocksUid = myUid;
+    cachedBlocksAt = Date.now();
     blockedUidSet.clear();
     liveBlockedSet.clear();
-    Object.keys(val).forEach((key) => {
-      if (key) {
-        blockedUidSet.add(key);
-        liveBlockedSet.add(key);
-      }
-    });
+    if (blocksRes.exists()) {
+      const val = (blocksRes.val() as Record<string, unknown>) || {};
+      Object.keys(val).forEach((key) => {
+        if (key) {
+          blockedUidSet.add(key);
+          liveBlockedSet.add(key);
+        }
+      });
+    }
   }
 
   return { contactUidSet, followingUidSet, blockedUidSet };
@@ -346,9 +347,66 @@ function preloadStoryAsset(story?: StoryRecord | null): void {
   img.src = safe;
 }
 
+const STORIES_SNAPSHOT_STORAGE_KEY = 'syphra_stories_cache_v2';
+const STORIES_SNAPSHOT_MAX_AGE_MS = 10 * 60_000;
+
+function readStoriesSnapshot(myUid: string): StoryChainUser[] | null {
+  try {
+    if (typeof localStorage === 'undefined' || !myUid) return null;
+    const raw = localStorage.getItem(STORIES_SNAPSHOT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { uid?: string; savedAt?: number; items?: StoryChainUser[] };
+    if (parsed.uid !== myUid || !Array.isArray(parsed.items) || parsed.items.length === 0) return null;
+    if (Date.now() - Number(parsed.savedAt || 0) > STORIES_SNAPSHOT_MAX_AGE_MS) return null;
+    return parsed.items;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoriesSnapshot(myUid: string, items: StoryChainUser[]): void {
+  try {
+    if (typeof localStorage === 'undefined' || !myUid) return;
+    const realItems = items.filter((entry) => {
+      const cleanName = (entry.user?.name || '').trim().toLowerCase();
+      return Boolean(cleanName) && cleanName !== 'syphra user';
+    });
+    if (realItems.length === 0) return;
+    const slim = realItems.slice(0, COMPACT_STORY_MAX).map((entry) => ({
+      uid: entry.uid,
+      user: {
+        uid: entry.user.uid,
+        name: entry.user.name,
+        username: entry.user.username,
+        phone: '',
+        email: '',
+        bio: '',
+        pfp: entry.user.pfp && entry.user.pfp.length < 1800 ? entry.user.pfp : '',
+        joined: entry.user.joined,
+        isVerified: entry.user.isVerified,
+      },
+      stories: entry.stories.slice(0, 2),
+    }));
+    localStorage.setItem(
+      STORIES_SNAPSHOT_STORAGE_KEY,
+      JSON.stringify({ uid: myUid, savedAt: Date.now(), items: slim }),
+    );
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 export function invalidateStoriesCache(): void {
   lastStoriesLoadedAt = 0;
   storiesLoadToken += 1;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(STORIES_SNAPSHOT_STORAGE_KEY);
+      localStorage.removeItem('syphra_stories_cache_v1');
+    }
+  } catch {
+    // ignore
+  }
 }
 
 export function selectCompactStoryEntries(chain: StoryChainUser[], myUid: string): StoryChainUser[] {
@@ -644,6 +702,15 @@ export async function loadStoriesBar(forceRefresh = false): Promise<void> {
     return;
   }
 
+  // Stage 0: Paint cached priority story circles instantly at 0ms while RTDB loads
+  if (!forceRefresh && appState.allUsersStoriesChain.length === 0) {
+    const snapCache = readStoriesSnapshot(myUid);
+    if (snapCache && snapCache.length > 0) {
+      renderCompactStoryCircles(snapCache, myUid);
+      renderExpandedStoryBubbles(snapCache, myUid);
+    }
+  }
+
   const currentToken = ++storiesLoadToken;
 
   try {
@@ -796,13 +863,15 @@ export async function loadStoriesBar(forceRefresh = false): Promise<void> {
     renderCompactStoryCircles(priorityEntries, myUid);
     renderExpandedStoryBubbles(priorityEntries, myUid);
     syncStoryAvatarRings();
+    writeStoriesSnapshot(myUid, priorityEntries);
     priorityEntries.forEach((entry) => preloadStoryAsset(entry.stories[0]?.[1]));
 
-    // Phase 2: Batch-hydrate all remaining story users concurrently with zero artificial delay
+    // Phase 2: Gently hydrate remaining story users in small non-blocking batches
     if (remainingUids.length > 0) {
       void (async () => {
-        const BATCH_SIZE = 12;
+        const BATCH_SIZE = 6;
         for (let i = 0; i < remainingUids.length; i += BATCH_SIZE) {
+          if (i > 0) await new Promise((r) => setTimeout(r, 60));
           if (currentToken !== storiesLoadToken) return;
           const batchUids = remainingUids.slice(i, i + BATCH_SIZE);
           const batchEntries = (await Promise.all(batchUids.map((uid) => resolveChainUser(uid)))).filter(
@@ -1346,7 +1415,9 @@ export function playActiveStoryChainIndex(): void {
         const counts = STORY_REACTIONS.map((emoji) => [emoji, values.filter((v) => v === emoji).length] as const).filter(
           ([, c]) => c > 0,
         );
-        privateBox.innerHTML = counts.map(([emoji, c]) => `<span>${emoji} ${c}</span>`).join('');
+        privateBox.innerHTML = counts
+          .map(([emoji, c]) => `<span>${escapeHtml(String(emoji))} ${Number(c) || 0}</span>`)
+          .join('');
       }
     });
     appState.listeners.register('story:active-reactions', unsubRx);
@@ -2661,12 +2732,13 @@ export function setupStoryFileHandlers(): void {
       const videoDur = await readMediaDurationSec(file, 'video');
       if (!isStoryVideoDurationValid(videoDur)) {
         showToast(
-          `Video story maximum ${MAX_STORY_VIDEO_SEC} seconds allowed (${Math.ceil(videoDur || 31)}s selected).`,
-          'error',
+          `Video is ${Math.ceil(videoDur || MAX_STORY_VIDEO_SEC + 1)}s — it will be auto-cut to ${MAX_STORY_VIDEO_SEC}s on upload.`,
+          'info',
         );
-        return;
+        pendingStoryVideoDurationSec = MAX_STORY_VIDEO_SEC;
+      } else {
+        pendingStoryVideoDurationSec = videoDur;
       }
-      pendingStoryVideoDurationSec = videoDur;
       pendingStoryMusicFile = null;
       pendingStoryAudioTitle = '';
       pendingStoryAudioDurationSec = null;
@@ -2721,17 +2793,17 @@ export async function shareStoryFromCreator(): Promise<void> {
   if (!requireOnline()) return;
 
   const isVideo = pendingStoryFile.type.startsWith('video/');
-  if (isVideo && !isStoryVideoDurationValid(pendingStoryVideoDurationSec)) {
-    showToast(`Video story maximum ${MAX_STORY_VIDEO_SEC} seconds allowed.`, 'error');
-    return;
-  }
+  const effectiveStoryVideoDur =
+    isVideo && !isStoryVideoDurationValid(pendingStoryVideoDurationSec)
+      ? MAX_STORY_VIDEO_SEC
+      : pendingStoryVideoDurationSec;
 
   const fileToUpload = pendingStoryFile;
   const musicToUpload = pendingStoryMusicFile;
   const kind = isVideo ? 'video' : 'image';
   const durationSec = computeStoryDurationSec({
     type: kind,
-    videoDurationSec: pendingStoryVideoDurationSec,
+    videoDurationSec: effectiveStoryVideoDur,
     audioDurationSec: pendingStoryAudioDurationSec,
   });
   const snapEffect = storyCreatorEffect;
@@ -2753,7 +2825,10 @@ export async function shareStoryFromCreator(): Promise<void> {
     }
 
     try {
-      const mediaRes = await uploadMediaFile(fileToUpload, kind, { folder: 'syphra/stories' });
+      const mediaRes = await uploadMediaFile(fileToUpload, kind, {
+        folder: 'syphra/stories',
+        ...(isVideo ? { maxDurationSec: MAX_STORY_VIDEO_SEC } : {}),
+      });
 
       let musicUrl = '';
       if (musicToUpload && !isVideo) {

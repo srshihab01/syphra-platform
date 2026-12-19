@@ -29,14 +29,14 @@
     "phone_index": {
       "$phone": {
         ".read": "auth != null || !data.exists()",
-        ".write": "auth != null && (newData.val() === auth.uid || newData.val() === null)"
+        ".write": "auth != null && ((!data.exists() && newData.val() === auth.uid) || (data.val() === auth.uid && (newData.val() === auth.uid || newData.val() === null)))"
       }
     },
 
     "username_index": {
       "$uname": {
         ".read": "auth != null || !data.exists()",
-        ".write": "auth != null && (newData.val() === auth.uid || newData.val() === null)"
+        ".write": "auth != null && ((!data.exists() && newData.val() === auth.uid) || (data.val() === auth.uid && (newData.val() === auth.uid || newData.val() === null)))"
       }
     },
 
@@ -59,8 +59,9 @@
 
     "blue_tick_requests": {
       ".indexOn": ["uid", "status", "time"],
-      ".read": "auth != null",
+      ".read": "auth != null && (auth.token.admin === true || (auth.token.email == 'admin@nexgen.com' && auth.token.email_verified == true))",
       "$reqId": {
+        ".read": "auth != null && (data.child('uid').val() === auth.uid || auth.token.admin === true || (auth.token.email == 'admin@nexgen.com' && auth.token.email_verified == true))",
         ".write": "auth != null && ((newData.child('uid').val() === auth.uid && newData.child('status').val() === 'pending') || auth.token.admin === true || (auth.token.email == 'admin@nexgen.com' && auth.token.email_verified == true))"
       }
     },
@@ -144,7 +145,13 @@
     "groups": {
       ".read": "auth != null",
       "$groupId": {
-        ".write": "auth != null && ((!data.exists() && newData.child('members/' + auth.uid).val() === 'admin') || data.child('members/' + auth.uid).exists() || newData.child('members/' + auth.uid).exists() || auth.token.admin === true || (auth.token.email == 'admin@nexgen.com' && auth.token.email_verified == true))",
+        ".write": "auth != null && ((!data.exists() && newData.child('owner').val() === auth.uid && newData.child('members/' + auth.uid).val() === true) || data.child('owner').val() === auth.uid || data.child('admins/' + auth.uid).val() === true || auth.token.admin === true || (auth.token.email == 'admin@nexgen.com' && auth.token.email_verified == true))",
+        "members": {
+          "$memberUid": {
+            ".write": "auth != null && (auth.uid === $memberUid && !newData.exists())",
+            ".validate": "newData.val() === true && ($memberUid === auth.uid || data.exists() || root.child('user_chats/' + auth.uid + '/' + $memberUid).exists())"
+          }
+        },
         "isVerified": {
           ".write": "auth != null && (auth.token.admin === true || (auth.token.email == 'admin@nexgen.com' && auth.token.email_verified == true) || (!data.exists() && newData.val() === false))"
         }
@@ -160,9 +167,16 @@
     },
 
     "calls": {
+      "$callId": {
+        ".read": "auth != null && (data.child('callerId').val() === auth.uid || data.child('receiverId').val() === auth.uid)",
+        ".write": "auth != null && ((!data.exists() && newData.child('callerId').val() === auth.uid) || data.child('callerId').val() === auth.uid || data.child('receiverId').val() === auth.uid)"
+      }
+    },
+
+    "incoming_calls": {
       "$uid": {
         ".read": "auth != null && auth.uid == $uid",
-        ".write": "auth != null"
+        ".write": "auth != null && (auth.uid == $uid || (newData.exists() && newData.child('callerId').val() === auth.uid) || (data.exists() && data.child('callerId').val() === auth.uid))"
       }
     },
 

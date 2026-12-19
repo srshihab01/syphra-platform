@@ -225,7 +225,7 @@ export function renderAppShellHtml(): string {
     <main class="flex-1 overflow-hidden relative">
       <!-- HOME TAB -->
       <section id="tab-home" class="tab-content h-full overflow-y-auto pb-28 relative" style="touch-action: pan-y;">
-        <div id="pull-spinner" class="absolute top-0 left-0 right-0 flex items-center justify-center py-3 z-20 pointer-events-none opacity-0 transition-opacity">
+        <div id="pull-spinner" class="absolute top-0 left-0 right-0 flex items-center justify-center py-3 z-20 pointer-events-none opacity-0 transition-[opacity,transform]">
           <div class="bg-blue-600 text-white rounded-full p-2.5 shadow-lg flex items-center justify-center w-9 h-9">
             <i class="fas fa-sync-alt fa-spin text-sm"></i>
           </div>
@@ -337,20 +337,22 @@ export function renderAppShellHtml(): string {
         <div id="chats-list" class="flex-1 overflow-y-auto divide-y divide-[var(--sy-border)] bg-[var(--sy-bg)] pb-32" style="touch-action: pan-y;"></div>
       </section>
 
-      <!-- REELS TAB (Theme-Adaptive Light & Dark, No Main Global Header) -->
-      <section id="tab-reels" class="tab-content hidden h-full overflow-y-auto bg-[var(--sy-bg)] text-[var(--sy-text)] relative">
-        <div class="sticky top-0 z-20 flex items-center justify-between px-4 py-3 glass border-b border-[var(--sy-border)]">
-          <div class="flex items-center gap-2.5">
-            <button type="button" onclick="openDrawer()" aria-label="Open menu" class="w-9 h-9 -ml-1 rounded-full bg-[var(--sy-surface)] hover:bg-[var(--sy-surface-muted)] border border-[var(--sy-border)] flex items-center justify-center text-[var(--sy-text)] transition">
-              <i class="fas fa-bars text-sm"></i>
-            </button>
-            <span class="text-base font-black tracking-wide name-font">Reels</span>
-          </div>
-          <button type="button" onclick="openPostSelectorModal('reel')" class="bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold px-3.5 py-1.5 rounded-full shadow flex items-center gap-1.5">
-            <i class="fas fa-plus"></i> Create Reel
+      <!-- REELS TAB (Edge-to-Edge Full-Width Vertical Snap Player, Sound ON by Default, No Mute Button) -->
+      <section id="tab-reels" class="tab-content hidden h-full overflow-hidden bg-[var(--sy-bg)] text-[var(--sy-text)] relative">
+        <div id="reels-top-bar" class="absolute top-0 left-0 right-0 z-30 flex items-center justify-between px-3.5 pt-3 pb-4 pointer-events-none">
+          <button type="button" onclick="switchTab('home')" aria-label="Back to Home" class="pointer-events-auto w-9 h-9 rounded-full bg-black/55 hover:bg-black/70 border border-white/15 flex items-center justify-center text-white transition active:scale-90">
+            <i class="fas fa-arrow-left text-sm"></i>
           </button>
+          <div class="flex items-center gap-2 pointer-events-auto">
+            <button type="button" onclick="openPostSelectorModal('reel')" class="bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold px-3.5 py-2 rounded-full shadow-lg flex items-center gap-1.5 transition active:scale-95">
+              <i class="fas fa-plus text-[11px]"></i> Create
+            </button>
+          </div>
         </div>
-        <div id="reels-feed-container" class="px-3 pt-3 pb-32 space-y-4 max-w-md mx-auto"></div>
+        <button id="reels-clear-mode-exit" type="button" onclick="toggleReelClearMode(false)" aria-label="Exit clear mode" class="hidden absolute bottom-[80px] right-4 z-30 px-3 py-1.5 rounded-full bg-black/65 hover:bg-black/80 border border-white/20 text-white text-[11px] font-bold flex items-center gap-1.5 transition active:scale-95">
+          <i class="fas fa-compress-alt text-[10px]"></i> Exit
+        </button>
+        <div id="reels-feed-container" class="h-full w-full overflow-y-auto overscroll-y-contain snap-y snap-mandatory hide-scrollbar bg-[var(--sy-bg)] text-[var(--sy-text)]" style="touch-action: pan-y; -webkit-overflow-scrolling: touch;"></div>
       </section>
 
       <!-- TIKTOK-STYLE PROFILE TAB (Pic 1 with Blurred Cover Fade / Pic 2 Clean Compact Without Cover, No 3-line Menu) -->
@@ -2422,7 +2424,7 @@ export function renderAppShellHtml(): string {
       <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab"></div>
       <h3 class="text-sm font-black uppercase text-center">Add Member</h3>
       <form action="javascript:void(0)" onsubmit="performGroupUserSearch(); return false;" class="relative shrink-0">
-        <input id="group-search-user-input" type="search" enterkeyhint="search" inputmode="search" placeholder="Search phone, email or username" class="w-full p-3 pr-20 bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-xl outline-none text-xs font-semibold">
+        <input id="group-search-user-input" type="search" enterkeyhint="search" inputmode="search" oninput="performGroupUserSearch()" placeholder="Search your chat contacts" class="w-full p-3 pr-20 bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-xl outline-none text-xs font-semibold">
         <button id="btn-group-search-go" type="submit" class="absolute right-2 top-1/2 -translate-y-1/2 bg-blue-600 text-white rounded-lg px-3 py-1.5 text-[10px] font-bold">Search</button>
       </form>
       <div id="group-search-results" class="overflow-y-auto flex-1 space-y-2 max-h-[40vh]"></div>
@@ -2735,6 +2737,131 @@ export function renderAppShellHtml(): string {
       </div>
       <div id="chat-conv-options-list" class="overflow-y-auto space-y-2 pr-0.5"></div>
       <button type="button" onclick="closeBottomSheet('sheet-chat-conv-options')" class="w-full py-3 rounded-xl bg-[var(--sy-surface-muted)] text-xs font-bold shrink-0">Cancel</button>
+    </div>
+  </div>
+
+  <!-- REELS OPTIONS BOTTOM SHEET (Dark Grouped Card Design) -->
+  <div id="sheet-reel-options" data-bottom-sheet class="fixed inset-0 z-[130] bg-black/75 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-md bg-[#1f1f22] text-white rounded-t-3xl border-t border-white/10 px-3.5 pt-2.5 pb-6 max-h-[86vh] flex flex-col">
+      <div data-sheet-handle class="w-10 h-1 rounded-full bg-white/30 mx-auto mb-3 cursor-grab shrink-0"></div>
+      <div class="overflow-y-auto hide-scrollbar space-y-3 pb-2">
+        <!-- Card Group 1: Interested / Not interested -->
+        <div class="bg-[#2b2b2f] rounded-2xl overflow-hidden divide-y divide-white/[0.06]">
+          <button type="button" onclick="handleReelOptionAction('interested')" class="w-full px-4 py-3.5 flex items-center gap-3.5 text-left hover:bg-white/[0.05] active:bg-white/[0.08] transition">
+            <span class="w-7 h-7 flex items-center justify-center text-white text-[19px] shrink-0"><i class="far fa-plus-square"></i></span>
+            <div class="min-w-0 flex-1">
+              <p class="text-[14px] font-semibold text-white leading-tight">Interested</p>
+              <p class="text-[12px] text-zinc-400 leading-snug mt-0.5">More of your reels will be like this.</p>
+            </div>
+          </button>
+          <button type="button" onclick="handleReelOptionAction('not-interested')" class="w-full px-4 py-3.5 flex items-center gap-3.5 text-left hover:bg-white/[0.05] active:bg-white/[0.08] transition">
+            <span class="w-7 h-7 flex items-center justify-center text-white text-[19px] shrink-0"><i class="far fa-minus-square"></i></span>
+            <div class="min-w-0 flex-1">
+              <p class="text-[14px] font-semibold text-white leading-tight">Not interested</p>
+              <p class="text-[12px] text-zinc-400 leading-snug mt-0.5">Fewer of your reels will be like this.</p>
+            </div>
+          </button>
+        </div>
+
+        <!-- Card Group 2: Playback, Quality, Captions, Clear mode, Transcript, Audio & language -->
+        <div class="bg-[#2b2b2f] rounded-2xl overflow-hidden divide-y divide-white/[0.06]">
+          <div>
+            <button type="button" onclick="toggleReelOptionsSubPanel('speed')" class="w-full px-4 py-3.5 flex items-center gap-3.5 text-left hover:bg-white/[0.05] active:bg-white/[0.08] transition">
+              <span class="w-7 h-7 flex items-center justify-center text-white text-[17px] shrink-0"><i class="fas fa-running"></i></span>
+              <span class="text-[14px] font-semibold text-white flex-1">Playback speed</span>
+              <span id="reel-opt-speed-val" class="text-[12px] font-semibold text-zinc-400">1x</span>
+            </button>
+            <div id="reel-opt-sub-speed" class="hidden px-4 pb-3 pt-0.5 flex items-center gap-2">
+              <button type="button" data-reel-speed="0.5" onclick="setReelPlaybackSpeed(0.5)" class="flex-1 py-1.5 rounded-xl bg-white/[0.07] text-xs font-bold text-zinc-200 transition">0.5x</button>
+              <button type="button" data-reel-speed="1" onclick="setReelPlaybackSpeed(1)" class="flex-1 py-1.5 rounded-xl bg-blue-600 text-xs font-bold text-white transition">1x</button>
+              <button type="button" data-reel-speed="1.5" onclick="setReelPlaybackSpeed(1.5)" class="flex-1 py-1.5 rounded-xl bg-white/[0.07] text-xs font-bold text-zinc-200 transition">1.5x</button>
+              <button type="button" data-reel-speed="2" onclick="setReelPlaybackSpeed(2)" class="flex-1 py-1.5 rounded-xl bg-white/[0.07] text-xs font-bold text-zinc-200 transition">2x</button>
+            </div>
+          </div>
+
+          <div>
+            <button type="button" onclick="toggleReelOptionsSubPanel('quality')" class="w-full px-4 py-3.5 flex items-center gap-3.5 text-left hover:bg-white/[0.05] active:bg-white/[0.08] transition">
+              <span class="w-7 h-7 flex items-center justify-center text-white shrink-0"><span class="px-1 py-0.5 rounded border-[1.5px] border-white text-[9px] font-black leading-none tracking-tight">HD</span></span>
+              <span class="text-[14px] font-semibold text-white flex-1">Quality settings</span>
+              <span id="reel-opt-quality-val" class="text-[12px] font-semibold text-zinc-400">Auto</span>
+            </button>
+            <div id="reel-opt-sub-quality" class="hidden px-4 pb-3 pt-0.5 flex items-center gap-2">
+              <button type="button" data-reel-quality="auto" onclick="setReelQuality('auto')" class="flex-1 py-1.5 rounded-xl bg-blue-600 text-xs font-bold text-white transition">Auto</button>
+              <button type="button" data-reel-quality="hd" onclick="setReelQuality('hd')" class="flex-1 py-1.5 rounded-xl bg-white/[0.07] text-xs font-bold text-zinc-200 transition">HD</button>
+              <button type="button" data-reel-quality="data-saver" onclick="setReelQuality('data-saver')" class="flex-1 py-1.5 rounded-xl bg-white/[0.07] text-xs font-bold text-zinc-200 transition">Data Saver</button>
+            </div>
+          </div>
+
+          <button type="button" onclick="handleReelOptionAction('toggle-captions')" class="w-full px-4 py-3.5 flex items-center gap-3.5 text-left hover:bg-white/[0.05] active:bg-white/[0.08] transition">
+            <span class="w-7 h-7 flex items-center justify-center text-white shrink-0"><span class="px-1 py-0.5 rounded border-[1.5px] border-white text-[9px] font-black leading-none tracking-tight">CC</span></span>
+            <span class="text-[14px] font-semibold text-white flex-1">Captions</span>
+            <span id="reel-opt-captions-val" class="text-[12px] font-semibold text-zinc-400">On</span>
+          </button>
+
+          <button type="button" onclick="handleReelOptionAction('toggle-clear-mode')" class="w-full px-4 py-3.5 flex items-center gap-3.5 text-left hover:bg-white/[0.05] active:bg-white/[0.08] transition">
+            <span class="w-7 h-7 flex items-center justify-center text-white text-[16px] shrink-0"><i class="fas fa-expand-alt"></i></span>
+            <span class="text-[14px] font-semibold text-white flex-1">Clear mode</span>
+            <span id="reel-opt-clearmode-val" class="text-[12px] font-semibold text-zinc-400">Off</span>
+          </button>
+
+          <div class="w-full px-4 py-3.5 flex items-center gap-3.5 text-left opacity-45 cursor-not-allowed select-none" aria-disabled="true">
+            <span class="w-7 h-7 flex items-center justify-center text-zinc-400 text-[17px] shrink-0"><i class="far fa-file-alt"></i></span>
+            <div class="min-w-0 flex-1">
+              <p class="text-[14px] font-semibold text-zinc-300 leading-tight">Transcript</p>
+              <p class="text-[12px] text-zinc-400 leading-snug mt-0.5">The creator hasn't uploaded a transcript for this reel</p>
+            </div>
+          </div>
+
+          <div>
+            <button type="button" onclick="toggleReelOptionsSubPanel('audio')" class="w-full px-4 py-3.5 flex items-center gap-3.5 text-left hover:bg-white/[0.05] active:bg-white/[0.08] transition">
+              <span class="w-7 h-7 flex items-center justify-center text-white text-[17px] shrink-0"><i class="fas fa-language"></i></span>
+              <span class="text-[14px] font-semibold text-white flex-1">Audio and language</span>
+              <span id="reel-opt-audio-val" class="text-[12px] font-semibold text-zinc-400 truncate max-w-[96px]">Original</span>
+            </button>
+            <div id="reel-opt-sub-audio" class="hidden px-4 pb-3 pt-0.5 space-y-2">
+              <p id="reel-opt-audio-track-label" class="text-[11px] text-zinc-400 truncate">Audio track: Original audio</p>
+              <div class="flex items-center gap-2">
+                <button type="button" data-reel-lang="original" onclick="setReelAudioLanguage('original')" class="flex-1 py-1.5 rounded-xl bg-blue-600 text-xs font-bold text-white transition">Original</button>
+                <button type="button" data-reel-lang="bn" onclick="setReelAudioLanguage('bn')" class="flex-1 py-1.5 rounded-xl bg-white/[0.07] text-xs font-bold text-zinc-200 transition">Bengali</button>
+                <button type="button" data-reel-lang="en" onclick="setReelAudioLanguage('en')" class="flex-1 py-1.5 rounded-xl bg-white/[0.07] text-xs font-bold text-zinc-200 transition">English</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Card Group 3: Auto-scroll toggle -->
+        <div class="bg-[#2b2b2f] rounded-2xl overflow-hidden">
+          <button type="button" id="reel-opt-autoscroll-toggle" role="switch" aria-checked="false" onclick="handleReelOptionAction('toggle-autoscroll')" class="w-full px-4 py-3.5 flex items-center gap-3.5 text-left hover:bg-white/[0.05] active:bg-white/[0.08] transition">
+            <span class="w-7 h-7 flex items-center justify-center text-white text-[16px] shrink-0"><i class="fas fa-step-forward"></i></span>
+            <span class="text-[14px] font-semibold text-white flex-1">Auto-scroll to next reel</span>
+            <span id="reel-opt-autoscroll-track" class="relative w-12 h-7 rounded-full bg-zinc-600 transition-colors shrink-0 flex items-center px-0.5">
+              <span id="reel-opt-autoscroll-thumb" class="w-6 h-6 rounded-full bg-white shadow transition-transform translate-x-0"></span>
+            </span>
+          </button>
+        </div>
+
+        <!-- Card Group 4: Save, Copy link, Find support or report -->
+        <div class="bg-[#2b2b2f] rounded-2xl overflow-hidden divide-y divide-white/[0.06]">
+          <button type="button" onclick="handleReelOptionAction('save')" class="w-full px-4 py-3.5 flex items-center gap-3.5 text-left hover:bg-white/[0.05] active:bg-white/[0.08] transition">
+            <span id="reel-opt-save-icon" class="w-7 h-7 flex items-center justify-center text-white text-[18px] shrink-0"><i class="far fa-bookmark"></i></span>
+            <div class="min-w-0 flex-1">
+              <p id="reel-opt-save-title" class="text-[14px] font-semibold text-white leading-tight">Save reel</p>
+              <p id="reel-opt-save-sub" class="text-[12px] text-zinc-400 leading-snug mt-0.5">Add this to your saved reels.</p>
+            </div>
+          </button>
+          <button type="button" onclick="handleReelOptionAction('copy-link')" class="w-full px-4 py-3.5 flex items-center gap-3.5 text-left hover:bg-white/[0.05] active:bg-white/[0.08] transition">
+            <span class="w-7 h-7 flex items-center justify-center text-white text-[18px] shrink-0"><i class="far fa-copy"></i></span>
+            <span class="text-[14px] font-semibold text-white flex-1">Copy link</span>
+          </button>
+          <button type="button" onclick="handleReelOptionAction('report')" class="w-full px-4 py-3.5 flex items-center gap-3.5 text-left hover:bg-white/[0.05] active:bg-white/[0.08] transition">
+            <span class="w-7 h-7 flex items-center justify-center text-white text-[19px] shrink-0"><i class="fas fa-exclamation-circle"></i></span>
+            <div class="min-w-0 flex-1">
+              <p class="text-[14px] font-semibold text-white leading-tight">Find support or report reel</p>
+              <p class="text-[12px] text-zinc-400 leading-snug mt-0.5">I'm concerned about this reel.</p>
+            </div>
+          </button>
+        </div>
+      </div>
     </div>
   </div>
 

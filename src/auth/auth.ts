@@ -483,6 +483,77 @@ export async function handleAuthAction(): Promise<void> {
   });
 }
 
+const ME_DISPLAY_CACHE_KEY = 'syphra_me_cache_v1';
+
+function withAuthTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        resolve(fallback);
+      }
+    }, ms);
+    promise
+      .then((val) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve(val);
+        }
+      })
+      .catch(() => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve(fallback);
+        }
+      });
+  });
+}
+
+function writeMeDisplayCache(profile: UserProfile): void {
+  try {
+    if (typeof localStorage === 'undefined' || !profile.uid) return;
+    // Store strictly non-sensitive display fields only (no email/phone/security tokens)
+    const slim = {
+      uid: profile.uid,
+      name: profile.name || '',
+      username: profile.username || '',
+      pfp: profile.pfp && profile.pfp.length < 2200 ? profile.pfp : '',
+      coverPhoto: profile.coverPhoto && profile.coverPhoto.length < 2200 ? profile.coverPhoto : '',
+      isVerified: Boolean(profile.isVerified),
+    };
+    localStorage.setItem(ME_DISPLAY_CACHE_KEY, JSON.stringify(slim));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function readMeDisplayCache(uid: string): UserProfile | null {
+  try {
+    if (typeof localStorage === 'undefined' || !uid) return null;
+    const raw = localStorage.getItem(ME_DISPLAY_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<UserProfile>;
+    if (parsed.uid !== uid || !parsed.name) return null;
+    return {
+      uid,
+      name: parsed.name,
+      username: parsed.username || '',
+      phone: '',
+      email: '',
+      bio: '',
+      pfp: parsed.pfp || '',
+      coverPhoto: parsed.coverPhoto || '',
+      isVerified: Boolean(parsed.isVerified),
+      joined: Date.now(),
+    };
+  } catch {
+    return null;
+  }
+}
+
 function hideLoadingScreen(): void {
   const loading = document.getElementById('screen-loading');
   if (loading) loading.classList.add('hidden');
@@ -494,18 +565,52 @@ export async function checkUser(user: User): Promise<void> {
     const targetUid = isAdminAccount ? 'nexgen_officials' : user.uid;
 
     const [snap, settingsSnap] = await Promise.all([
-      get(ref(rtdb, `users/${targetUid}`)),
-      get(ref(rtdb, 'system_settings/feature_limits')),
+      withAuthTimeout(get(ref(rtdb, `users/${targetUid}`)), 2200, null),
+      withAuthTimeout(get(ref(rtdb, 'system_settings/feature_limits')), 2200, null),
     ]);
 
-    if (settingsSnap.exists()) {
+    if (settingsSnap && settingsSnap.exists()) {
       appState.featureLimits = settingsSnap.val() as FeatureLimitsConfig;
+    }
+
+    if (!snap) {
+      const cachedMe = readMeDisplayCache(targetUid);
+      if (cachedMe) {
+        appState.myData = cachedMe;
+        watchBroadcastChannel();
+        void ensureBroadcastChatNode(cachedMe.uid);
+        setupPresence(cachedMe.uid);
+        initNotificationsListener(cachedMe.uid);
+        showMain();
+        // Background revalidation once RTDB responds
+        void get(ref(rtdb, `users/${targetUid}`))
+          .then((freshSnap) => {
+            if (!freshSnap.exists()) return;
+            const freshProfile = freshSnap.val() as UserProfile;
+            if (isAdminAccount) freshProfile.uid = 'nexgen_officials';
+            if (freshProfile.permanentlyDisabled === true || Number(freshProfile.blocked_until || 0) > Date.now()) {
+              void checkUser(user);
+              return;
+            }
+            appState.myData = freshProfile;
+            writeMeDisplayCache(freshProfile);
+          })
+          .catch(() => undefined);
+        return;
+      }
+      hideLoadingScreen();
+      document.getElementById('screen-welcome')?.classList.add('hidden');
+      document.getElementById('screen-auth')?.classList.remove('hidden');
+      appState.hasInitializedSucceeded = true;
+      showToast('Connection is slow. Please retry.', 'warning');
+      return;
     }
 
     if (snap.exists()) {
       const profile = snap.val() as UserProfile;
       if (isAdminAccount) profile.uid = 'nexgen_officials';
       appState.myData = profile;
+      writeMeDisplayCache(profile);
 
       // Remote Admin App: permanent disable check
       if (!isAdminAccount && profile.permanentlyDisabled === true) {
@@ -646,6 +751,11 @@ export async function checkUser(user: User): Promise<void> {
   } catch (err) {
     console.error('Initialization error:', err);
     hideLoadingScreen();
+    try {
+      localStorage.removeItem(ME_DISPLAY_CACHE_KEY);
+    } catch {
+      // ignore
+    }
     showToast('Unable to initialize session. Please retry.', 'error');
   }
 }
@@ -922,7 +1032,7 @@ export function openWarningDetailsModal(): void {
     titleEl.textContent = warning.level === 2 ? 'HIGH RISK SAFETY WARNING' : 'Safety Guidelines Warning';
   }
   if (descEl) {
-    descEl.innerHTML = `<p>${warning.reason || 'Official account warning due to policy violations.'}</p>`;
+    descEl.innerHTML = `<p>${escapeHtml(warning.reason || 'Official account warning due to policy violations.')}</p>`;
   }
   if (issueEl) issueEl.textContent = new Date(warning.timestamp).toLocaleDateString();
   if (expEl) expEl.textContent = new Date(warning.timestamp + 30 * 24 * 60 * 60 * 1000).toLocaleDateString();
@@ -960,6 +1070,11 @@ export async function logout(options?: { skipConfirm?: boolean } | Event): Promi
   appState.usersCache.clear();
   appState.isChatUnlocked = false;
   appState.chatLockToken = null;
+  try {
+    localStorage.removeItem(ME_DISPLAY_CACHE_KEY);
+  } catch {
+    // ignore storage errors
+  }
   if (auth) {
     await signOut(auth);
   }

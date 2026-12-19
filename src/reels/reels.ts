@@ -1,10 +1,19 @@
 import { get, onValue, ref } from 'firebase/database';
 import { appState } from '../app/state';
+import { closeBottomSheet, openBottomSheet } from '../components/bottomSheet';
+import { showToast } from '../components/toast';
 import { rtdb } from '../firebase/client';
+import { switchTab } from '../navigation/navigation';
+import { isPostSavedInAnyCollection, openSaveToCollectionSheet } from '../posts/collections';
 import {
-  fetchAllFeedPosts,
+  fetchReelsFast,
+  getCachedFeedReels,
+  getCachedUserProfile,
   openPostDetail,
+  openPostReportSheet,
   openSharePostSheet,
+  pauseAllFeedVideos,
+  toggleFeedFollowAuthor,
   togglePostReaction,
   type EnrichedFeedPost,
 } from '../posts/posts';
@@ -19,22 +28,464 @@ import {
 
 export const INITIAL_REELS_COUNT = 4;
 export const REELS_PREFETCH_BATCH = 4;
-export const REELS_LOOKAHEAD_WINDOW = 3;
+export const REELS_LOOKAHEAD_WINDOW = 1;
+export const REEL_REACTIONS = ['❤️', '👍', '😂', '😮', '😢', '🔥', '🥰'] as const;
+
+const HOME_REELS_SHELF_HIDDEN_KEY = 'syphra_home_reels_shelf_hidden';
+const REELS_AUTOSCROLL_KEY = 'syphra_reels_autoscroll';
+const REELS_NOT_INTERESTED_KEY = 'syphra_reels_not_interested';
+const REELS_SNAPSHOT_STORAGE_KEY = 'syphra_reels_cache_v2';
+const REELS_SNAPSHOT_MAX_AGE_MS = 10 * 60_000;
+
+export type ReelQualityMode = 'auto' | 'hd' | 'data-saver';
+export type ReelAudioLanguage = 'original' | 'bn' | 'en';
 
 let reelsObserver: IntersectionObserver | null = null;
 let reelsQueue: EnrichedFeedPost[] = [];
 let renderedReelsCount = 0;
 let activeScrollCleanup: (() => void) | null = null;
 let reelsPreloadedOnce = false;
+let shelfOutsideClickBound = false;
+
+// Audio is ALWAYS ON (unmuted) — no mute/unmute button in Reels UI.
+let autoScrollToNextReel = readBoolPref(REELS_AUTOSCROLL_KEY, false);
+let reelPlaybackSpeed = 1;
+let reelQuality: ReelQualityMode = 'auto';
+let reelCaptionsEnabled = true;
+let reelClearMode = false;
+let reelAudioLanguage: ReelAudioLanguage = 'original';
+let pendingTargetReelKey: string | null = null;
+let activeReelIndex = 0;
+let activeOptionsTarget: { postId: string; authorUid: string } | null = null;
+
+function readBoolPref(key: string, fallback: boolean): boolean {
+  try {
+    if (typeof localStorage === 'undefined') return fallback;
+    const raw = localStorage.getItem(key);
+    if (raw === 'true') return true;
+    if (raw === 'false') return false;
+  } catch {
+    // ignore storage errors
+  }
+  return fallback;
+}
+
+function writeBoolPref(key: string, value: boolean): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(key, value ? 'true' : 'false');
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function readNotInterestedIds(): Set<string> {
+  try {
+    if (typeof localStorage === 'undefined') return new Set();
+    const raw = localStorage.getItem(REELS_NOT_INTERESTED_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? new Set(parsed.map(String)) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function addNotInterestedId(postId: string): void {
+  const next = readNotInterestedIds();
+  next.add(postId);
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(REELS_NOT_INTERESTED_KEY, JSON.stringify(Array.from(next).slice(-200)));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function isHomeReelsShelfHidden(): boolean {
+  return readBoolPref(HOME_REELS_SHELF_HIDDEN_KEY, false);
+}
+
+export function closeHomeReelsShelfMenu(): void {
+  document.getElementById('home-reels-shelf-menu')?.classList.add('hidden');
+}
+
+function ensureShelfOutsideClickBound(): void {
+  if (shelfOutsideClickBound) return;
+  shelfOutsideClickBound = true;
+  document.addEventListener('click', (ev) => {
+    const target = ev.target as HTMLElement | null;
+    if (!target) return;
+    if (target.closest('#home-reels-shelf-menu') || target.closest('#home-reels-shelf-menu-btn')) {
+      return;
+    }
+    closeHomeReelsShelfMenu();
+    if (!target.closest('[data-reel-like-wrap]')) {
+      closeAllReelReactionTrays();
+    }
+  });
+}
+
+export function toggleHomeReelsShelfMenu(event?: Event): void {
+  event?.stopPropagation();
+  ensureShelfOutsideClickBound();
+  const menu = document.getElementById('home-reels-shelf-menu');
+  if (!menu) return;
+  menu.classList.toggle('hidden');
+}
+
+export function hideHomeReelsShelf(): void {
+  writeBoolPref(HOME_REELS_SHELF_HIDDEN_KEY, true);
+  closeHomeReelsShelfMenu();
+  const shelf = document.getElementById('home-reels-shelf');
+  if (shelf) shelf.remove();
+  showToast('Reels shelf hidden', 'info');
+}
+
+export function closeAllReelReactionTrays(): void {
+  document.querySelectorAll<HTMLElement>('[data-reel-reaction-tray]').forEach((el) => el.classList.add('hidden'));
+}
+
+export function deriveVideoThumbnailUrl(videoUrl: string): string {
+  const safe = sanitizeUrl(videoUrl);
+  if (!safe) return '';
+  // Automatically ask Cloudinary for a tiny cached JPG poster frame so Home shelf never spawns <video> decoders
+  if (safe.includes('res.cloudinary.com') && safe.includes('/video/upload/')) {
+    const transformed = safe.replace('/video/upload/', '/video/upload/so_0.1,f_jpg,q_auto,w_320/');
+    return transformed.replace(/\.(mp4|mov|webm|m4v|mkv|avi)(\?.*)?$/i, '.jpg$2');
+  }
+  return '';
+}
+
+function isPlaceholderAuthorName(name: string | undefined): boolean {
+  const cleaned = String(name || '').trim().toLowerCase();
+  return !cleaned || cleaned === 'syphra user' || cleaned === 'user' || /^@[a-z0-9_-]{4,8}$/.test(cleaned);
+}
+
+function applyResolvedAuthorToReelDom(uid: string, name: string, username: string, pfp: string, isVerified: boolean): void {
+  if (isPlaceholderAuthorName(name)) return;
+  const safeName = name.trim();
+  const safeUsername = (username || uid.slice(0, 6)).trim();
+  const safeAvatar = sanitizeUrl(pfp, buildAvatarFallback(safeName));
+  const badgeHtml = isVerified ? getVerifiedBadgeMarkup(14) : '';
+
+  reelsQueue.forEach((r) => {
+    if (r.authorUid === uid) {
+      r.author = { ...r.author, name: safeName, username: safeUsername, pfp: pfp || r.author.pfp, isVerified };
+    }
+  });
+
+  document.querySelectorAll<HTMLElement>(`[data-reel-author-name]`).forEach((el) => {
+    if (el.dataset.reelAuthorName === uid) {
+      el.innerHTML = `${escapeHtml(safeName)}${badgeHtml}`;
+    }
+  });
+  document.querySelectorAll<HTMLElement>(`[data-reel-author-username]`).forEach((el) => {
+    if (el.dataset.reelAuthorUsername === uid) {
+      const relTime = el.dataset.reelTimeLabel || '';
+      el.textContent = relTime ? `@${safeUsername} • ${relTime}` : `@${safeUsername}`;
+    }
+  });
+  document.querySelectorAll<HTMLImageElement>(`img[data-reel-author-pfp]`).forEach((img) => {
+    if (img.dataset.reelAuthorPfp === uid) {
+      img.src = safeAvatar;
+    }
+  });
+}
+
+function hydrateReelAuthorsInBackground(reels: EnrichedFeedPost[], myUid: string): void {
+  const uidsToFetch = Array.from(
+    new Set(
+      reels
+        .filter((r) => isPlaceholderAuthorName(r.author?.name) || !r.author?.username)
+        .map((r) => r.authorUid)
+        .filter(Boolean),
+    ),
+  );
+  if (uidsToFetch.length === 0) return;
+
+  void Promise.all(
+    uidsToFetch.map(async (uid) => {
+      const profile = await getCachedUserProfile(uid);
+      if (profile && !isPlaceholderAuthorName(profile.name)) {
+        applyResolvedAuthorToReelDom(uid, profile.name, profile.username, profile.pfp, Boolean(profile.isVerified));
+      }
+    }),
+  ).then(() => {
+    if (myUid && reelsQueue.length > 0) {
+      writeReelsSnapshot(myUid, reelsQueue);
+    }
+  });
+}
+
+export function buildHomeReelsShelfElement(reels: EnrichedFeedPost[]): HTMLElement | null {
+  if (isHomeReelsShelfHidden()) return null;
+  const blockedIds = readNotInterestedIds();
+  const validReels = reels.filter(
+    (r) => (r.isReel || r.type === 'reel') && sanitizeUrl(r.url) && !blockedIds.has(r.postId),
+  );
+  if (validReels.length === 0) return null;
+
+  ensureShelfOutsideClickBound();
+
+  const shelf = document.createElement('section');
+  shelf.id = 'home-reels-shelf';
+  shelf.className = 'sy-home-reels-shelf py-3 border-y border-[var(--sy-border)] bg-[var(--sy-bg)] space-y-2.5';
+
+  const cardsHtml = validReels
+    .slice(0, 12)
+    .map((reel) => {
+      const safePoster = sanitizeUrl(reel.thumbnail) || deriveVideoThumbnailUrl(reel.url || '');
+      const safeAvatar = sanitizeUrl(reel.author.pfp, buildAvatarFallback(reel.author.name));
+      const shortCaption = reel.caption ? reel.caption.trim() : '';
+      // Never spin up <video> decoders inside the Home feed shelf — always render fast lazy <img> or lightweight poster surface
+      const mediaHtml = safePoster
+        ? `<img src="${escapeHtml(safePoster)}" alt="" loading="lazy" decoding="async" class="w-full h-full object-cover">`
+        : `<div class="w-full h-full bg-gradient-to-br from-slate-800 via-zinc-900 to-slate-950 flex items-center justify-center"><i class="fas fa-clapperboard text-2xl text-white/30"></i></div>`;
+
+      return `
+        <button
+          type="button"
+          data-home-reel-card="${escapeHtml(reel.postId)}"
+          onclick="openReelFromHomeShelf('${escapeHtml(reel.postId)}','${escapeHtml(reel.authorUid)}')"
+          class="sy-home-reel-card relative w-[142px] h-[228px] shrink-0 rounded-2xl overflow-hidden bg-zinc-900 border border-[var(--sy-border)] text-left focus:outline-none active:scale-[0.98]"
+        >
+          ${mediaHtml}
+          <div class="absolute inset-x-0 bottom-0 h-24 bg-gradient-to-t from-black/90 via-black/45 to-transparent pointer-events-none"></div>
+          <div class="absolute inset-x-0 bottom-0 p-2.5 space-y-1 pointer-events-none">
+            <div class="flex items-center gap-1.5 min-w-0">
+              <img src="${escapeHtml(safeAvatar)}" data-reel-author-pfp="${escapeHtml(reel.authorUid)}" alt="" loading="lazy" decoding="async" class="w-6 h-6 rounded-full object-cover border border-white/75 shrink-0">
+              <span data-reel-author-name="${escapeHtml(reel.authorUid)}" class="sy-reel-text-shadow text-[11px] font-bold text-white truncate">${escapeHtml(reel.author.name)}</span>
+            </div>
+            ${
+              shortCaption
+                ? `<p class="sy-reel-text-shadow text-[10px] leading-snug text-zinc-200 line-clamp-2">${escapeHtml(shortCaption)}</p>`
+                : ''
+            }
+          </div>
+        </button>`;
+    })
+    .join('');
+
+  hydrateReelAuthorsInBackground(validReels, appState.myData?.uid || '');
+
+  shelf.innerHTML = `
+    <div id="home-reels-shelf-header" class="flex items-center justify-between px-3.5 relative">
+      <div class="flex items-center gap-2 text-[var(--sy-text)]">
+        <i class="fas fa-clapperboard text-[15px] text-blue-500"></i>
+        <span class="text-[15px] font-black tracking-tight">Reels</span>
+      </div>
+
+      <div class="flex items-center gap-1 relative">
+        <button
+          id="home-reels-shelf-menu-btn"
+          type="button"
+          onclick="toggleHomeReelsShelfMenu(event)"
+          aria-label="Reels shelf options"
+          class="w-8 h-8 rounded-full hover:bg-[var(--sy-surface-muted)] text-[var(--sy-text-secondary)] flex items-center justify-center transition active:scale-90"
+        >
+          <i class="fas fa-ellipsis-h text-sm"></i>
+        </button>
+        <button
+          id="home-reels-shelf-close-btn"
+          type="button"
+          onclick="hideHomeReelsShelf()"
+          aria-label="Close Reels shelf"
+          class="w-8 h-8 rounded-full hover:bg-[var(--sy-surface-muted)] text-[var(--sy-text-secondary)] flex items-center justify-center transition active:scale-90"
+        >
+          <i class="fas fa-times text-sm"></i>
+        </button>
+        <div
+          id="home-reels-shelf-menu"
+          class="hidden absolute right-0 top-9 z-30 min-w-[140px] rounded-2xl bg-[var(--sy-surface)] border border-[var(--sy-border)] shadow-xl overflow-hidden py-1"
+        >
+          <button
+            type="button"
+            onclick="hideHomeReelsShelf()"
+            class="w-full px-3.5 py-2.5 text-left text-xs font-bold text-[var(--sy-text)] hover:bg-[var(--sy-surface-muted)] flex items-center gap-2.5 transition"
+          >
+            <i class="fas fa-eye-slash text-[var(--sy-text-secondary)]"></i>
+            <span>Hide</span>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div class="sy-home-reels-shelf-scroll flex items-stretch gap-2.5 overflow-x-auto hide-scrollbar px-3.5 pb-1">
+      ${cardsHtml}
+    </div>
+  `;
+
+  return shelf;
+}
+
+function readReelsSnapshot(myUid: string): EnrichedFeedPost[] | null {
+  try {
+    if (typeof localStorage === 'undefined' || !myUid) return null;
+    const raw = localStorage.getItem(REELS_SNAPSHOT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { uid?: string; savedAt?: number; items?: EnrichedFeedPost[] };
+    if (parsed.uid !== myUid || !Array.isArray(parsed.items) || parsed.items.length === 0) return null;
+    if (Date.now() - Number(parsed.savedAt || 0) > REELS_SNAPSHOT_MAX_AGE_MS) return null;
+    return parsed.items;
+  } catch {
+    return null;
+  }
+}
+
+function writeReelsSnapshot(myUid: string, items: EnrichedFeedPost[]): void {
+  try {
+    if (typeof localStorage === 'undefined' || !myUid) return;
+    // Never poison cache with placeholder 'Syphra User' entries
+    const realItems = items.filter((item) => !isPlaceholderAuthorName(item.author?.name));
+    if (realItems.length === 0) return;
+    const slim = realItems.slice(0, 4).map((item) => ({
+      ...item,
+      author: {
+        uid: item.author.uid,
+        name: item.author.name,
+        username: item.author.username,
+        phone: '',
+        email: '',
+        bio: '',
+        pfp: item.author.pfp && item.author.pfp.length < 1800 ? item.author.pfp : '',
+        joined: item.author.joined,
+        isVerified: item.author.isVerified,
+      },
+    }));
+    localStorage.setItem(
+      REELS_SNAPSHOT_STORAGE_KEY,
+      JSON.stringify({ uid: myUid, savedAt: Date.now(), items: slim }),
+    );
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function pauseAllReelsVideos(): void {
+  document.querySelectorAll<HTMLVideoElement>('#reels-feed-container video.sy-reel-video').forEach((vid) => {
+    try {
+      vid.pause();
+    } catch {
+      // ignore
+    }
+  });
+}
+
+function syncReelOptionsUi(): void {
+  const speedVal = document.getElementById('reel-opt-speed-val');
+  if (speedVal) speedVal.textContent = `${reelPlaybackSpeed}x`;
+  document.querySelectorAll<HTMLButtonElement>('[data-reel-speed]').forEach((btn) => {
+    const active = Number(btn.dataset.reelSpeed) === reelPlaybackSpeed;
+    btn.classList.toggle('bg-blue-600', active);
+    btn.classList.toggle('text-white', active);
+    btn.classList.toggle('bg-white/[0.07]', !active);
+    btn.classList.toggle('text-zinc-200', !active);
+  });
+
+  const qualityLabelMap: Record<ReelQualityMode, string> = {
+    auto: 'Auto',
+    hd: 'HD',
+    'data-saver': 'Data Saver',
+  };
+  const qualityVal = document.getElementById('reel-opt-quality-val');
+  if (qualityVal) qualityVal.textContent = qualityLabelMap[reelQuality];
+  document.querySelectorAll<HTMLButtonElement>('[data-reel-quality]').forEach((btn) => {
+    const active = btn.dataset.reelQuality === reelQuality;
+    btn.classList.toggle('bg-blue-600', active);
+    btn.classList.toggle('text-white', active);
+    btn.classList.toggle('bg-white/[0.07]', !active);
+    btn.classList.toggle('text-zinc-200', !active);
+  });
+
+  const captionsVal = document.getElementById('reel-opt-captions-val');
+  if (captionsVal) captionsVal.textContent = reelCaptionsEnabled ? 'On' : 'Off';
+
+  const clearVal = document.getElementById('reel-opt-clearmode-val');
+  if (clearVal) clearVal.textContent = reelClearMode ? 'On' : 'Off';
+
+  const langLabelMap: Record<ReelAudioLanguage, string> = {
+    original: 'Original',
+    bn: 'Bengali',
+    en: 'English',
+  };
+  const audioVal = document.getElementById('reel-opt-audio-val');
+  if (audioVal) audioVal.textContent = langLabelMap[reelAudioLanguage];
+  document.querySelectorAll<HTMLButtonElement>('[data-reel-lang]').forEach((btn) => {
+    const active = btn.dataset.reelLang === reelAudioLanguage;
+    btn.classList.toggle('bg-blue-600', active);
+    btn.classList.toggle('text-white', active);
+    btn.classList.toggle('bg-white/[0.07]', !active);
+    btn.classList.toggle('text-zinc-200', !active);
+  });
+
+  const autoSwitch = document.getElementById('reel-opt-autoscroll-toggle');
+  const autoTrack = document.getElementById('reel-opt-autoscroll-track');
+  const autoThumb = document.getElementById('reel-opt-autoscroll-thumb');
+  if (autoSwitch) autoSwitch.setAttribute('aria-checked', autoScrollToNextReel ? 'true' : 'false');
+  if (autoTrack) {
+    autoTrack.classList.toggle('bg-blue-600', autoScrollToNextReel);
+    autoTrack.classList.toggle('bg-zinc-600', !autoScrollToNextReel);
+  }
+  if (autoThumb) {
+    autoThumb.classList.toggle('translate-x-5', autoScrollToNextReel);
+    autoThumb.classList.toggle('translate-x-0', !autoScrollToNextReel);
+  }
+
+  const feedContainer = document.getElementById('reels-feed-container');
+  if (feedContainer) {
+    feedContainer.classList.toggle('is-clear-mode', reelClearMode);
+    feedContainer.classList.toggle('is-captions-hidden', !reelCaptionsEnabled);
+  }
+  const clearExit = document.getElementById('reels-clear-mode-exit');
+  if (clearExit) clearExit.classList.toggle('hidden', !reelClearMode);
+
+  if (activeOptionsTarget) {
+    const saved = isPostSavedInAnyCollection(activeOptionsTarget.postId);
+    const saveIcon = document.getElementById('reel-opt-save-icon');
+    const saveTitle = document.getElementById('reel-opt-save-title');
+    const saveSub = document.getElementById('reel-opt-save-sub');
+    if (saveIcon) {
+      saveIcon.innerHTML = saved
+        ? '<i class="fas fa-bookmark text-blue-400"></i>'
+        : '<i class="fas fa-bookmark text-white/90"></i>';
+    }
+    if (saveTitle) saveTitle.textContent = saved ? 'Saved' : 'Save reel';
+    if (saveSub) {
+      saveSub.textContent = saved ? 'Manage collections for this reel.' : 'Add this to your saved reels.';
+    }
+
+    const reel = reelsQueue.find(
+      (r) => r.postId === activeOptionsTarget?.postId && r.authorUid === activeOptionsTarget?.authorUid,
+    );
+    const audioTrackEl = document.getElementById('reel-opt-audio-track-label');
+    if (audioTrackEl) {
+      const trackName = reel?.reelAudio?.title ? `${reel.reelAudio.title}` : 'Original audio';
+      audioTrackEl.textContent = `Audio track: ${trackName}`;
+    }
+  }
+}
+
+export function syncReelSaveButton(postId: string): void {
+  const iconWrap = document.getElementById(`reel-save-icon-${postId}`);
+  if (!iconWrap) return;
+  const saved = isPostSavedInAnyCollection(postId);
+  iconWrap.innerHTML = saved
+    ? '<i class="fas fa-bookmark text-blue-400"></i>'
+    : '<i class="fas fa-bookmark text-white/90"></i>';
+}
 
 export function updateReelPreloadWindow(activeIndex: number): void {
   const videos = document.querySelectorAll<HTMLVideoElement>('#reels-feed-container video.sy-reel-video');
   videos.forEach((vid) => {
     const idx = Number(vid.dataset.reelIndex ?? -1);
     if (idx < 0) return;
-    if (idx >= activeIndex - 1 && idx <= activeIndex + REELS_LOOKAHEAD_WINDOW) {
+    // Keep at most active + 1 lookahead buffered to prevent mobile decoder & bandwidth stutter
+    if (idx >= activeIndex && idx <= activeIndex + REELS_LOOKAHEAD_WINDOW) {
       if (vid.preload !== 'auto') vid.preload = 'auto';
-    } else if (Math.abs(idx - activeIndex) > 6) {
+    } else if (Math.abs(idx - activeIndex) > 2) {
       vid.pause();
       if (vid.preload !== 'none') vid.preload = 'none';
     } else {
@@ -43,98 +494,361 @@ export function updateReelPreloadWindow(activeIndex: number): void {
   });
 }
 
+function scrollToReelIndex(index: number, instant = false): void {
+  const container = document.getElementById('reels-feed-container');
+  if (!container) return;
+  if (index >= renderedReelsCount && renderedReelsCount < reelsQueue.length) {
+    appendNextReelsBatch(Math.max(REELS_PREFETCH_BATCH, index - renderedReelsCount + 2));
+  }
+  const slide = container.querySelector<HTMLElement>(`article[data-reel-index="${index}"]`);
+  if (!slide) return;
+
+  activeReelIndex = index;
+  pauseAllReelsVideos();
+  if (typeof slide.scrollIntoView === 'function') {
+    slide.scrollIntoView({ behavior: instant ? 'auto' : 'smooth', block: 'start' });
+  } else {
+    container.scrollTop = slide.offsetTop;
+  }
+
+  updateReelPreloadWindow(index);
+  const video = slide.querySelector<HTMLVideoElement>('video.sy-reel-video');
+  if (video) {
+    video.muted = false;
+    video.playbackRate = reelPlaybackSpeed;
+    video.loop = !autoScrollToNextReel;
+    void video.play().catch(() => undefined);
+  }
+}
+
+function spawnReelDoubleTapHeart(container: HTMLElement, clientX: number, clientY: number): void {
+  const rect = container.getBoundingClientRect();
+  const heart = document.createElement('span');
+  heart.className = 'sy-post-dbltap-heart pointer-events-none absolute z-30 text-white drop-shadow-2xl';
+  heart.style.left = `${rect.width > 0 ? clientX - rect.left : 180}px`;
+  heart.style.top = `${rect.height > 0 ? clientY - rect.top : 300}px`;
+  heart.style.fontSize = '68px';
+  heart.innerHTML = '<i class="fas fa-heart text-rose-500"></i>';
+  container.appendChild(heart);
+  setTimeout(() => heart.remove(), 750);
+}
+
 function createReelCard(reel: EnrichedFeedPost, index: number, myUid: string): HTMLElement {
   const card = document.createElement('article');
   card.className =
-    'relative rounded-3xl overflow-hidden bg-black border border-[var(--sy-border)] shadow-xl h-[74vh] max-h-[680px] flex flex-col justify-end';
+    'sy-reel-slide relative w-full h-full shrink-0 snap-start snap-always overflow-hidden bg-[var(--sy-bg)] flex flex-col justify-end';
   card.dataset.reelIndex = String(index);
+  const compositeKey = `${reel.authorUid}_${reel.postId}`;
+  card.dataset.reelKey = compositeKey;
 
   const safeVideoUrl = sanitizeUrl(reel.url);
-  const safePoster = sanitizeUrl(reel.thumbnail);
+  const safePoster = sanitizeUrl(reel.thumbnail) || deriveVideoThumbnailUrl(reel.url || '');
   const safeAvatar = sanitizeUrl(reel.author.pfp, buildAvatarFallback(reel.author.name));
   const badge = reel.author.isVerified ? getVerifiedBadgeMarkup(14) : '';
-  const compositeKey = `${reel.authorUid}_${reel.postId}`;
-  const initialPreload = index < REELS_LOOKAHEAD_WINDOW ? 'auto' : 'metadata';
+  const relTimeLabel = getRelativeTimeString(reel.time);
+  const initialPreload = index <= REELS_LOOKAHEAD_WINDOW ? 'auto' : 'none';
+  const isSaved = isPostSavedInAnyCollection(reel.postId);
+  const isOwnReel = reel.authorUid === myUid;
+  const isFollowingAuthor = appState.followingUidSet.has(reel.authorUid);
+  const reactionTrayButtons = REEL_REACTIONS.map(
+    (emoji) =>
+      `<button type="button" data-reel-tray-emoji="${escapeHtml(emoji)}" aria-label="React ${escapeHtml(emoji)}" class="w-9 h-9 rounded-full hover:bg-white/15 flex items-center justify-center text-[20px] leading-none transition active:scale-125">${escapeHtml(emoji)}</button>`,
+  ).join('');
 
   card.innerHTML = `
     <video
       src="${escapeHtml(safeVideoUrl)}"
       ${safePoster ? `poster="${escapeHtml(safePoster)}"` : ''}
       data-reel-index="${index}"
-      class="sy-reel-video absolute inset-0 w-full h-full object-cover cursor-pointer"
+      data-reel-post-id="${escapeHtml(reel.postId)}"
+      class="sy-reel-video absolute inset-0 w-full h-full object-cover cursor-pointer bg-black"
       playsinline
-      loop
-      muted
+      ${autoScrollToNextReel ? '' : 'loop'}
       preload="${initialPreload}"
     ></video>
-    <div class="absolute inset-0 bg-gradient-to-t from-black/85 via-transparent to-black/30 pointer-events-none"></div>
+    <div class="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-black/20 pointer-events-none"></div>
+    <div class="sy-reel-tap-indicator" aria-hidden="true"><i class="fas fa-pause"></i></div>
 
-    <button type="button" class="sy-reel-mute-btn absolute top-4 right-4 z-20 w-9 h-9 rounded-full bg-black/55 text-white flex items-center justify-center border border-white/15">
-      <i class="fas fa-volume-mute text-xs"></i>
-    </button>
-
-    <div class="relative z-10 p-4 flex items-end justify-between gap-3">
-      <div class="space-y-2 min-w-0 flex-1">
-        <button type="button" onclick="viewUserProfile('${escapeHtml(reel.authorUid)}')" class="flex items-center gap-2.5 text-left">
-          <img src="${escapeHtml(safeAvatar)}" alt="" class="w-9 h-9 rounded-full object-cover border-2 border-white/80 shrink-0" loading="lazy">
-          <div class="min-w-0">
-            <p class="text-xs font-black text-white truncate flex items-center">${escapeHtml(reel.author.name)}${badge}</p>
-            <p class="text-[10px] text-zinc-300">@${escapeHtml(reel.author.username)} • ${escapeHtml(getRelativeTimeString(reel.time))}</p>
-          </div>
-        </button>
-        ${reel.caption ? `<p class="text-xs text-zinc-100 line-clamp-3 break-words">${escapeHtml(reel.caption)}</p>` : ''}
+    <div class="sy-reel-overlay-hideable sy-reel-content-pad pointer-events-none relative z-10 px-3.5 pt-4 flex items-end justify-between gap-3">
+      <div class="space-y-1.5 min-w-0 flex-1 pr-2">
+        <div class="flex items-center gap-2 max-w-full">
+          <button type="button" onclick="viewUserProfile('${escapeHtml(reel.authorUid)}')" class="pointer-events-auto flex items-center gap-2.5 text-left min-w-0">
+            <img src="${escapeHtml(safeAvatar)}" data-reel-author-pfp="${escapeHtml(reel.authorUid)}" alt="" class="w-9 h-9 rounded-full object-cover border-2 border-white/80 shrink-0" loading="lazy" decoding="async">
+            <div class="min-w-0">
+              <p data-reel-author-name="${escapeHtml(reel.authorUid)}" class="sy-reel-text-shadow text-[13px] font-black text-white truncate flex items-center">${escapeHtml(reel.author.name)}${badge}</p>
+              <p data-reel-author-username="${escapeHtml(reel.authorUid)}" data-reel-time-label="${escapeHtml(relTimeLabel)}" class="sy-reel-text-shadow text-[11px] text-zinc-200/90 truncate">@${escapeHtml(reel.author.username)} • ${escapeHtml(relTimeLabel)}</p>
+            </div>
+          </button>
+          ${
+            !isOwnReel
+              ? `<button type="button" data-reel-follow-uid="${escapeHtml(reel.authorUid)}" aria-pressed="${isFollowingAuthor ? 'true' : 'false'}" class="pointer-events-auto px-2.5 py-0.5 rounded-full text-[11px] font-bold border transition active:scale-95 shrink-0 ${
+                  isFollowingAuthor
+                    ? 'bg-white/20 border-white/45 text-white'
+                    : 'bg-black/30 border-white/85 text-white hover:bg-white/15'
+                }">${isFollowingAuthor ? 'Following' : 'Follow'}</button>`
+              : ''
+          }
+        </div>
+        ${
+          reel.caption
+            ? `<p class="sy-reel-caption-text sy-reel-text-shadow text-[13px] leading-snug text-zinc-100 line-clamp-3 break-words">${escapeHtml(reel.caption)}</p>`
+            : ''
+        }
+        ${
+          reel.reelAudio?.title
+            ? `<p class="sy-reel-text-shadow text-[11px] text-zinc-200/90 flex items-center gap-1.5 truncate"><i class="fas fa-music text-[10px]"></i><span class="truncate">${escapeHtml(reel.reelAudio.title)}</span></p>`
+            : ''
+        }
       </div>
 
-      <div class="flex flex-col items-center gap-4 shrink-0 text-white">
-        <button type="button" id="reel-like-btn-${escapeHtml(reel.postId)}" class="flex flex-col items-center gap-1 text-xs font-bold">
-          <span id="reel-like-icon-${escapeHtml(reel.postId)}" class="w-10 h-10 rounded-full bg-black/50 border border-white/15 flex items-center justify-center text-base"><i class="far fa-heart"></i></span>
-          <span id="reel-like-count-${escapeHtml(reel.postId)}">${reel.likesCount}</span>
+      <div class="pointer-events-auto flex flex-col items-center gap-3.5 shrink-0 text-white">
+        <div data-reel-like-wrap class="relative flex flex-col items-center">
+          <div id="reel-reaction-tray-${escapeHtml(reel.postId)}" data-reel-reaction-tray class="hidden absolute right-full mr-2.5 top-1/2 -translate-y-1/2 bg-zinc-900/95 border border-white/20 rounded-full px-2 py-1 shadow-2xl flex items-center gap-0.5 z-40 sy-reel-reaction-tray">
+            ${reactionTrayButtons}
+          </div>
+          <button type="button" id="reel-like-btn-${escapeHtml(reel.postId)}" aria-label="Like reel" class="flex flex-col items-center gap-1 text-[11px] font-bold active:scale-90 transition select-none">
+            <span id="reel-like-icon-${escapeHtml(reel.postId)}" class="w-10 h-10 rounded-full bg-black/50 flex items-center justify-center text-[19px]"><i class="fas fa-heart text-white"></i></span>
+            <span id="reel-like-count-${escapeHtml(reel.postId)}" class="sy-reel-text-shadow">${reel.likesCount}</span>
+          </button>
+        </div>
+        <button type="button" data-reel-comment-btn aria-label="Comments" class="flex flex-col items-center gap-1 text-[11px] font-bold active:scale-90 transition">
+          <span class="w-10 h-10 rounded-full bg-black/50 flex items-center justify-center text-[19px]"><i class="fas fa-comment-dots text-white"></i></span>
+          <span id="reel-comment-count-${escapeHtml(reel.postId)}" class="sy-reel-text-shadow">${reel.commentsCount}</span>
         </button>
-        <button type="button" class="flex flex-col items-center gap-1 text-xs font-bold" onclick="openPostDetail('${escapeHtml(reel.postId)}','${escapeHtml(reel.authorUid)}')">
-          <span class="w-10 h-10 rounded-full bg-black/50 border border-white/15 flex items-center justify-center text-base"><i class="far fa-comment"></i></span>
-          <span>${reel.commentsCount}</span>
+        <button type="button" aria-label="Share reel" class="flex flex-col items-center gap-1 text-[11px] font-bold active:scale-90 transition" onclick="openSharePostSheet('${escapeHtml(reel.postId)}','${escapeHtml(reel.authorUid)}')">
+          <span class="w-10 h-10 rounded-full bg-black/50 flex items-center justify-center text-[18px]"><i class="fas fa-share text-white"></i></span>
+          <span class="sy-reel-text-shadow">Share</span>
         </button>
-        <button type="button" class="flex flex-col items-center gap-1 text-xs font-bold" onclick="openSharePostSheet('${escapeHtml(reel.postId)}','${escapeHtml(reel.authorUid)}')">
-          <span class="w-10 h-10 rounded-full bg-black/50 border border-white/15 flex items-center justify-center text-base"><i class="fas fa-share"></i></span>
-          <span>Share</span>
+        <button type="button" id="reel-save-btn-${escapeHtml(reel.postId)}" data-reel-bookmark="${escapeHtml(reel.postId)}" aria-label="Save reel" class="flex flex-col items-center gap-1 text-[11px] font-bold active:scale-90 transition">
+          <span id="reel-save-icon-${escapeHtml(reel.postId)}" class="w-10 h-10 rounded-full bg-black/50 flex items-center justify-center text-[18px]"><i class="${isSaved ? 'fas fa-bookmark text-blue-400' : 'fas fa-bookmark text-white/90'}"></i></span>
         </button>
+        <button type="button" id="reel-options-btn-${escapeHtml(reel.postId)}" data-reel-options-btn="${escapeHtml(reel.postId)}" aria-label="More options" class="w-10 h-10 rounded-full bg-black/50 flex items-center justify-center text-[17px] active:scale-90 transition" onclick="openReelOptionsSheet('${escapeHtml(reel.postId)}','${escapeHtml(reel.authorUid)}')">
+          <i class="fas fa-ellipsis-h"></i>
+        </button>
+      </div>
+    </div>
+
+    <div class="sy-reel-progress-wrap" role="slider" aria-label="Reel progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+      <div class="sy-reel-progress-track">
+        <div class="sy-reel-progress-fill"></div>
       </div>
     </div>`;
 
   const video = card.querySelector<HTMLVideoElement>('video.sy-reel-video');
-  const muteBtn = card.querySelector<HTMLButtonElement>('.sy-reel-mute-btn');
-  if (video && muteBtn) {
-    video.addEventListener('click', () => {
-      if (video.paused) void video.play().catch(() => undefined);
-      else video.pause();
+  const tapIndicator = card.querySelector<HTMLElement>('.sy-reel-tap-indicator');
+  const progressWrap = card.querySelector<HTMLElement>('.sy-reel-progress-wrap');
+  const progressFill = card.querySelector<HTMLElement>('.sy-reel-progress-fill');
+
+  let tapIndicatorTimer: ReturnType<typeof setTimeout> | null = null;
+  const flashTapIndicator = (mode: 'play' | 'pause') => {
+    if (!tapIndicator) return;
+    tapIndicator.innerHTML = mode === 'pause' ? '<i class="fas fa-pause"></i>' : '<i class="fas fa-play pl-0.5"></i>';
+    tapIndicator.classList.add('is-visible');
+    if (tapIndicatorTimer) clearTimeout(tapIndicatorTimer);
+    tapIndicatorTimer = setTimeout(() => {
+      tapIndicator.classList.remove('is-visible');
+      tapIndicatorTimer = null;
+    }, 1000);
+  };
+
+  if (video) {
+    // Always unmuted (sound ON by default, no mute button)
+    video.muted = false;
+    video.playbackRate = reelPlaybackSpeed;
+    video.loop = !autoScrollToNextReel;
+
+    // Single-tap pauses/plays & flashes center icon (auto-hides in 1s); double-tap Likes + heart burst
+    let lastTapAt = 0;
+    let singleTapTimer: ReturnType<typeof setTimeout> | null = null;
+    video.addEventListener('click', (ev) => {
+      const now = Date.now();
+      if (now - lastTapAt < 230) {
+        if (singleTapTimer) {
+          clearTimeout(singleTapTimer);
+          singleTapTimer = null;
+        }
+        lastTapAt = 0;
+        spawnReelDoubleTapHeart(card, ev.clientX, ev.clientY);
+        void togglePostReaction(reel.postId, reel.authorUid, '❤️', undefined, true);
+        return;
+      }
+      lastTapAt = now;
+      singleTapTimer = setTimeout(() => {
+        singleTapTimer = null;
+        if (video.paused) {
+          void video.play().catch(() => undefined);
+          flashTapIndicator('play');
+        } else {
+          video.pause();
+          flashTapIndicator('pause');
+        }
+      }, 200);
     });
-    muteBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      video.muted = !video.muted;
-      muteBtn.innerHTML = video.muted
-        ? '<i class="fas fa-volume-mute text-xs"></i>'
-        : '<i class="fas fa-volume-up text-xs"></i>';
+
+    const syncProgress = () => {
+      if (!progressFill || !Number.isFinite(video.duration) || video.duration <= 0) return;
+      const ratio = Math.min(1, Math.max(0, video.currentTime / video.duration));
+      progressFill.style.transform = `scaleX(${ratio})`;
+      progressWrap?.setAttribute('aria-valuenow', String(Math.round(ratio * 100)));
+    };
+    video.addEventListener('timeupdate', syncProgress);
+    video.addEventListener('loadedmetadata', syncProgress);
+
+    video.addEventListener('ended', () => {
+      if (!autoScrollToNextReel) return;
+      if (index + 1 < reelsQueue.length) {
+        scrollToReelIndex(index + 1, false);
+      }
     });
+
+    if (progressWrap) {
+      let isScrubbing = false;
+      const seekFromEvent = (clientX: number) => {
+        if (!Number.isFinite(video.duration) || video.duration <= 0) return;
+        const rect = progressWrap.getBoundingClientRect();
+        if (rect.width <= 0) return;
+        const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
+        video.currentTime = ratio * video.duration;
+        if (progressFill) progressFill.style.transform = `scaleX(${ratio})`;
+        progressWrap.setAttribute('aria-valuenow', String(Math.round(ratio * 100)));
+      };
+
+      progressWrap.addEventListener('pointerdown', (ev) => {
+        ev.stopPropagation();
+        isScrubbing = true;
+        progressWrap.classList.add('is-scrubbing');
+        try {
+          progressWrap.setPointerCapture(ev.pointerId);
+        } catch {
+          // ignore if unsupported in test DOM
+        }
+        seekFromEvent(ev.clientX);
+      });
+      progressWrap.addEventListener('pointermove', (ev) => {
+        if (!isScrubbing) return;
+        ev.stopPropagation();
+        seekFromEvent(ev.clientX);
+      });
+      const finishScrub = (ev: PointerEvent) => {
+        if (!isScrubbing) return;
+        ev.stopPropagation();
+        isScrubbing = false;
+        progressWrap.classList.remove('is-scrubbing');
+        try {
+          progressWrap.releasePointerCapture(ev.pointerId);
+        } catch {
+          // ignore
+        }
+      };
+      progressWrap.addEventListener('pointerup', finishScrub);
+      progressWrap.addEventListener('pointercancel', finishScrub);
+    }
+
     reelsObserver?.observe(video);
   }
 
-  card.querySelector(`#reel-like-btn-${reel.postId}`)?.addEventListener('click', () => {
-    void togglePostReaction(reel.postId, reel.authorUid, '❤️');
+  ensureShelfOutsideClickBound();
+
+  card.querySelector<HTMLButtonElement>('[data-reel-follow-uid]')?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    void toggleFeedFollowAuthor(reel.authorUid, reel.author.name);
+  });
+
+  // Open comments-only sheet (no duplicate video player)
+  card.querySelector<HTMLButtonElement>('[data-reel-comment-btn]')?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    void openPostDetail(reel.postId, reel.authorUid, { commentsOnly: true });
+  });
+
+  // Single-tap Love toggles ❤️; long-press (320ms) or right-click floats multi-reaction picker
+  const likeBtn = card.querySelector<HTMLButtonElement>('[data-reel-like-wrap] > button');
+  const reactionTray = card.querySelector<HTMLElement>('[data-reel-reaction-tray]');
+  if (likeBtn) {
+    let pressTimer: ReturnType<typeof setTimeout> | null = null;
+    let suppressNextClick = false;
+    const clearPress = () => {
+      if (pressTimer) {
+        clearTimeout(pressTimer);
+        pressTimer = null;
+      }
+    };
+    likeBtn.addEventListener('pointerdown', (ev) => {
+      if (ev.button === 2) return;
+      ev.stopPropagation();
+      clearPress();
+      suppressNextClick = false;
+      pressTimer = setTimeout(() => {
+        suppressNextClick = true;
+        closeAllReelReactionTrays();
+        reactionTray?.classList.remove('hidden');
+      }, 320);
+    });
+    likeBtn.addEventListener('pointerup', clearPress);
+    likeBtn.addEventListener('pointercancel', clearPress);
+    likeBtn.addEventListener('pointerleave', clearPress);
+    likeBtn.addEventListener('contextmenu', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      clearPress();
+      closeAllReelReactionTrays();
+      reactionTray?.classList.remove('hidden');
+    });
+    likeBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      if (suppressNextClick) {
+        suppressNextClick = false;
+        return;
+      }
+      closeAllReelReactionTrays();
+      void togglePostReaction(reel.postId, reel.authorUid, '❤️', likeBtn);
+    });
+  }
+  if (reactionTray) {
+    reactionTray.querySelectorAll<HTMLButtonElement>('[data-reel-tray-emoji]').forEach((emojiBtn) => {
+      emojiBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const emoji = emojiBtn.dataset.reelTrayEmoji || '❤️';
+        closeAllReelReactionTrays();
+        void togglePostReaction(reel.postId, reel.authorUid, emoji, likeBtn, true);
+      });
+    });
+  }
+
+  card.querySelector<HTMLButtonElement>('[data-reel-bookmark]')?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    openSaveToCollectionSheet(reel.postId, reel.authorUid);
   });
 
   if (rtdb) {
-    const unsub = onValue(ref(rtdb, `post_reactions/${compositeKey}`), (rxSnap) => {
+    const unsubRx = onValue(ref(rtdb, `post_reactions/${compositeKey}`), (rxSnap) => {
       const data = (rxSnap.val() as Record<string, string | boolean>) || {};
       const countEl = document.getElementById(`reel-like-count-${reel.postId}`);
       const iconEl = document.getElementById(`reel-like-icon-${reel.postId}`);
       if (countEl) countEl.textContent = String(Object.keys(data).length);
+      const myRx = data[myUid];
+      if (likeBtn) {
+        likeBtn.dataset.myReaction = typeof myRx === 'string' ? myRx : myRx ? '❤️' : '';
+      }
       if (iconEl) {
-        iconEl.innerHTML = data[myUid]
-          ? '<i class="fas fa-heart text-red-500"></i>'
-          : '<i class="far fa-heart"></i>';
+        if (typeof myRx === 'string' && myRx && myRx !== '❤️') {
+          iconEl.innerHTML = `<span class="text-[20px] leading-none sy-story-love-pop">${escapeHtml(myRx)}</span>`;
+        } else if (myRx) {
+          iconEl.innerHTML = '<i class="fas fa-heart text-rose-500"></i>';
+        } else {
+          iconEl.innerHTML = '<i class="fas fa-heart text-white"></i>';
+        }
       }
     });
-    appState.listeners.register(`reels:rx:${compositeKey}`, unsub);
+    appState.listeners.register(`reels:rx:${compositeKey}`, unsubRx);
+
+    const unsubCm = onValue(ref(rtdb, `post_comments/${compositeKey}`), (cmSnap) => {
+      const countEl = document.getElementById(`reel-comment-count-${reel.postId}`);
+      if (countEl) {
+        const val = cmSnap.val() as Record<string, unknown> | null;
+        countEl.textContent = String(val ? Object.keys(val).length : 0);
+      }
+    });
+    appState.listeners.register(`reels:cm:${compositeKey}`, unsubCm);
   }
 
   return card;
@@ -161,8 +875,112 @@ export function appendNextReelsBatch(count = REELS_PREFETCH_BATCH): number {
 export function setReelsQueueForTest(items: EnrichedFeedPost[]): void {
   reelsQueue = items;
   renderedReelsCount = 0;
+  activeReelIndex = 0;
   reelsObserver?.disconnect();
   reelsObserver = null;
+}
+
+function focusPendingTargetReelIfSet(): boolean {
+  if (!pendingTargetReelKey) return false;
+  const targetKey = pendingTargetReelKey;
+  const idx = reelsQueue.findIndex((r) => `${r.authorUid}_${r.postId}` === targetKey);
+  pendingTargetReelKey = null;
+  if (idx < 0) return false;
+  scrollToReelIndex(idx, true);
+  return true;
+}
+
+function attachReelsObserverAndScroll(container: HTMLElement): void {
+  reelsObserver?.disconnect();
+  activeScrollCleanup?.();
+  activeScrollCleanup = null;
+
+  if (typeof IntersectionObserver !== 'undefined') {
+    reelsObserver = new IntersectionObserver(
+      (entries) => {
+        entries.forEach((entry) => {
+          const vid = entry.target as HTMLVideoElement;
+          const idx = Number(vid.dataset.reelIndex ?? -1);
+          if (entry.isIntersecting && entry.intersectionRatio >= 0.6 && appState.currentTab === 'reels') {
+            activeReelIndex = idx >= 0 ? idx : activeReelIndex;
+            vid.muted = false;
+            vid.playbackRate = reelPlaybackSpeed;
+            vid.loop = !autoScrollToNextReel;
+            void vid.play().catch(() => undefined);
+            if (idx >= 0) {
+              const activeReel = reelsQueue[idx];
+              if (activeReel) {
+                recordFeedInteraction({
+                  postId: activeReel.postId,
+                  authorUid: activeReel.authorUid,
+                  caption: activeReel.caption,
+                  type: 'reel',
+                  weight: 0.75,
+                  markSeen: true,
+                });
+              }
+              updateReelPreloadWindow(idx);
+              if (idx >= renderedReelsCount - 2 && renderedReelsCount < reelsQueue.length) {
+                appendNextReelsBatch(REELS_PREFETCH_BATCH);
+              }
+            }
+          } else {
+            vid.pause();
+          }
+        });
+      },
+      { root: container, threshold: [0.35, 0.6] },
+    );
+  }
+
+  const onScroll = () => {
+    if (renderedReelsCount >= reelsQueue.length) return;
+    const remaining = container.scrollHeight - container.scrollTop - container.clientHeight;
+    if (remaining < 900) {
+      appendNextReelsBatch(REELS_PREFETCH_BATCH);
+    }
+  };
+  container.addEventListener('scroll', onScroll, { passive: true });
+  activeScrollCleanup = () => container.removeEventListener('scroll', onScroll);
+}
+
+function renderReelsList(container: HTMLElement, reels: EnrichedFeedPost[], backgroundPreload: boolean): void {
+  appState.listeners.unregisterByPrefix('reels:rx:');
+  appState.listeners.unregisterByPrefix('reels:cm:');
+  const validAuthorReels = reels.filter((r) => !isPlaceholderAuthorName(r.author?.name));
+  reelsQueue = validAuthorReels;
+  renderedReelsCount = 0;
+  activeReelIndex = 0;
+  reelsPreloadedOnce = true;
+
+  if (validAuthorReels.length === 0) {
+    container.innerHTML = `
+      <div class="h-full flex flex-col items-center justify-center px-6 text-center space-y-3 bg-[var(--sy-bg)] text-[var(--sy-text)]">
+        <div class="w-14 h-14 mx-auto rounded-full bg-blue-600/15 text-blue-500 flex items-center justify-center text-2xl">
+          <i class="fas fa-clapperboard"></i>
+        </div>
+        <p class="text-sm font-black">No Reels Yet</p>
+        <p class="text-xs text-[var(--sy-text-secondary)]">Tap Create above to share short vertical videos with Syphra.</p>
+      </div>`;
+    return;
+  }
+
+  container.innerHTML = '';
+  attachReelsObserverAndScroll(container);
+  appendNextReelsBatch(INITIAL_REELS_COUNT);
+  updateReelPreloadWindow(0);
+  hydrateReelAuthorsInBackground(reels, appState.myData?.uid || '');
+
+  if (!backgroundPreload) {
+    const jumped = focusPendingTargetReelIfSet();
+    if (!jumped) {
+      const firstVid = container.querySelector<HTMLVideoElement>('video[data-reel-index="0"]');
+      if (firstVid) {
+        firstVid.muted = false;
+        void firstVid.play().catch(() => undefined);
+      }
+    }
+  }
 }
 
 export async function loadReelsFeed(forceRefresh = false, backgroundPreload = false): Promise<void> {
@@ -170,95 +988,234 @@ export async function loadReelsFeed(forceRefresh = false, backgroundPreload = fa
   const myUid = appState.myData?.uid;
   if (!container || !myUid) return;
 
+  if (!backgroundPreload) {
+    pauseAllFeedVideos();
+    syncReelOptionsUi();
+  }
+
   if (backgroundPreload && reelsPreloadedOnce && !forceRefresh) return;
-  if (!backgroundPreload && !reelsPreloadedOnce) {
-    container.innerHTML = `<div class="py-16 text-center text-xs font-bold text-[var(--sy-text-muted)]"><i class="fas fa-spinner fa-spin mr-1.5"></i> Loading reels...</div>`;
+
+  if (!forceRefresh && reelsPreloadedOnce && reelsQueue.length > 0 && container.querySelector('article')) {
+    if (!backgroundPreload) {
+      const jumped = focusPendingTargetReelIfSet();
+      if (!jumped) {
+        const activeVid = container.querySelector<HTMLVideoElement>(
+          `video[data-reel-index="${activeReelIndex}"]`,
+        );
+        if (activeVid) {
+          activeVid.muted = false;
+          activeVid.playbackRate = reelPlaybackSpeed;
+          activeVid.loop = !autoScrollToNextReel;
+          void activeVid.play().catch(() => undefined);
+        }
+      }
+    }
+    return;
+  }
+
+  const blockedIds = readNotInterestedIds();
+
+  // Stage 0 (0ms INSTANT): Show cached memory Reels OR localStorage snapshot immediately with zero spinner!
+  if (!forceRefresh) {
+    const instantPool = getCachedFeedReels();
+    const instantSource = instantPool.length > 0 ? instantPool : readReelsSnapshot(myUid) || [];
+    const instantFiltered = instantSource.filter((p) => !blockedIds.has(p.postId) && Boolean(sanitizeUrl(p.url)));
+    if (instantFiltered.length > 0) {
+      const rankedInstant = rankFeedItemsWithAI(instantFiltered, {
+        mode: 'reels',
+        myUid,
+        followingSet: appState.followingUidSet,
+      });
+      renderReelsList(container, rankedInstant, backgroundPreload);
+      if (instantPool.length > 0) return;
+    }
+  }
+
+  if (!backgroundPreload && !container.querySelector('article')) {
+    container.innerHTML = `<div class="h-full flex items-center justify-center bg-[var(--sy-bg)] text-xs font-bold text-[var(--sy-text-muted)]"><i class="fas fa-spinner fa-spin mr-1.5"></i> Loading reels...</div>`;
   }
 
   try {
-    const items = await fetchAllFeedPosts(80, forceRefresh);
-    const rawReels = items.filter((p) => (p.isReel || p.type === 'reel' || p.type === 'video') && sanitizeUrl(p.url));
+    const rawReels = (await fetchReelsFast(forceRefresh)).filter(
+      (p) => (p.isReel || p.type === 'reel') && sanitizeUrl(p.url) && !blockedIds.has(p.postId),
+    );
     const reels = rankFeedItemsWithAI(rawReels, {
       mode: 'reels',
       myUid,
       followingSet: appState.followingUidSet,
     });
-
-    appState.listeners.unregisterByPrefix('reels:rx:');
-    reelsObserver?.disconnect();
-    activeScrollCleanup?.();
-    activeScrollCleanup = null;
-
-    reelsQueue = reels;
-    renderedReelsCount = 0;
-    reelsPreloadedOnce = true;
-
-    if (reels.length === 0) {
-      container.innerHTML = `
-        <div class="py-20 px-6 text-center space-y-3 bg-[var(--sy-surface)] border border-[var(--sy-border)] rounded-3xl shadow-sm">
-          <div class="w-14 h-14 mx-auto rounded-full bg-blue-600/15 text-blue-500 flex items-center justify-center text-2xl">
-            <i class="fas fa-clapperboard"></i>
-          </div>
-          <p class="text-sm font-black">No Reels Yet</p>
-          <p class="text-xs text-[var(--sy-text-secondary)]">Tap Create Reel above to share short vertical videos with Syphra.</p>
-        </div>`;
-      return;
-    }
-
-    container.innerHTML = '';
-
-    if (typeof IntersectionObserver !== 'undefined') {
-      reelsObserver = new IntersectionObserver(
-        (entries) => {
-          entries.forEach((entry) => {
-            const vid = entry.target as HTMLVideoElement;
-            const idx = Number(vid.dataset.reelIndex ?? -1);
-            if (entry.isIntersecting && entry.intersectionRatio >= 0.6) {
-              void vid.play().catch(() => undefined);
-              if (idx >= 0) {
-                const activeReel = reelsQueue[idx];
-                if (activeReel) {
-                  recordFeedInteraction({
-                    postId: activeReel.postId,
-                    authorUid: activeReel.authorUid,
-                    caption: activeReel.caption,
-                    type: 'reel',
-                    weight: 0.75,
-                    markSeen: true,
-                  });
-                }
-                updateReelPreloadWindow(idx);
-                if (idx >= renderedReelsCount - 2 && renderedReelsCount < reelsQueue.length) {
-                  appendNextReelsBatch(REELS_PREFETCH_BATCH);
-                }
-              }
-            } else {
-              vid.pause();
-            }
-          });
-        },
-        { threshold: [0.35, 0.6] },
-      );
-    }
-
-    appendNextReelsBatch(INITIAL_REELS_COUNT);
-    updateReelPreloadWindow(0);
-
-    const reelsTab = document.getElementById('tab-reels');
-    if (reelsTab) {
-      const onScroll = () => {
-        if (renderedReelsCount >= reelsQueue.length) return;
-        const remaining = reelsTab.scrollHeight - reelsTab.scrollTop - reelsTab.clientHeight;
-        if (remaining < 680) {
-          appendNextReelsBatch(REELS_PREFETCH_BATCH);
-        }
-      };
-      reelsTab.addEventListener('scroll', onScroll, { passive: true });
-      activeScrollCleanup = () => reelsTab.removeEventListener('scroll', onScroll);
-    }
+    writeReelsSnapshot(myUid, reels);
+    renderReelsList(container, reels, backgroundPreload);
   } catch (err) {
     console.error('Failed to load reels:', err);
-    container.innerHTML = `<p class="text-center text-xs text-red-400 py-10">Unable to load reels right now.</p>`;
+    if (!container.querySelector('article')) {
+      container.innerHTML = `<p class="h-full flex items-center justify-center bg-[var(--sy-bg)] text-center text-xs text-red-500 py-16">Unable to load reels right now.</p>`;
+    }
+  }
+}
+
+export async function openReelFromHomeShelf(postId: string, authorUid: string): Promise<void> {
+  pendingTargetReelKey = `${authorUid}_${postId}`;
+  pauseAllFeedVideos();
+  await switchTab('reels');
+}
+
+export function openReelOptionsSheet(postId: string, authorUid: string): void {
+  activeOptionsTarget = { postId, authorUid };
+  document.getElementById('reel-opt-sub-speed')?.classList.add('hidden');
+  document.getElementById('reel-opt-sub-quality')?.classList.add('hidden');
+  document.getElementById('reel-opt-sub-audio')?.classList.add('hidden');
+  syncReelOptionsUi();
+  openBottomSheet('sheet-reel-options');
+}
+
+export function toggleReelOptionsSubPanel(panel: 'speed' | 'quality' | 'audio'): void {
+  const idMap: Record<'speed' | 'quality' | 'audio', string> = {
+    speed: 'reel-opt-sub-speed',
+    quality: 'reel-opt-sub-quality',
+    audio: 'reel-opt-sub-audio',
+  };
+  Object.entries(idMap).forEach(([key, id]) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    if (key === panel) el.classList.toggle('hidden');
+    else el.classList.add('hidden');
+  });
+}
+
+export function setReelPlaybackSpeed(speed: number): void {
+  if (!Number.isFinite(speed) || speed <= 0) return;
+  reelPlaybackSpeed = speed;
+  document.querySelectorAll<HTMLVideoElement>('#reels-feed-container video.sy-reel-video').forEach((vid) => {
+    vid.playbackRate = reelPlaybackSpeed;
+  });
+  syncReelOptionsUi();
+  showToast(`Playback speed: ${speed}x`, 'info');
+}
+
+export function setReelQuality(quality: ReelQualityMode): void {
+  reelQuality = quality;
+  syncReelOptionsUi();
+  const label = quality === 'hd' ? 'HD' : quality === 'data-saver' ? 'Data Saver' : 'Auto';
+  showToast(`Quality: ${label}`, 'info');
+}
+
+export function setReelAudioLanguage(lang: ReelAudioLanguage): void {
+  reelAudioLanguage = lang;
+  syncReelOptionsUi();
+  const label = lang === 'bn' ? 'Bengali' : lang === 'en' ? 'English' : 'Original';
+  showToast(`Audio language: ${label}`, 'info');
+}
+
+export function toggleReelClearMode(force?: boolean): void {
+  reelClearMode = typeof force === 'boolean' ? force : !reelClearMode;
+  syncReelOptionsUi();
+}
+
+export function handleReelOptionAction(
+  action:
+    | 'interested'
+    | 'not-interested'
+    | 'toggle-captions'
+    | 'toggle-clear-mode'
+    | 'toggle-autoscroll'
+    | 'save'
+    | 'copy-link'
+    | 'report',
+): void {
+  const target = activeOptionsTarget;
+  const reel = target
+    ? reelsQueue.find((r) => r.postId === target.postId && r.authorUid === target.authorUid)
+    : undefined;
+
+  if (action === 'interested') {
+    if (reel) {
+      recordFeedInteraction({
+        postId: reel.postId,
+        authorUid: reel.authorUid,
+        caption: reel.caption,
+        type: 'reel',
+        weight: 2.5,
+      });
+    }
+    closeBottomSheet('sheet-reel-options');
+    showToast("We'll show you more reels like this", 'success');
+    return;
+  }
+
+  if (action === 'not-interested') {
+    if (target) {
+      addNotInterestedId(target.postId);
+      const slideIdx = reelsQueue.findIndex(
+        (r) => r.postId === target.postId && r.authorUid === target.authorUid,
+      );
+      const slide = document.querySelector<HTMLElement>(
+        `#reels-feed-container article[data-reel-key="${target.authorUid}_${target.postId}"]`,
+      );
+      slide?.remove();
+      if (slideIdx >= 0) {
+        reelsQueue.splice(slideIdx, 1);
+        renderedReelsCount = Math.max(0, renderedReelsCount - 1);
+        if (reelsQueue.length > 0) {
+          const nextIdx = Math.min(slideIdx, reelsQueue.length - 1);
+          scrollToReelIndex(nextIdx, false);
+        }
+      }
+    }
+    closeBottomSheet('sheet-reel-options');
+    showToast("We'll show fewer reels like this", 'info');
+    return;
+  }
+
+  if (action === 'toggle-captions') {
+    reelCaptionsEnabled = !reelCaptionsEnabled;
+    syncReelOptionsUi();
+    return;
+  }
+
+  if (action === 'toggle-clear-mode') {
+    toggleReelClearMode();
+    closeBottomSheet('sheet-reel-options');
+    return;
+  }
+
+  if (action === 'toggle-autoscroll') {
+    autoScrollToNextReel = !autoScrollToNextReel;
+    writeBoolPref(REELS_AUTOSCROLL_KEY, autoScrollToNextReel);
+    document.querySelectorAll<HTMLVideoElement>('#reels-feed-container video.sy-reel-video').forEach((vid) => {
+      vid.loop = !autoScrollToNextReel;
+    });
+    syncReelOptionsUi();
+    return;
+  }
+
+  if (action === 'save') {
+    closeBottomSheet('sheet-reel-options');
+    if (target) {
+      openSaveToCollectionSheet(target.postId, target.authorUid);
+    }
+    return;
+  }
+
+  if (action === 'copy-link') {
+    closeBottomSheet('sheet-reel-options');
+    if (target) {
+      const url = `${window.location.origin}${window.location.pathname}?post=${encodeURIComponent(
+        `${target.authorUid}_${target.postId}`,
+      )}`;
+      if (navigator.clipboard?.writeText) {
+        void navigator.clipboard.writeText(url).catch(() => undefined);
+      }
+      showToast('Link copied', 'success');
+    }
+    return;
+  }
+
+  if (action === 'report') {
+    closeBottomSheet('sheet-reel-options');
+    if (target) {
+      openPostReportSheet(target.postId, target.authorUid);
+    }
   }
 }
 

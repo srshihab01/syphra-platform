@@ -102,6 +102,10 @@ export interface PostRecord {
   location?: string;
   poll?: PostPollData | null;
   reelAudio?: PostReelAudio | null;
+  authorName?: string;
+  authorUsername?: string;
+  authorPfp?: string;
+  authorVerified?: boolean;
 }
 
 export interface CommentRecord {

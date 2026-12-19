@@ -21,7 +21,13 @@ import type {
   ProfileVisibility,
   UserProfile,
 } from '../types/models';
-import { captureVideoThumbnail, uploadMediaFile } from '../utils/media';
+import {
+  captureVideoThumbnail,
+  MAX_POST_VIDEO_DURATION_SEC,
+  MAX_REEL_VIDEO_DURATION_SEC,
+  readMediaDurationSec,
+  uploadMediaFile,
+} from '../utils/media';
 import { requireOnline, runLockedAction } from '../utils/network';
 import { rankFeedItemsWithAI, recordFeedInteraction } from '../utils/ranking';
 import { attachAutoGrowTextarea, autoGrowTextarea } from '../utils/textarea';
@@ -34,6 +40,7 @@ import {
   linkifyText,
   sanitizeUrl,
 } from '../utils/sanitize';
+import { buildHomeReelsShelfElement } from '../reels/reels';
 import { isPostSavedInAnyCollection, openSaveToCollectionSheet } from './collections';
 import {
   buildValidatedPollPayload,
@@ -77,6 +84,19 @@ export function syncFollowStateAcrossUI(targetUid?: string): void {
     btn.textContent = isFollowing ? 'Following' : 'Follow';
     btn.classList.toggle('text-blue-500', !isFollowing);
     btn.classList.toggle('text-[var(--sy-text-muted)]', isFollowing);
+    btn.setAttribute('aria-pressed', isFollowing ? 'true' : 'false');
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-reel-follow-uid]').forEach((btn) => {
+    const uid = btn.dataset.reelFollowUid || '';
+    if (targetUid && uid !== targetUid) return;
+    const isFollowing = Boolean(uid && appState.followingUidSet.has(uid));
+    btn.textContent = isFollowing ? 'Following' : 'Follow';
+    btn.classList.toggle('bg-white/20', isFollowing);
+    btn.classList.toggle('border-white/45', isFollowing);
+    btn.classList.toggle('bg-transparent', !isFollowing);
+    btn.classList.toggle('border-white/85', !isFollowing);
+    btn.classList.toggle('hover:bg-white/15', !isFollowing);
     btn.setAttribute('aria-pressed', isFollowing ? 'true' : 'false');
   });
 
@@ -171,24 +191,63 @@ export function syncPostVisibilityPickerUi(rawValue: string): void {
   });
 }
 
-export async function fetchActiveContactUidSet(myUid: string): Promise<Set<string>> {
+const CONTACTS_CACHE_TTL_MS = 60_000;
+let cachedContactsUid = '';
+let cachedContactsAt = 0;
+let inFlightContactsLoad: Promise<Set<string>> | null = null;
+
+export function seedContactsCache(myUid: string, contacts: Set<string>): void {
+  if (!myUid) return;
+  appState.contactUidSet = contacts;
+  cachedContactsUid = myUid;
+  cachedContactsAt = Date.now();
+}
+
+export function invalidateContactsCache(): void {
+  cachedContactsUid = '';
+  cachedContactsAt = 0;
+  inFlightContactsLoad = null;
+}
+
+export async function fetchActiveContactUidSet(myUid: string, forceRefresh = false): Promise<Set<string>> {
   if (!myUid || !rtdb) return new Set<string>();
-  try {
-    const snap = await get(ref(rtdb, `user_chats/${myUid}`));
-    const contacts = new Set<string>();
-    if (snap.exists()) {
-      const val = snap.val() as Record<string, Record<string, unknown> | null>;
-      Object.entries(val).forEach(([partnerId, meta]) => {
-        if (!partnerId || partnerId.startsWith('-') || !meta || typeof meta !== 'object') return;
-        if (meta.deleted === true) return;
-        contacts.add(partnerId);
-      });
-    }
-    appState.contactUidSet = contacts;
-    return contacts;
-  } catch {
-    return appState.contactUidSet || new Set<string>();
+  const now = Date.now();
+  if (
+    !forceRefresh &&
+    cachedContactsUid === myUid &&
+    now - cachedContactsAt < CONTACTS_CACHE_TTL_MS &&
+    appState.contactUidSet
+  ) {
+    return appState.contactUidSet;
   }
+  if (!forceRefresh && inFlightContactsLoad && cachedContactsUid === myUid) {
+    return inFlightContactsLoad;
+  }
+
+  cachedContactsUid = myUid;
+  const pending = (async () => {
+    try {
+      const snap = await get(ref(rtdb, `user_chats/${myUid}`));
+      const contacts = new Set<string>();
+      if (snap.exists()) {
+        const val = snap.val() as Record<string, Record<string, unknown> | null>;
+        Object.entries(val).forEach(([partnerId, meta]) => {
+          if (!partnerId || partnerId.startsWith('-') || !meta || typeof meta !== 'object') return;
+          if (meta.deleted === true) return;
+          contacts.add(partnerId);
+        });
+      }
+      seedContactsCache(myUid, contacts);
+      return contacts;
+    } catch {
+      return appState.contactUidSet || new Set<string>();
+    } finally {
+      inFlightContactsLoad = null;
+    }
+  })();
+
+  inFlightContactsLoad = pending;
+  return pending;
 }
 
 export function canViewerAccessPostVisibility(
@@ -227,7 +286,7 @@ function formatCaptionWithHashtags(rawText: string): string {
   return formatRichPostText(rawText);
 }
 
-async function toggleFeedFollowAuthor(targetUid: string, targetName: string): Promise<void> {
+export async function toggleFeedFollowAuthor(targetUid: string, targetName: string): Promise<void> {
   if (!requireOnline()) return;
   const myUid = appState.myData?.uid;
   if (!myUid || !targetUid || targetUid === myUid || !rtdb) return;
@@ -297,49 +356,182 @@ let postDetailToken = 0;
 let sharePostToken = 0;
 const inFlightProfileLoads = new Map<string, Promise<UserProfile | null>>();
 
+const HOME_SNAPSHOT_STORAGE_KEY = 'syphra_home_cache_v2';
+const HOME_SNAPSHOT_MAX_AGE_MS = 10 * 60_000;
+
+function isPlaceholderAuthorName(name: string | undefined | null): boolean {
+  const clean = (name || '').trim().toLowerCase();
+  return !clean || clean === 'syphra user' || /^@[a-z0-9_-]{4,8}$/.test(clean);
+}
+
+function readHomeSnapshot(myUid: string): EnrichedFeedPost[] | null {
+  try {
+    if (typeof localStorage === 'undefined' || !myUid) return null;
+    const raw = localStorage.getItem(HOME_SNAPSHOT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { uid?: string; savedAt?: number; items?: EnrichedFeedPost[] };
+    if (parsed.uid !== myUid || !Array.isArray(parsed.items) || parsed.items.length === 0) return null;
+    if (Date.now() - Number(parsed.savedAt || 0) > HOME_SNAPSHOT_MAX_AGE_MS) return null;
+    return parsed.items;
+  } catch {
+    return null;
+  }
+}
+
+function writeHomeSnapshot(myUid: string, items: EnrichedFeedPost[]): void {
+  try {
+    if (typeof localStorage === 'undefined' || !myUid) return;
+    // Never poison cache with placeholder 'Syphra User' entries
+    const slim = items
+      .filter((item) => !isReelPost(item) && !isPlaceholderAuthorName(item.author?.name))
+      .slice(0, INITIAL_HOME_FEED_BATCH)
+      .map((item) => ({
+        ...item,
+        author: {
+          uid: item.author.uid,
+          name: item.author.name,
+          username: item.author.username,
+          phone: '',
+          email: '',
+          bio: '',
+          pfp: item.author.pfp && item.author.pfp.length < 1800 ? item.author.pfp : '',
+          joined: item.author.joined,
+          isVerified: item.author.isVerified,
+        },
+      }));
+    if (slim.length === 0) return;
+    localStorage.setItem(
+      HOME_SNAPSHOT_STORAGE_KEY,
+      JSON.stringify({ uid: myUid, savedAt: Date.now(), items: slim }),
+    );
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 export function invalidateFeedCache(): void {
   cachedFeedPosts = null;
   cachedFeedComplete = false;
   cachedFeedAt = 0;
+  cachedRawPostsMap = null;
+  cachedRawPostsAt = 0;
+  inFlightRawPostsPromise = null;
   homeFeedLoadToken += 1;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(HOME_SNAPSHOT_STORAGE_KEY);
+      localStorage.removeItem('syphra_home_cache_v1');
+      localStorage.removeItem('syphra_reels_cache_v1');
+      localStorage.removeItem('syphra_reels_cache_v2');
+    }
+  } catch {
+    // ignore
+  }
 }
 
 export function configurePostsHooks(hooks: PostsHooks): void {
   postsHooks = { ...postsHooks, ...hooks };
 }
 
+export function normalizeUserProfile(uid: string, raw: Record<string, unknown> | null | undefined): UserProfile | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const pickString = (...values: unknown[]): string => {
+    for (const v of values) {
+      if (typeof v === 'string' && v.trim()) return v.trim();
+    }
+    return '';
+  };
+  const firstLast = [
+    typeof raw.firstName === 'string' ? raw.firstName.trim() : '',
+    typeof raw.lastName === 'string' ? raw.lastName.trim() : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+  const emailRaw = typeof raw.email === 'string' ? raw.email.trim() : '';
+  const emailPrefix = emailRaw.includes('@') ? emailRaw.split('@')[0].trim() : '';
+  const fallbackName = pickString(
+    raw.name,
+    raw.displayName,
+    raw.fullName,
+    raw.fullname,
+    firstLast,
+    raw.username,
+    raw.handle,
+    emailPrefix,
+  );
+  const username = pickString(raw.username, raw.handle, emailPrefix, uid.slice(0, 6));
+  return {
+    ...(raw as unknown as UserProfile),
+    uid: pickString(raw.uid) || uid,
+    name: fallbackName || username,
+    username: username || uid.slice(0, 6),
+    phone: typeof raw.phone === 'string' ? raw.phone : '',
+    email: emailRaw,
+    bio: typeof raw.bio === 'string' ? raw.bio : '',
+    pfp: pickString(raw.pfp, raw.photoURL, raw.avatar),
+    joined: Number(raw.joined) || Date.now(),
+  };
+}
+
 export async function getCachedUserProfile(uid: string): Promise<UserProfile | null> {
   if (!uid) return null;
   if (appState.myData?.uid === uid) return appState.myData;
   const cached = appState.usersCache.get(uid);
-  if (cached) return cached;
+  if (cached && !isPlaceholderAuthorName(cached.name)) return cached;
 
   const existing = inFlightProfileLoads.get(uid);
   if (existing) return existing;
 
   const pending = (async () => {
-    try {
-      const snap = await get(ref(rtdb, `users/${uid}`));
-      if (!snap.exists()) return null;
-      const profile = snap.val() as UserProfile;
-      appState.usersCache.set(uid, profile);
-      if (typeof Image !== 'undefined') {
-        const cover = sanitizeUrl(profile.coverPhoto);
-        if (cover) {
-          const img = new Image();
-          img.src = cover;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const snap = await withTimeout(get(ref(rtdb, `users/${uid}`)), attempt === 0 ? 5000 : 7000, null);
+        if (snap && snap.exists()) {
+          const profile = normalizeUserProfile(uid, snap.val() as Record<string, unknown>);
+          if (profile) {
+            appState.usersCache.set(uid, profile);
+            return profile;
+          }
         }
+        if (attempt === 0) {
+          await new Promise((r) => setTimeout(r, 250));
+          continue;
+        }
+        return null;
+      } catch {
+        if (attempt === 0) {
+          await new Promise((r) => setTimeout(r, 250));
+          continue;
+        }
+        return null;
       }
-      return profile;
-    } catch {
-      return null;
-    } finally {
-      inFlightProfileLoads.delete(uid);
     }
-  })();
+    return null;
+  })().finally(() => {
+    inFlightProfileLoads.delete(uid);
+  });
 
   inFlightProfileLoads.set(uid, pending);
   return pending;
+}
+
+function resolveAuthorFallbackFromPost(post: PostRecord): UserProfile {
+  const cached = appState.usersCache.get(post.authorUid);
+  if (cached && !isPlaceholderAuthorName(cached.name)) return cached;
+  const rawName = (post.authorName || '').trim();
+  const safeUsername = (post.authorUsername || '').trim() || post.authorUid.slice(0, 6);
+  const displayName = !isPlaceholderAuthorName(rawName) ? rawName : `@${safeUsername}`;
+  return {
+    uid: post.authorUid,
+    name: displayName,
+    username: safeUsername,
+    phone: '',
+    email: '',
+    bio: '',
+    pfp: (post.authorPfp || '').trim() || buildAvatarFallback(rawName || safeUsername),
+    joined: post.time,
+    isVerified: Boolean(post.authorVerified),
+  };
 }
 
 export function pauseAllFeedVideos(): void {
@@ -385,29 +577,237 @@ export function rankAndSortFeed(
   });
 }
 
-async function enrichPostBatch(posts: PostRecord[]): Promise<EnrichedFeedPost[]> {
-  return Promise.all(
-    posts.map(async (post) => {
-      const [author, rxSnap, cmSnap] = await Promise.all([
-        getCachedUserProfile(post.authorUid),
-        get(ref(rtdb, `post_reactions/${post.authorUid}_${post.postId}`)),
-        get(ref(rtdb, `post_comments/${post.authorUid}_${post.postId}`)),
-      ]);
-      const resolvedAuthor: UserProfile = author || {
-        uid: post.authorUid,
-        name: 'Syphra User',
-        username: post.authorUid.slice(0, 6),
-        phone: '',
-        email: '',
-        bio: '',
-        pfp: buildAvatarFallback('Syphra User'),
-        joined: post.time,
-      };
-      const likesCount = rxSnap.exists() ? Object.keys(rxSnap.val() || {}).length : 0;
-      const commentsCount = cmSnap.exists() ? Object.keys(cmSnap.val() || {}).length : 0;
-      return { ...post, author: resolvedAuthor, likesCount, commentsCount };
+const RAW_POSTS_CACHE_TTL_MS = 45_000;
+let cachedRawPostsMap: Record<string, Record<string, Partial<PostRecord>>> | null = null;
+let cachedRawPostsAt = 0;
+let inFlightRawPostsPromise: Promise<Record<string, Record<string, Partial<PostRecord>>> | null> | null = null;
+
+function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(fallback), ms);
+    promise
+      .then((val) => {
+        clearTimeout(timer);
+        resolve(val);
+      })
+      .catch(() => {
+        clearTimeout(timer);
+        resolve(fallback);
+      });
+  });
+}
+
+async function fetchRawPostsMap(
+  limitCount = 25,
+  forceRefresh = false,
+): Promise<Record<string, Record<string, Partial<PostRecord>>> | null> {
+  const now = Date.now();
+  if (!forceRefresh && cachedRawPostsMap && now - cachedRawPostsAt < RAW_POSTS_CACHE_TTL_MS) {
+    return cachedRawPostsMap;
+  }
+  if (!forceRefresh && inFlightRawPostsPromise) {
+    return inFlightRawPostsPromise;
+  }
+  if (!rtdb) return null;
+
+  const pending = (async () => {
+    try {
+      const snap = await withTimeout(get(rtdbQuery(ref(rtdb, 'posts'), limitToLast(limitCount))), 7000, null);
+      if (!snap || !snap.exists()) return null;
+      const val = snap.val() as Record<string, Record<string, Partial<PostRecord>>>;
+      cachedRawPostsMap = val;
+      cachedRawPostsAt = Date.now();
+      return val;
+    } finally {
+      inFlightRawPostsPromise = null;
+    }
+  })();
+
+  inFlightRawPostsPromise = pending;
+  return pending;
+}
+
+export function getCachedFeedReels(): EnrichedFeedPost[] {
+  if (!cachedFeedPosts || cachedFeedPosts.length === 0) return [];
+  return cachedFeedPosts.filter((p) => isReelPost(p) && Boolean(sanitizeUrl(p.url)));
+}
+
+export async function fetchReelsFast(forceRefresh = false): Promise<EnrichedFeedPost[]> {
+  const myUid = appState.myData?.uid || '';
+  if (!forceRefresh) {
+    const memReels = getCachedFeedReels();
+    if (memReels.length > 0) return memReels;
+  }
+
+  const [contactSet, rawMap] = await Promise.all([
+    myUid ? fetchActiveContactUidSet(myUid) : Promise.resolve(new Set<string>()),
+    fetchRawPostsMap(25, forceRefresh),
+  ]);
+  if (!rawMap) return [];
+
+  const reelPosts = parseCandidatePosts(rawMap, 40)
+    .filter((p) => isReelPost(p) && Boolean(sanitizeUrl(p.url)) && canViewerAccessPostVisibility(p, myUid, contactSet))
+    .slice(0, 20);
+
+  // Deduplicate unique author UIDs so each profile is fetched at most once
+  const uniqueAuthorUids = Array.from(new Set(reelPosts.map((p) => p.authorUid)));
+  const authorResults = await Promise.all(
+    uniqueAuthorUids.map(async (uid) => {
+      const cachedAuthor = appState.myData?.uid === uid ? appState.myData : appState.usersCache.get(uid);
+      const author = cachedAuthor || (await withTimeout(getCachedUserProfile(uid), 5500, null));
+      return [uid, author] as const;
     }),
   );
+  const authorMap = new Map<string, UserProfile | null>(authorResults);
+
+  // Never emit placeholder @handle or 'Syphra User' cards — only show reels with a real author name
+  const resolved: EnrichedFeedPost[] = [];
+  for (const post of reelPosts) {
+    const author = authorMap.get(post.authorUid);
+    const candidate: UserProfile | null =
+      author && !isPlaceholderAuthorName(author.name)
+        ? author
+        : !isPlaceholderAuthorName(post.authorName)
+          ? resolveAuthorFallbackFromPost(post)
+          : null;
+    if (!candidate) continue;
+    resolved.push({ ...post, author: candidate, likesCount: 0, commentsCount: 0 });
+  }
+  return resolved;
+}
+
+async function enrichPostBatch(posts: PostRecord[]): Promise<EnrichedFeedPost[]> {
+  const uniqueUids = Array.from(new Set(posts.map((p) => p.authorUid).filter(Boolean)));
+  const authorMap = new Map<string, UserProfile | null>();
+  await Promise.all(
+    uniqueUids.map(async (uid) => {
+      authorMap.set(uid, await withTimeout(getCachedUserProfile(uid), 6000, null));
+    }),
+  );
+
+  const settled = await Promise.all(
+    posts.map(async (post) => {
+      const author = authorMap.get(post.authorUid) || null;
+      const resolvedAuthor: UserProfile | null =
+        author && !isPlaceholderAuthorName(author.name)
+          ? author
+          : !isPlaceholderAuthorName(post.authorName)
+            ? resolveAuthorFallbackFromPost(post)
+            : null;
+      // Never show placeholder @handle or 'Syphra User' cards in feed
+      if (!resolvedAuthor) return null;
+
+      const [rxSnap, cmSnap] = await Promise.all([
+        withTimeout(get(ref(rtdb, `post_reactions/${post.authorUid}_${post.postId}`)), 2500, null),
+        withTimeout(get(ref(rtdb, `post_comments/${post.authorUid}_${post.postId}`)), 2500, null),
+      ]);
+      const likesCount = rxSnap && rxSnap.exists() ? Object.keys(rxSnap.val() || {}).length : 0;
+      const commentsCount = cmSnap && cmSnap.exists() ? Object.keys(cmSnap.val() || {}).length : 0;
+      return { ...post, author: resolvedAuthor, likesCount, commentsCount } as EnrichedFeedPost;
+    }),
+  );
+  return settled.filter((item): item is EnrichedFeedPost => Boolean(item));
+}
+
+let lastAuthorSyncKey = '';
+
+export async function syncAuthorIdentityToOwnPosts(profile: UserProfile): Promise<void> {
+  if (!rtdb || !profile?.uid || isPlaceholderAuthorName(profile.name)) return;
+  const safeName = profile.name.trim();
+  const safeUsername = (profile.username || '').trim();
+  const safePfp = profile.pfp && profile.pfp.length < 1800 ? profile.pfp : '';
+  const isVerified = Boolean(profile.isVerified);
+  const stamp = `${profile.uid}|${safeName}|${safeUsername}|${safePfp}|${isVerified}`;
+  if (lastAuthorSyncKey === stamp) return;
+
+  try {
+    const snap = await get(ref(rtdb, `posts/${profile.uid}`));
+    if (!snap.exists()) {
+      lastAuthorSyncKey = stamp;
+      return;
+    }
+    const rawPosts = snap.val() as Record<string, Partial<PostRecord> | null>;
+    const updates: Record<string, unknown> = {};
+    Object.entries(rawPosts).forEach(([postId, post]) => {
+      if (!post || typeof post !== 'object') return;
+      if (
+        post.authorName !== safeName ||
+        post.authorUsername !== safeUsername ||
+        (post.authorPfp || '') !== safePfp ||
+        Boolean(post.authorVerified) !== isVerified
+      ) {
+        updates[`posts/${profile.uid}/${postId}/authorName`] = safeName;
+        updates[`posts/${profile.uid}/${postId}/authorUsername`] = safeUsername;
+        updates[`posts/${profile.uid}/${postId}/authorPfp`] = safePfp;
+        updates[`posts/${profile.uid}/${postId}/authorVerified`] = isVerified;
+      }
+    });
+    if (Object.keys(updates).length > 0) {
+      await update(ref(rtdb), updates);
+    }
+    lastAuthorSyncKey = stamp;
+
+    // Also update currently mounted cards & cached feed immediately
+    const badge = isVerified ? getVerifiedBadgeMarkup(14) : '';
+    const displayPfp = sanitizeUrl(profile.pfp, buildAvatarFallback(safeName));
+    document.querySelectorAll<HTMLElement>('[data-feed-author-name]').forEach((el) => {
+      if (el.dataset.feedAuthorName === profile.uid) {
+        el.innerHTML = `${escapeHtml(safeName)}${badge}`;
+      }
+    });
+    document.querySelectorAll<HTMLImageElement>('[data-feed-author-pfp]').forEach((img) => {
+      if (img.dataset.feedAuthorPfp === profile.uid) img.src = displayPfp;
+    });
+    if (cachedFeedPosts) {
+      cachedFeedPosts.forEach((entry) => {
+        if (entry.authorUid === profile.uid) entry.author = { ...profile };
+      });
+    }
+  } catch {
+    // non-fatal background backfill
+  }
+}
+
+function hydrateHomeAuthorsInBackground(items: EnrichedFeedPost[], myUid: string): void {
+  const missingUids = Array.from(
+    new Set(
+      items
+        .filter((item) => item.authorUid && isPlaceholderAuthorName(item.author?.name))
+        .map((item) => item.authorUid),
+    ),
+  );
+  if (missingUids.length === 0) return;
+
+  void Promise.all(
+    missingUids.map(async (uid) => {
+      const profile = await getCachedUserProfile(uid);
+      if (!profile || isPlaceholderAuthorName(profile.name)) return;
+      const safePfp = sanitizeUrl(profile.pfp, buildAvatarFallback(profile.name));
+      const badge = profile.isVerified ? getVerifiedBadgeMarkup(14) : '';
+      document.querySelectorAll<HTMLElement>('[data-feed-author-name]').forEach((el) => {
+        if (el.dataset.feedAuthorName === uid) {
+          el.innerHTML = `${escapeHtml(profile.name)}${badge}`;
+        }
+      });
+      document.querySelectorAll<HTMLImageElement>('[data-feed-author-pfp]').forEach((img) => {
+        if (img.dataset.feedAuthorPfp === uid) {
+          img.src = safePfp;
+        }
+      });
+      items.forEach((entry) => {
+        if (entry.authorUid === uid) entry.author = profile;
+      });
+      if (cachedFeedPosts) {
+        cachedFeedPosts.forEach((entry) => {
+          if (entry.authorUid === uid) entry.author = profile;
+        });
+      }
+    }),
+  ).then(() => {
+    if (myUid && cachedFeedPosts && cachedFeedPosts.length > 0) {
+      writeHomeSnapshot(myUid, cachedFeedPosts);
+    }
+  });
 }
 
 function parseCandidatePosts(rawByAuthor: Record<string, Record<string, Partial<PostRecord>>>, maxCount = 30): PostRecord[] {
@@ -434,6 +834,10 @@ function parseCandidatePosts(rawByAuthor: Record<string, Record<string, Partial<
         location: typeof data.location === 'string' ? data.location : undefined,
         poll: data.poll && typeof data.poll === 'object' ? data.poll : null,
         reelAudio: data.reelAudio && typeof data.reelAudio === 'object' ? data.reelAudio : null,
+        authorName: typeof data.authorName === 'string' ? data.authorName.trim() : undefined,
+        authorUsername: typeof data.authorUsername === 'string' ? data.authorUsername.trim() : undefined,
+        authorPfp: typeof data.authorPfp === 'string' ? data.authorPfp.trim() : undefined,
+        authorVerified: Boolean(data.authorVerified),
       };
       candidatePosts.push(post);
       appState.postsRegistry[`${authorUid}_${postId}`] = post;
@@ -444,7 +848,7 @@ function parseCandidatePosts(rawByAuthor: Record<string, Record<string, Partial<
 }
 
 export async function fetchAllFeedPosts(
-  maxUsers = 60,
+  maxUsers = 25,
   forceRefresh = false,
 ): Promise<EnrichedFeedPost[]> {
   const now = Date.now();
@@ -455,17 +859,17 @@ export async function fetchAllFeedPosts(
     return cachedFeedPosts.filter((p) => canViewerAccessPostVisibility(p, myUid, contactSet));
   }
 
-  const snap = await get(rtdbQuery(ref(rtdb, 'posts'), limitToLast(maxUsers)));
-  if (!snap.exists()) {
+  const rawMap = await fetchRawPostsMap(Math.min(maxUsers, 35), forceRefresh);
+  if (!rawMap) {
     cachedFeedPosts = [];
     cachedFeedComplete = true;
     cachedFeedAt = Date.now();
     return [];
   }
 
-  const visiblePosts = parseCandidatePosts(snap.val() as Record<string, Record<string, Partial<PostRecord>>>, 45)
+  const visiblePosts = parseCandidatePosts(rawMap, 36)
     .filter((p) => canViewerAccessPostVisibility(p, myUid, contactSet))
-    .slice(0, 35);
+    .slice(0, 28);
   const enriched = await enrichPostBatch(visiblePosts);
   const ranked = rankAndSortFeed(enriched);
   cachedFeedPosts = ranked;
@@ -654,11 +1058,11 @@ function buildFeedCardElement(item: EnrichedFeedPost, myUid: string): HTMLElemen
     <div class="px-4 pb-2.5 flex items-center justify-between gap-3">
       <div class="flex items-center gap-2.5 min-w-0 flex-1">
         <button type="button" onclick="viewUserProfile('${escapeHtml(item.authorUid)}')" data-story-ring-uid="${escapeHtml(item.authorUid)}" data-story-ring-variant="feed" data-story-ring-state="${authorRingState}" class="w-10 h-10 rounded-full shrink-0 ${authorRingClasses}">
-          <img src="${escapeHtml(safePfp)}" alt="" class="w-full h-full rounded-full object-cover border border-[var(--sy-surface)] bg-[var(--sy-surface-muted)]" loading="lazy">
+          <img data-feed-author-pfp="${escapeHtml(item.authorUid)}" src="${escapeHtml(safePfp)}" alt="" class="w-full h-full rounded-full object-cover border border-[var(--sy-surface)] bg-[var(--sy-surface-muted)]" loading="lazy">
         </button>
         <div class="min-w-0 flex-1">
           <div class="flex items-center gap-1.5 flex-wrap">
-            <button type="button" onclick="viewUserProfile('${escapeHtml(item.authorUid)}')" class="text-[14px] font-extrabold truncate flex items-center gap-0.5 hover:text-blue-500 transition text-left">${escapeHtml(item.author.name)}${badge}</button>
+            <button type="button" data-feed-author-name="${escapeHtml(item.authorUid)}" onclick="viewUserProfile('${escapeHtml(item.authorUid)}')" class="text-[14px] font-extrabold truncate flex items-center gap-0.5 hover:text-blue-500 transition text-left">${escapeHtml(item.author.name)}${badge}</button>
             ${
               !isSelf
                 ? (() => {
@@ -940,11 +1344,34 @@ function buildFeedCardElement(item: EnrichedFeedPost, myUid: string): HTMLElemen
   return card;
 }
 
+export function isReelPost(post: Pick<PostRecord, 'isReel' | 'type'>): boolean {
+  return Boolean(post.isReel || post.type === 'reel');
+}
+
+function mountOrUpdateHomeReelsShelf(container: HTMLElement, reelsSource: EnrichedFeedPost[]): void {
+  const existingShelf = container.querySelector('#home-reels-shelf');
+  existingShelf?.remove();
+
+  const reels = reelsSource.filter((item) => isReelPost(item) && sanitizeUrl(item.url));
+  const shelf = buildHomeReelsShelfElement(reels);
+  if (!shelf) return;
+
+  const regularCards = container.querySelectorAll<HTMLElement>('[data-feed-item-id]');
+  if (regularCards.length >= 2) {
+    regularCards[1].insertAdjacentElement('afterend', shelf);
+  } else if (regularCards.length === 1) {
+    regularCards[0].insertAdjacentElement('afterend', shelf);
+  } else {
+    container.appendChild(shelf);
+  }
+}
+
 export function appendFeedCards(container: HTMLElement, items: EnrichedFeedPost[], myUid: string): void {
   ensureOutsidePostReactionCloseBound();
   const hiddenSet = readHiddenPostIds();
   const frag = document.createDocumentFragment();
   items.forEach((item) => {
+    if (isReelPost(item)) return;
     if (hiddenSet.has(item.postId)) return;
     frag.appendChild(buildFeedCardElement(item, myUid));
   });
@@ -952,6 +1379,7 @@ export function appendFeedCards(container: HTMLElement, items: EnrichedFeedPost[
 }
 
 export function prependFeedCard(container: HTMLElement, item: EnrichedFeedPost, myUid: string): void {
+  if (isReelPost(item)) return;
   ensureOutsidePostReactionCloseBound();
   const hiddenSet = readHiddenPostIds();
   if (hiddenSet.has(item.postId)) return;
@@ -964,16 +1392,28 @@ export function prependFeedCard(container: HTMLElement, item: EnrichedFeedPost, 
   container.prepend(card);
 }
 
-export async function loadHomeFeed(forceRefresh = false): Promise<void> {
+export async function loadHomeFeed(forceRefresh = false, options?: { silent?: boolean }): Promise<void> {
   const container = document.getElementById('home-feed-container');
   const myUid = appState.myData?.uid;
   if (!container || !myUid) return;
 
   subscribeMyFollowsRealtime(myUid);
   const currentToken = ++homeFeedLoadToken;
+  const hasVisibleFeedCards = Boolean(container.querySelector('[data-feed-item-id]'));
+  const silentRefresh = Boolean(options?.silent && hasVisibleFeedCards);
 
-  if (!feedInitialised || forceRefresh) {
-    container.innerHTML = `<div class="py-10 text-center text-xs font-bold text-[var(--sy-text-muted)]"><i class="fas fa-spinner fa-spin mr-1.5"></i> Loading feed...</div>`;
+  if (!silentRefresh && (!feedInitialised || forceRefresh)) {
+    // Stage 0: Instant 0ms paint from local snapshot while fresh RTDB data loads quietly
+    const snapshot = !forceRefresh ? readHomeSnapshot(myUid) : null;
+    if (snapshot && snapshot.length > 0) {
+      feedInitialised = true;
+      container.innerHTML = '';
+      appendFeedCards(container, snapshot, myUid);
+      hydrateHomeAuthorsInBackground(snapshot, myUid);
+      setupVideoViewportObserver();
+    } else if (!hasVisibleFeedCards) {
+      container.innerHTML = `<div class="py-10 text-center text-xs font-bold text-[var(--sy-text-muted)]"><i class="fas fa-spinner fa-spin mr-1.5"></i> Loading feed...</div>`;
+    }
   }
 
   try {
@@ -982,7 +1422,6 @@ export async function loadHomeFeed(forceRefresh = false): Promise<void> {
       !forceRefresh && cachedFeedComplete && cachedFeedPosts && now - cachedFeedAt < FEED_CACHE_TTL_MS;
 
     let contactSet: Set<string>;
-    let snap: Awaited<ReturnType<typeof get>> | null = null;
 
     if (useCache && cachedFeedPosts) {
       contactSet = await fetchActiveContactUidSet(myUid);
@@ -1001,20 +1440,23 @@ export async function loadHomeFeed(forceRefresh = false): Promise<void> {
       }
       container.innerHTML = '';
       appendFeedCards(container, visibleCached, myUid);
+      mountOrUpdateHomeReelsShelf(container, visibleCached);
       setupVideoViewportObserver();
       return;
     }
 
-    [contactSet, snap] = await Promise.all([
+    // Stage 1: Shared deduplicated lightweight fetch (limitToLast 25) + shared cached contacts
+    const [resolvedContacts, rawMap] = await Promise.all([
       fetchActiveContactUidSet(myUid),
-      get(rtdbQuery(ref(rtdb, 'posts'), limitToLast(45))),
+      fetchRawPostsMap(25, forceRefresh),
     ]);
+    contactSet = resolvedContacts;
     if (currentToken !== homeFeedLoadToken) return;
 
     feedInitialised = true;
     appState.listeners.unregisterByPrefix('feed:rx:');
 
-    if (!snap.exists()) {
+    if (!rawMap) {
       cachedFeedPosts = [];
       cachedFeedComplete = true;
       cachedFeedAt = Date.now();
@@ -1027,9 +1469,9 @@ export async function loadHomeFeed(forceRefresh = false): Promise<void> {
       return;
     }
 
-    const candidates = parseCandidatePosts(snap.val() as Record<string, Record<string, Partial<PostRecord>>>, 45)
+    const candidates = parseCandidatePosts(rawMap, 36)
       .filter((p) => canViewerAccessPostVisibility(p, myUid, contactSet))
-      .slice(0, 30);
+      .slice(0, 28);
     if (candidates.length === 0) {
       cachedFeedPosts = [];
       cachedFeedComplete = true;
@@ -1043,29 +1485,38 @@ export async function loadHomeFeed(forceRefresh = false): Promise<void> {
       return;
     }
 
-    // Phase 1: Immediately enrich & render the first 5 posts for instant Home Feed paint
-    const initialRaw = candidates.slice(0, INITIAL_HOME_FEED_BATCH);
-    const remainingRaw = candidates.slice(INITIAL_HOME_FEED_BATCH);
+    // Phase 1 (FASTEST PAINT): Enrich ONLY the first batch of regular posts first (zero Reels blocking paint!)
+    const regularCandidates = candidates.filter((p) => !isReelPost(p));
+    const reelCandidates = candidates.filter((p) => isReelPost(p));
+    const initialRaw = regularCandidates.slice(0, INITIAL_HOME_FEED_BATCH);
+    const initialIds = new Set(initialRaw.map((p) => `${p.authorUid}_${p.postId}`));
+    const remainingReelsFirst = [
+      ...reelCandidates.slice(0, 8),
+      ...candidates.filter((p) => !initialIds.has(`${p.authorUid}_${p.postId}`) && !isReelPost(p)),
+      ...reelCandidates.slice(8),
+    ];
 
     const initialEnriched = rankAndSortFeed(await enrichPostBatch(initialRaw));
     if (currentToken !== homeFeedLoadToken) return;
 
     container.innerHTML = '';
     appendFeedCards(container, initialEnriched, myUid);
+    hydrateHomeAuthorsInBackground(initialEnriched, myUid);
     setupVideoViewportObserver();
+    writeHomeSnapshot(myUid, initialEnriched);
 
     const collected: EnrichedFeedPost[] = [...initialEnriched];
     cachedFeedPosts = collected;
-    cachedFeedComplete = remainingRaw.length === 0;
+    cachedFeedComplete = remainingReelsFirst.length === 0;
     cachedFeedAt = Date.now();
 
-    // Phase 2: Gently load remaining posts in background chunks without blocking initial interaction
-    if (remainingRaw.length > 0) {
+    // Phase 2 (PROGRESSIVE): Gently load Home Reels shelf & remaining posts without blocking scroll/tap
+    if (remainingReelsFirst.length > 0) {
       void (async () => {
-        for (let i = 0; i < remainingRaw.length; i += HOME_FEED_CHUNK_SIZE) {
-          await new Promise((r) => setTimeout(r, 85));
+        for (let i = 0; i < remainingReelsFirst.length; i += HOME_FEED_CHUNK_SIZE) {
+          await new Promise((r) => setTimeout(r, i === 0 ? 60 : 140));
           if (currentToken !== homeFeedLoadToken) return;
-          const chunk = remainingRaw.slice(i, i + HOME_FEED_CHUNK_SIZE);
+          const chunk = remainingReelsFirst.slice(i, i + HOME_FEED_CHUNK_SIZE);
           const enrichedChunk = rankAndSortFeed(await enrichPostBatch(chunk));
           if (currentToken !== homeFeedLoadToken) return;
 
@@ -1073,11 +1524,17 @@ export async function loadHomeFeed(forceRefresh = false): Promise<void> {
           cachedFeedPosts = collected;
           cachedFeedAt = Date.now();
           appendFeedCards(container, enrichedChunk, myUid);
+          hydrateHomeAuthorsInBackground(enrichedChunk, myUid);
+          if (enrichedChunk.some((item) => isReelPost(item))) {
+            mountOrUpdateHomeReelsShelf(container, collected);
+          }
           setupVideoViewportObserver();
         }
         if (currentToken === homeFeedLoadToken) {
           cachedFeedComplete = true;
           cachedFeedAt = Date.now();
+          hydrateHomeAuthorsInBackground(collected, myUid);
+          mountOrUpdateHomeReelsShelf(container, collected);
         }
       })();
     }
@@ -1098,7 +1555,10 @@ export async function togglePostReaction(
   const uid = appState.myData?.uid;
   if (!uid) return;
 
-  const targetBtn = anchorBtn || document.getElementById(`feed-like-btn-${postId}`);
+  const targetBtn =
+    anchorBtn ||
+    document.getElementById(`feed-like-btn-${postId}`) ||
+    document.getElementById(`reel-like-btn-${postId}`);
   const currentLocal = targetBtn?.dataset.myReaction || '';
   if (onlyAdd || currentLocal !== emoji) {
     spawnFloatingReactionBurst(targetBtn, emoji);
@@ -1741,6 +2201,16 @@ export function handlePostFileSelected(event: Event): void {
       const titleEl = document.getElementById('create-post-title');
       if (titleEl) titleEl.textContent = CREATE_POST_TITLES.video;
     }
+    const maxSec = activeCreateMode === 'reel' ? MAX_REEL_VIDEO_DURATION_SEC : MAX_POST_VIDEO_DURATION_SEC;
+    void readMediaDurationSec(firstFile, 'video').then((dur) => {
+      if (dur !== null && dur > maxSec + 0.25) {
+        const label = activeCreateMode === 'reel' ? 'Reel' : 'Video';
+        showToast(
+          `${label} is ${Math.ceil(dur)}s — it will be auto-cut to ${maxSec}s on upload.`,
+          'info',
+        );
+      }
+    });
     renderCreatePostMediaPreview();
     return;
   }
@@ -1818,18 +2288,22 @@ export function setupPostMediaHelpers(): void {
     reader.readAsDataURL(file);
   });
 
-  // Pull-to-refresh on Home feed
+  // Pull-to-refresh on Home feed: keep existing feed visible, show ONLY animated circle spinner
   const tabHome = document.getElementById('tab-home');
   const pullSpinner = document.getElementById('pull-spinner');
   if (tabHome && pullSpinner) {
     let startY = 0;
     let pulling = false;
+    let readyToRefresh = false;
+    let isPullRefreshing = false;
     tabHome.addEventListener(
       'touchstart',
       (e) => {
-        if (tabHome.scrollTop === 0) {
+        if (isPullRefreshing) return;
+        if (tabHome.scrollTop <= 0) {
           startY = e.touches[0].clientY;
           pulling = true;
+          readyToRefresh = false;
         }
       },
       { passive: true },
@@ -1837,19 +2311,33 @@ export function setupPostMediaHelpers(): void {
     tabHome.addEventListener(
       'touchmove',
       (e) => {
-        if (!pulling) return;
+        if (!pulling || isPullRefreshing) return;
         const delta = e.touches[0].clientY - startY;
-        if (delta > 50) {
+        if (delta > 16) {
+          const offset = Math.min(28, Math.round((delta - 16) * 0.35));
+          pullSpinner.style.transform = `translateY(${offset}px)`;
+        }
+        if (delta > 56) {
+          readyToRefresh = true;
           pullSpinner.style.opacity = '1';
         }
       },
       { passive: true },
     );
     tabHome.addEventListener('touchend', () => {
-      if (pullSpinner.style.opacity === '1') {
-        void loadHomeFeed(true).finally(() => {
+      if (readyToRefresh && !isPullRefreshing) {
+        isPullRefreshing = true;
+        pullSpinner.style.opacity = '1';
+        pullSpinner.style.transform = 'translateY(12px)';
+        void loadHomeFeed(true, { silent: true }).finally(() => {
+          isPullRefreshing = false;
+          readyToRefresh = false;
           pullSpinner.style.opacity = '0';
+          pullSpinner.style.transform = 'translateY(0px)';
         });
+      } else if (!isPullRefreshing) {
+        pullSpinner.style.opacity = '0';
+        pullSpinner.style.transform = 'translateY(0px)';
       }
       pulling = false;
     });
@@ -1929,12 +2417,16 @@ export async function submitUnifiedPost(): Promise<void> {
       let mediaUrls: string[] = [];
       let postType: PostRecord['type'] = snapMode;
 
+      const safeSnapThumb = snapThumb.length <= 120_000 ? snapThumb : '';
       if (snapFiles.length > 0) {
         let completed = 0;
+        const maxVideoDurationSec =
+          snapMode === 'reel' ? MAX_REEL_VIDEO_DURATION_SEC : MAX_POST_VIDEO_DURATION_SEC;
         const uploads = await Promise.all(
           snapFiles.map(async (file) => {
             const res = await uploadMediaFile(file, snapKind, {
               folder: snapMode === 'reel' ? 'syphra/reels' : 'syphra/posts',
+              ...(snapKind === 'video' ? { maxDurationSec: maxVideoDurationSec } : {}),
             });
             completed += 1;
             setProgress(20 + Math.round((completed / snapFiles.length) * 65));
@@ -1958,10 +2450,14 @@ export async function submitUnifiedPost(): Promise<void> {
         caption,
         type: postType,
         url: mediaUrl,
-        thumbnail: snapThumb,
+        thumbnail: safeSnapThumb,
         isReel: snapMode === 'reel',
         visibility: snapVisibility,
         time: now,
+        authorName: myProfile.name || myProfile.username || '',
+        authorUsername: myProfile.username || '',
+        authorPfp: myProfile.pfp && myProfile.pfp.length < 1800 ? myProfile.pfp : '',
+        authorVerified: Boolean(myProfile.isVerified),
       };
       if (mediaUrls.length > 1) payload.mediaUrls = mediaUrls;
       if (snapFeeling) payload.feeling = snapFeeling;
@@ -1978,7 +2474,7 @@ export async function submitUnifiedPost(): Promise<void> {
           authorUid: uid,
           caption,
           url: mediaUrl,
-          thumbnail: snapThumb,
+          thumbnail: safeSnapThumb,
           visibility: snapVisibility,
           createdAt: serverTimestamp(),
         }).catch(() => undefined);
@@ -1992,7 +2488,7 @@ export async function submitUnifiedPost(): Promise<void> {
         type: postType,
         url: mediaUrl,
         mediaUrls: mediaUrls.length > 1 ? mediaUrls : undefined,
-        thumbnail: snapThumb,
+        thumbnail: safeSnapThumb,
         time: now,
         isReel: snapMode === 'reel',
         visibility: snapVisibility,
@@ -2010,7 +2506,12 @@ export async function submitUnifiedPost(): Promise<void> {
 
       const feedContainer = document.getElementById('home-feed-container');
       if (feedContainer) {
-        prependFeedCard(feedContainer, newPostRecord, uid);
+        if (isReelPost(newPostRecord)) {
+          mountOrUpdateHomeReelsShelf(feedContainer, cachedFeedPosts);
+        } else {
+          prependFeedCard(feedContainer, newPostRecord, uid);
+          mountOrUpdateHomeReelsShelf(feedContainer, cachedFeedPosts);
+        }
         setupVideoViewportObserver();
       }
 
@@ -2048,13 +2549,18 @@ export async function submitUnifiedPost(): Promise<void> {
   });
 }
 
-export async function openPostDetail(postId: string, authorUid: string): Promise<void> {
+export async function openPostDetail(
+  postId: string,
+  authorUid: string,
+  options?: { commentsOnly?: boolean },
+): Promise<void> {
   const token = ++postDetailToken;
   appState.listeners.unregister('postdetail:rx');
   appState.listeners.unregister('postdetail:comments');
 
   appState.currentDetailPostId = postId;
   appState.currentDetailAuthorUid = authorUid;
+  const forceCommentsOnly = Boolean(options?.commentsOnly);
 
   const myUid = appState.myData?.uid;
   const key = `${authorUid}_${postId}`;
@@ -2139,15 +2645,17 @@ export async function openPostDetail(postId: string, authorUid: string): Promise
   editBtn?.classList.toggle('hidden', !isOwner);
   delBtn?.classList.toggle('hidden', !isOwner);
 
+  const isReelDetail = forceCommentsOnly || post.type === 'reel' || Boolean(post.isReel);
   if (mediaEl) {
     const safeUrl = sanitizeUrl(post.url);
     const safeThumb = sanitizeUrl(post.thumbnail);
-    if (!safeUrl) {
+    // Reels comment sheet shows ONLY comments/header/caption — never a duplicate video player
+    if (isReelDetail || !safeUrl) {
       clearSyphraVideoContainer(mediaEl);
       mediaEl.classList.add('hidden');
     } else {
       mediaEl.classList.remove('hidden');
-      if (post.type === 'video' || post.type === 'reel') {
+      if (post.type === 'video') {
         mountSyphraVideoPlayer(mediaEl, {
           src: safeUrl,
           poster: safeThumb,
@@ -2170,48 +2678,50 @@ export async function openPostDetail(postId: string, authorUid: string): Promise
     likeBtn.onclick = () => void togglePostReaction(postId, authorUid, '❤️');
   }
 
-  const unsubRx = onValue(ref(rtdb, `post_reactions/${key}`), (snap) => {
-    if (token !== postDetailToken) return;
-    const data = (snap.val() as Record<string, string | boolean>) || {};
-    if (countEl) countEl.textContent = String(Object.keys(data).length);
-    if (iconEl && myUid) {
-      iconEl.className = data[myUid] ? 'fas fa-heart text-red-500' : 'far fa-heart';
-    }
-  });
-  appState.listeners.register('postdetail:rx', unsubRx);
+  if (rtdb) {
+    const unsubRx = onValue(ref(rtdb, `post_reactions/${key}`), (snap) => {
+      if (token !== postDetailToken) return;
+      const data = (snap.val() as Record<string, string | boolean>) || {};
+      if (countEl) countEl.textContent = String(Object.keys(data).length);
+      if (iconEl && myUid) {
+        iconEl.className = data[myUid] ? 'fas fa-heart text-red-500' : 'far fa-heart';
+      }
+    });
+    appState.listeners.register('postdetail:rx', unsubRx);
 
-  const unsubCm = onValue(ref(rtdb, `post_comments/${key}`), (snap) => {
-    if (token !== postDetailToken || !cmContainer) return;
-    if (!snap.exists()) {
-      cmContainer.innerHTML = `<p class="text-center text-[var(--sy-text-muted)] text-xs py-4 font-semibold">No comments yet.</p>`;
-      return;
-    }
+    const unsubCm = onValue(ref(rtdb, `post_comments/${key}`), (snap) => {
+      if (token !== postDetailToken || !cmContainer) return;
+      if (!snap.exists()) {
+        cmContainer.innerHTML = `<p class="text-center text-[var(--sy-text-muted)] text-xs py-4 font-semibold">No comments yet.</p>`;
+        return;
+      }
 
-    const entries = Object.entries(snap.val() as Record<string, Omit<CommentRecord, 'commentId'>>).sort(
-      (a, b) => a[1].time - b[1].time,
-    );
+      const entries = Object.entries(snap.val() as Record<string, Omit<CommentRecord, 'commentId'>>).sort(
+        (a, b) => a[1].time - b[1].time,
+      );
 
-    cmContainer.innerHTML = entries
-      .map(([cId, c]) => {
-        const avatar = sanitizeUrl(c.pfp, buildAvatarFallback(c.name));
-        const badge = c.isVerified ? getVerifiedBadgeMarkup(12) : '';
-        const canDel = myUid === c.uid || myUid === authorUid;
-        return `
-          <div class="flex items-start gap-2.5 p-2.5 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)]">
-            <img src="${escapeHtml(avatar)}" alt="" class="w-7 h-7 rounded-full object-cover shrink-0">
-            <div class="flex-1 min-w-0">
-              <div class="flex items-center justify-between gap-2">
-                <span class="text-[11px] font-black truncate flex items-center">${escapeHtml(c.name)}${badge}</span>
-                <span class="text-[9px] text-[var(--sy-text-muted)] shrink-0">${escapeHtml(getRelativeTimeString(c.time))}</span>
+      cmContainer.innerHTML = entries
+        .map(([cId, c]) => {
+          const avatar = sanitizeUrl(c.pfp, buildAvatarFallback(c.name));
+          const badge = c.isVerified ? getVerifiedBadgeMarkup(12) : '';
+          const canDel = myUid === c.uid || myUid === authorUid;
+          return `
+            <div class="flex items-start gap-2.5 p-2.5 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)]">
+              <img src="${escapeHtml(avatar)}" alt="" class="w-7 h-7 rounded-full object-cover shrink-0">
+              <div class="flex-1 min-w-0">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-[11px] font-black truncate flex items-center">${escapeHtml(c.name)}${badge}</span>
+                  <span class="text-[9px] text-[var(--sy-text-muted)] shrink-0">${escapeHtml(getRelativeTimeString(c.time))}</span>
+                </div>
+                <p class="text-xs text-[var(--sy-text-secondary)] break-words whitespace-pre-wrap mt-0.5">${linkifyText(c.text)}</p>
               </div>
-              <p class="text-xs text-[var(--sy-text-secondary)] break-words whitespace-pre-wrap mt-0.5">${linkifyText(c.text)}</p>
-            </div>
-            ${canDel ? `<button type="button" onclick="deletePostComment('${escapeHtml(cId)}')" class="text-red-500 text-[10px] p-1"><i class="fas fa-trash"></i></button>` : ''}
-          </div>`;
-      })
-      .join('');
-  });
-  appState.listeners.register('postdetail:comments', unsubCm);
+              ${canDel ? `<button type="button" onclick="deletePostComment('${escapeHtml(cId)}')" class="text-red-500 text-[10px] p-1"><i class="fas fa-trash"></i></button>` : ''}
+            </div>`;
+        })
+        .join('');
+    });
+    appState.listeners.register('postdetail:comments', unsubCm);
+  }
 }
 
 export async function submitPostComment(): Promise<void> {

@@ -26,7 +26,14 @@ let initPromise: Promise<FirebaseApp> | null = null;
 const CONFIG_CACHE_KEY = 'syphra_fb_cfg_v1';
 
 async function fetchConfigFromEndpoint(url: string): Promise<FirebaseWebConfig> {
-  const res = await fetch(url, { cache: 'default' });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 2500);
+  let res: Response;
+  try {
+    res = await fetch(url, { cache: 'default', signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
   if (!res.ok) {
     throw new Error(`Failed to load Firebase configuration (${res.status}) from ${url}`);
   }

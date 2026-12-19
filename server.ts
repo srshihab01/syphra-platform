@@ -38,6 +38,10 @@ async function bridgeNetlifyFunction(req: ExpressRequest, res: ExpressResponse, 
 
     const headers = new Headers();
     Object.entries(req.headers).forEach(([k, v]) => {
+      const lower = k.toLowerCase();
+      if (lower === 'host' || lower === 'content-length' || lower === 'connection' || lower === 'transfer-encoding') {
+        return;
+      }
       if (typeof v === 'string') headers.set(k, v);
       else if (Array.isArray(v)) headers.set(k, v.join(','));
     });

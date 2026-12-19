@@ -21,14 +21,36 @@ function extractBearerToken(req: Request): string | null {
   return match ? match[1].trim() : null;
 }
 
-function parseCloudinaryCredentials(): { cloudName: string; apiKey: string; apiSecret: string } | null {
-  let cloudName = process.env.CLOUDINARY_CLOUD_NAME?.trim() || '';
-  let apiKey = process.env.CLOUDINARY_API_KEY?.trim() || '';
-  let apiSecret = process.env.CLOUDINARY_API_SECRET?.trim() || '';
+function stripEnvValue(raw: string | undefined): string {
+  const trimmed = (raw || '').trim();
+  if ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith("'") && trimmed.endsWith("'"))) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
 
-  if ((!cloudName || !apiKey || !apiSecret) && process.env.CLOUDINARY_URL) {
+const FOLDER_MAX_VIDEO_SEC: Partial<Record<string, number>> = {
+  'syphra/stories': 30,
+  'syphra/reels': 60,
+  'syphra/posts': 120,
+};
+
+function parseCloudinaryCredentials(): { cloudName: string; apiKey: string; apiSecret: string } | null {
+  let cloudName =
+    stripEnvValue(process.env.CLOUDINARY_CLOUD_NAME) ||
+    stripEnvValue(process.env.CLOUDINARY_ADMIN_CLOUD_NAME) ||
+    stripEnvValue(process.env.VITE_CLOUDINARY_CLOUD_NAME);
+  let apiKey =
+    stripEnvValue(process.env.CLOUDINARY_API_KEY) ||
+    stripEnvValue(process.env.CLOUDINARY_ADMIN_API_KEY);
+  let apiSecret =
+    stripEnvValue(process.env.CLOUDINARY_API_SECRET) ||
+    stripEnvValue(process.env.CLOUDINARY_ADMIN_API_SECRET);
+
+  const rawUrl = stripEnvValue(process.env.CLOUDINARY_URL);
+  if ((!cloudName || !apiKey || !apiSecret) && rawUrl) {
     try {
-      const parsed = new URL(process.env.CLOUDINARY_URL.trim());
+      const parsed = new URL(rawUrl);
       if (parsed.protocol === 'cloudinary:') {
         apiKey = apiKey || decodeURIComponent(parsed.username || '');
         apiSecret = apiSecret || decodeURIComponent(parsed.password || '');
@@ -51,14 +73,22 @@ async function verifyFirebaseIdTokenRest(idToken: string): Promise<void> {
     throw new Error('Firebase Web API key is unavailable.');
   }
 
-  const res = await fetch(
-    `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ idToken }),
-    },
-  );
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  let res: Response;
+  try {
+    res = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken }),
+        signal: controller.signal,
+      },
+    );
+  } finally {
+    clearTimeout(timer);
+  }
 
   if (!res.ok) {
     const err = new Error('Invalid or expired authentication token.') as Error & { status?: number };
@@ -92,6 +122,7 @@ const MediaSignSchema = z.object({
     'syphra/themes',
   ]),
   resourceType: z.enum(['image', 'video', 'raw', 'auto']).default('auto'),
+  trimToDurationSec: z.number().int().positive().max(300).optional(),
 });
 
 export default async function handler(req: Request): Promise<Response> {
@@ -120,7 +151,23 @@ export default async function handler(req: Request): Promise<Response> {
     }
     const body = MediaSignSchema.parse(rawBody);
     const timestamp = Math.floor(Date.now() / 1000);
-    const paramsToSign = `folder=${body.folder}&timestamp=${timestamp}${creds.apiSecret}`;
+
+    // Server-enforced duration cap for trimmed video uploads
+    let transformation = '';
+    const folderCap = FOLDER_MAX_VIDEO_SEC[body.folder];
+    if (body.resourceType === 'video' && (body.trimToDurationSec || folderCap)) {
+      if (body.trimToDurationSec) {
+        const clampedSec = folderCap ? Math.min(folderCap, body.trimToDurationSec) : body.trimToDurationSec;
+        transformation = `so_0,eo_${clampedSec}`;
+      }
+    }
+
+    // Cloudinary requires signed parameters sorted alphabetically
+    const signParts: string[] = [`folder=${body.folder}`, `timestamp=${timestamp}`];
+    if (transformation) {
+      signParts.push(`transformation=${transformation}`);
+    }
+    const paramsToSign = `${signParts.join('&')}${creds.apiSecret}`;
     const signature = crypto.createHash('sha1').update(paramsToSign).digest('hex');
 
     return jsonResponse(200, {
@@ -131,6 +178,7 @@ export default async function handler(req: Request): Promise<Response> {
       signature,
       folder: body.folder,
       resourceType: body.resourceType,
+      ...(transformation ? { transformation } : {}),
     });
   } catch (err) {
     if (err instanceof z.ZodError) {
@@ -141,6 +189,6 @@ export default async function handler(req: Request): Promise<Response> {
       return jsonResponse(status, { error: err instanceof Error ? err.message : 'Unauthorized' });
     }
     console.error('media-sign error:', err);
-    return jsonResponse(500, { error: err instanceof Error ? err.message : 'Failed to sign media upload.' });
+    return jsonResponse(500, { error: 'Failed to sign media upload.' });
   }
 }

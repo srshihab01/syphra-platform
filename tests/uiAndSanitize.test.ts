@@ -427,7 +427,7 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
     expect(firstCount).toBe(4);
     expect(container?.querySelectorAll('article').length).toBe(4);
     expect(container?.querySelector<HTMLVideoElement>('video[data-reel-index="0"]')?.preload).toBe('auto');
-    expect(container?.querySelector<HTMLVideoElement>('video[data-reel-index="3"]')?.preload).toBe('metadata');
+    expect(container?.querySelector<HTMLVideoElement>('video[data-reel-index="3"]')?.preload).toBe('none');
 
     const secondCount = appendNextReelsBatch(REELS_PREFETCH_BATCH);
     expect(secondCount).toBe(4);
@@ -435,8 +435,9 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
 
     updateReelPreloadWindow(3);
     expect(container?.querySelector<HTMLVideoElement>('video[data-reel-index="3"]')?.preload).toBe('auto');
-    expect(container?.querySelector<HTMLVideoElement>('video[data-reel-index="6"]')?.preload).toBe('auto');
-    expect(container?.querySelector<HTMLVideoElement>('video[data-reel-index="7"]')?.preload).toBe('metadata');
+    expect(container?.querySelector<HTMLVideoElement>('video[data-reel-index="4"]')?.preload).toBe('auto');
+    expect(container?.querySelector<HTMLVideoElement>('video[data-reel-index="5"]')?.preload).toBe('metadata');
+    expect(container?.querySelector<HTMLVideoElement>('video[data-reel-index="7"]')?.preload).toBe('none');
   });
 
   it('caps compact story circles at 3 (own + 2 others or 3 others), keeps edges unclipped, and morphs smoothly on toggle', async () => {
@@ -2532,5 +2533,456 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
     // Long press via contextmenu opens multi-reaction tray
     loveBtn?.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
     expect(tray?.classList.contains('hidden')).toBe(false);
+  });
+
+  it('isolates Reels into Home shelf, plays Reels unmuted edge-to-edge with progress bar, and wires grouped Reels options sheet', async () => {
+    const { appendFeedCards, isReelPost, prependFeedCard } = await import('../src/posts/posts');
+    const {
+      appendNextReelsBatch,
+      buildHomeReelsShelfElement,
+      handleReelOptionAction,
+      hideHomeReelsShelf,
+      openReelOptionsSheet,
+      setReelAudioLanguage,
+      setReelPlaybackSpeed,
+      setReelQuality,
+      setReelsQueueForTest,
+      toggleHomeReelsShelfMenu,
+      toggleReelClearMode,
+    } = await import('../src/reels/reels');
+    const { appState } = await import('../src/app/state');
+
+    localStorage.clear();
+    appState.myData = {
+      uid: 'u_reel_tester',
+      name: 'Syphra Tester',
+      username: 'tester',
+      phone: '+8801700000001',
+      email: '',
+      bio: '',
+      pfp: '',
+      joined: Date.now(),
+    };
+
+    const regularPost = {
+      postId: 'p_reg_1',
+      authorUid: 'a1',
+      caption: 'Regular home post',
+      type: 'text' as const,
+      url: '',
+      thumbnail: '',
+      time: Date.now(),
+      isReel: false,
+      author: appState.myData,
+      likesCount: 0,
+      commentsCount: 0,
+    };
+
+    const reelPost = {
+      postId: 'p_reel_1',
+      authorUid: 'a1',
+      caption: 'Cool reel caption',
+      type: 'reel' as const,
+      url: 'https://res.cloudinary.com/demo/video/upload/reel_test.mp4',
+      thumbnail: 'https://res.cloudinary.com/demo/image/upload/reel_thumb.jpg',
+      time: Date.now() - 1000,
+      isReel: true,
+      author: appState.myData,
+      likesCount: 5,
+      commentsCount: 2,
+    };
+
+    // 1. Reels NEVER render as regular Home feed cards
+    expect(isReelPost(regularPost)).toBe(false);
+    expect(isReelPost(reelPost)).toBe(true);
+
+    const homeFeed = document.getElementById('home-feed-container');
+    expect(homeFeed).not.toBeNull();
+    if (homeFeed) {
+      homeFeed.innerHTML = '';
+      appendFeedCards(homeFeed, [regularPost, reelPost], appState.myData.uid);
+      prependFeedCard(homeFeed, reelPost, appState.myData.uid);
+      expect(homeFeed.querySelector('[data-feed-item-id="p_reg_1"]')).not.toBeNull();
+      expect(homeFeed.querySelector('[data-feed-item-id="p_reel_1"]')).toBeNull();
+
+      // 2. Home Reels shelf header (LEFT: icon + "Reels", RIGHT: ••• + X), clean thumbnails
+      const shelf = buildHomeReelsShelfElement([reelPost]);
+      expect(shelf).not.toBeNull();
+      if (shelf) {
+        homeFeed.appendChild(shelf);
+        const header = shelf.querySelector('#home-reels-shelf-header');
+        expect(header).not.toBeNull();
+        expect(header?.firstElementChild?.textContent).toContain('Reels');
+        expect(header?.firstElementChild?.querySelector('.fa-clapperboard')).not.toBeNull();
+        expect(header?.lastElementChild?.querySelector('#home-reels-shelf-menu-btn')).not.toBeNull();
+        expect(header?.lastElementChild?.querySelector('#home-reels-shelf-close-btn')).not.toBeNull();
+        expect(shelf.querySelector('#home-reels-shelf-menu')?.className).toContain('right-0');
+
+        const card = shelf.querySelector('[data-home-reel-card="p_reel_1"]');
+        expect(card).not.toBeNull();
+        expect(card?.textContent).not.toContain('Reels');
+        expect(card?.querySelector('.fa-play, .fa-pause')).toBeNull();
+        // ZERO <video> decoders inside Home Reels shelf for smooth scrolling
+        expect(shelf.querySelector('video')).toBeNull();
+
+        // Thumbnail-less Cloudinary reel derives fast JPG poster without rendering <video>
+        const { deriveVideoThumbnailUrl } = await import('../src/reels/reels');
+        const derivedPoster = deriveVideoThumbnailUrl('https://res.cloudinary.com/demo/video/upload/v123/clip.mp4');
+        expect(derivedPoster).toContain('/video/upload/so_0.1,f_jpg,q_auto,w_320/');
+        expect(derivedPoster.endsWith('.jpg')).toBe(true);
+
+        // ••• toggles Hide menu
+        const menu = shelf.querySelector('#home-reels-shelf-menu');
+        expect(menu?.classList.contains('hidden')).toBe(true);
+        toggleHomeReelsShelfMenu();
+        expect(menu?.classList.contains('hidden')).toBe(false);
+
+        // Hide immediately removes shelf and persists hidden flag
+        hideHomeReelsShelf();
+        expect(document.getElementById('home-reels-shelf')).toBeNull();
+        expect(buildHomeReelsShelfElement([reelPost])).toBeNull();
+      }
+    }
+
+    // 3. Full-width edge-to-edge Reels player: UNMUTED by default, no play/pause overlay, Follow/Following button, long-press multi-reaction tray, scrubbable GPU progress bar, ••• below Save
+    const reelsContainer = document.getElementById('reels-feed-container');
+    expect(reelsContainer).not.toBeNull();
+    if (reelsContainer) {
+      reelsContainer.innerHTML = '';
+      appState.followingUidSet.delete('a1');
+      setReelsQueueForTest([reelPost]);
+      appendNextReelsBatch(4);
+
+      // Theme-adaptive Reels container (never hardcoded bg-black in Light Theme)
+      expect(reelsContainer.className).toContain('bg-[var(--sy-bg)]');
+      expect(reelsContainer.className).not.toContain('bg-black');
+
+      // NO mute/unmute button in Reels UI
+      expect(document.getElementById('reels-top-mute-btn')).toBeNull();
+      expect(document.getElementById('reels-top-mute-icon')).toBeNull();
+
+      const slide = reelsContainer.querySelector<HTMLElement>('article.sy-reel-slide');
+      expect(slide).not.toBeNull();
+      expect(slide?.className).toContain('w-full');
+      expect(slide?.className).toContain('h-full');
+      expect(slide?.className).toContain('bg-[var(--sy-bg)]');
+      expect(slide?.className).not.toContain('rounded-3xl');
+
+      // No expensive backdrop-blur on Reel action buttons
+      expect(slide?.querySelectorAll('.backdrop-blur-sm, .backdrop-blur-md').length).toBe(0);
+
+      // Center tap indicator exists, starts hidden, and flashes Pause/Play for 1s on tap
+      const tapIndicator = slide?.querySelector<HTMLElement>('.sy-reel-tap-indicator');
+      expect(tapIndicator).not.toBeNull();
+      expect(tapIndicator?.classList.contains('is-visible')).toBe(false);
+
+      // Overlay lets taps reach video for single-tap pause/play
+      expect(slide?.querySelector('.sy-reel-overlay-hideable')?.className).toContain('pointer-events-none');
+
+      // Author name element carries data-reel-author-name for live profile hydration
+      expect(slide?.querySelector('[data-reel-author-name="a1"]')?.textContent).toContain('Syphra Tester');
+
+      // Love icon long-press opens multi-reaction tray
+      const likeBtn = slide?.querySelector<HTMLButtonElement>('#reel-like-btn-p_reel_1');
+      const reactionTray = slide?.querySelector<HTMLElement>('[data-reel-reaction-tray]');
+      expect(likeBtn).not.toBeNull();
+      expect(reactionTray?.classList.contains('hidden')).toBe(true);
+      expect(reactionTray?.querySelectorAll('[data-reel-tray-emoji]').length).toBeGreaterThanOrEqual(6);
+      likeBtn?.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      expect(reactionTray?.classList.contains('hidden')).toBe(false);
+
+      // Follow / Following button beside creator name syncs across UI
+      const followBtn = slide?.querySelector<HTMLButtonElement>('[data-reel-follow-uid="a1"]');
+      expect(followBtn).not.toBeNull();
+      expect(followBtn?.textContent).toBe('Follow');
+      const { syncFollowStateAcrossUI } = await import('../src/posts/posts');
+      appState.followingUidSet.add('a1');
+      syncFollowStateAcrossUI('a1');
+      expect(followBtn?.textContent).toBe('Following');
+      expect(followBtn?.getAttribute('aria-pressed')).toBe('true');
+
+      const video = slide?.querySelector<HTMLVideoElement>('video.sy-reel-video');
+      expect(video).not.toBeNull();
+      expect(video?.hasAttribute('muted')).toBe(false);
+      expect(video?.muted).toBe(false);
+
+      // Single tap pauses & flashes Pause icon, auto-hides after 1 second
+      vi.useFakeTimers();
+      try {
+        Object.defineProperty(video!, 'paused', { configurable: true, get: () => false });
+        video!.pause = vi.fn();
+        video!.play = vi.fn().mockResolvedValue(undefined);
+        video!.dispatchEvent(new window.MouseEvent('click', { bubbles: true, clientX: 100, clientY: 200 }));
+        vi.advanceTimersByTime(220);
+        expect(video!.pause).toHaveBeenCalledTimes(1);
+        expect(tapIndicator?.classList.contains('is-visible')).toBe(true);
+        expect(tapIndicator?.querySelector('.fa-pause')).not.toBeNull();
+        vi.advanceTimersByTime(1050);
+        expect(tapIndicator?.classList.contains('is-visible')).toBe(false);
+
+        // Next tap when paused plays & flashes Play icon, auto-hides after 1 second
+        Object.defineProperty(video!, 'paused', { configurable: true, get: () => true });
+        video!.dispatchEvent(new window.MouseEvent('click', { bubbles: true, clientX: 100, clientY: 200 }));
+        vi.advanceTimersByTime(220);
+        expect(video!.play).toHaveBeenCalledTimes(1);
+        expect(tapIndicator?.classList.contains('is-visible')).toBe(true);
+        expect(tapIndicator?.querySelector('.fa-play')).not.toBeNull();
+        vi.advanceTimersByTime(1050);
+        expect(tapIndicator?.classList.contains('is-visible')).toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
+
+      // Opening Reel comments sheet keeps #pd-media-container hidden (no duplicate video player)
+      const { openPostDetail } = await import('../src/posts/posts');
+      appState.postsRegistry['a1_p_reel_1'] = reelPost;
+      appState.usersCache.set('a1', appState.myData);
+      await openPostDetail('p_reel_1', 'a1', { commentsOnly: true });
+      const pdMedia = document.getElementById('pd-media-container');
+      expect(pdMedia?.classList.contains('hidden')).toBe(true);
+      expect(pdMedia?.querySelector('video')).toBeNull();
+
+      // Scrubbable progress bar exists
+      expect(slide?.querySelector('.sy-reel-progress-wrap[role="slider"]')).not.toBeNull();
+
+      // 3-dot button is directly BELOW Save button
+      const saveBtn = slide?.querySelector('#reel-save-btn-p_reel_1');
+      const optsBtn = slide?.querySelector('#reel-options-btn-p_reel_1');
+      expect(saveBtn).not.toBeNull();
+      expect(optsBtn).not.toBeNull();
+      expect(saveBtn?.nextElementSibling).toBe(optsBtn);
+
+      // 4. Reels Options Bottom Sheet matches grouped dark card structure & interactive controls
+      openReelOptionsSheet('p_reel_1', 'a1');
+      const sheet = document.getElementById('sheet-reel-options');
+      expect(sheet?.classList.contains('hidden')).toBe(false);
+      const sheetText = sheet?.textContent || '';
+      [
+        'Interested',
+        'More of your reels will be like this.',
+        'Not interested',
+        'Fewer of your reels will be like this.',
+        'Playback speed',
+        'Quality settings',
+        'Captions',
+        'Clear mode',
+        'Transcript',
+        "The creator hasn't uploaded a transcript for this reel",
+        'Audio and language',
+        'Auto-scroll to next reel',
+        'Save reel',
+        'Add this to your saved reels.',
+        'Copy link',
+        'Find support or report reel',
+        "I'm concerned about this reel.",
+      ].forEach((label) => expect(sheetText).toContain(label));
+
+      // Playback speed updates video.playbackRate
+      setReelPlaybackSpeed(1.5);
+      expect(video?.playbackRate).toBe(1.5);
+      expect(document.getElementById('reel-opt-speed-val')?.textContent).toBe('1.5x');
+
+      // Quality & audio language labels update
+      setReelQuality('hd');
+      expect(document.getElementById('reel-opt-quality-val')?.textContent).toBe('HD');
+      setReelAudioLanguage('bn');
+      expect(document.getElementById('reel-opt-audio-val')?.textContent).toBe('Bengali');
+
+      // Captions toggle hides captions
+      handleReelOptionAction('toggle-captions');
+      expect(reelsContainer.classList.contains('is-captions-hidden')).toBe(true);
+      expect(document.getElementById('reel-opt-captions-val')?.textContent).toBe('Off');
+      handleReelOptionAction('toggle-captions');
+      expect(reelsContainer.classList.contains('is-captions-hidden')).toBe(false);
+
+      // Clear mode hides overlays & shows Exit button
+      toggleReelClearMode(true);
+      expect(reelsContainer.classList.contains('is-clear-mode')).toBe(true);
+      expect(document.getElementById('reels-clear-mode-exit')?.classList.contains('hidden')).toBe(false);
+      toggleReelClearMode(false);
+      expect(reelsContainer.classList.contains('is-clear-mode')).toBe(false);
+
+      // Auto-scroll toggle updates switch aria-checked & disables loop
+      const autoSwitch = document.getElementById('reel-opt-autoscroll-toggle');
+      expect(autoSwitch?.getAttribute('aria-checked')).toBe('false');
+      handleReelOptionAction('toggle-autoscroll');
+      expect(autoSwitch?.getAttribute('aria-checked')).toBe('true');
+      expect(video?.loop).toBe(false);
+      handleReelOptionAction('toggle-autoscroll');
+      expect(autoSwitch?.getAttribute('aria-checked')).toBe('false');
+      expect(video?.loop).toBe(true);
+    }
+  });
+
+  it('enforces video auto-cut limits (30s Story, 60s Reel, 120s Post), Cloudinary trim URL rewriting, Home author hydration attrs, and Outfit brand font', async () => {
+    const {
+      MAX_STORY_VIDEO_DURATION_SEC,
+      MAX_REEL_VIDEO_DURATION_SEC,
+      MAX_POST_VIDEO_DURATION_SEC,
+      resolveMaxVideoDurationSec,
+      applyCloudinaryVideoTrimUrl,
+    } = await import('../src/utils/media');
+    const { normalizeUserProfile, prependFeedCard } = await import('../src/posts/posts');
+    const { readFileSync } = await import('node:fs');
+
+    expect(MAX_STORY_VIDEO_DURATION_SEC).toBe(30);
+    expect(MAX_REEL_VIDEO_DURATION_SEC).toBe(60);
+    expect(MAX_POST_VIDEO_DURATION_SEC).toBe(120);
+
+    expect(resolveMaxVideoDurationSec('syphra/stories')).toBe(30);
+    expect(resolveMaxVideoDurationSec('syphra/reels')).toBe(60);
+    expect(resolveMaxVideoDurationSec('syphra/posts')).toBe(120);
+    expect(resolveMaxVideoDurationSec('syphra/avatars')).toBeNull();
+
+    const baseUrl = 'https://res.cloudinary.com/demo/video/upload/v123/syphra/reels/sample.mp4';
+    const trimmed = applyCloudinaryVideoTrimUrl(baseUrl, 60);
+    expect(trimmed).toBe('https://res.cloudinary.com/demo/video/upload/so_0,eo_60/v123/syphra/reels/sample.mp4');
+    // Must not duplicate trim transformation when already present
+    expect(applyCloudinaryVideoTrimUrl(trimmed, 60)).toBe(trimmed);
+    // Leaves non-Cloudinary URLs untouched
+    expect(applyCloudinaryVideoTrimUrl('https://example.com/v.mp4', 30)).toBe('https://example.com/v.mp4');
+
+    // Profile name normalization handles fullname and firstName/lastName
+    expect(normalizeUserProfile('u1', { fullname: 'Rafiq Ahmed' })?.name).toBe('Rafiq Ahmed');
+    expect(normalizeUserProfile('u2', { firstName: 'Sadia', lastName: 'Islam' })?.name).toBe('Sadia Islam');
+
+    // Home feed card exposes safe author hydration hooks
+    const container = document.createElement('div');
+    prependFeedCard(
+      container,
+      {
+        postId: 'p-hyd-1',
+        authorUid: 'author-hyd-1',
+        caption: 'Hello world',
+        type: 'text',
+        url: '',
+        thumbnail: '',
+        time: Date.now(),
+        isReel: false,
+        visibility: 'public',
+        likesCount: 0,
+        commentsCount: 0,
+        author: {
+          uid: 'author-hyd-1',
+          name: 'Syphra User',
+          username: 'author',
+          phone: '',
+          email: '',
+          bio: '',
+          pfp: '',
+          joined: Date.now(),
+        },
+      },
+      'viewer-1',
+    );
+    expect(container.querySelector('[data-feed-author-name]')?.getAttribute('data-feed-author-name')).toBe('author-hyd-1');
+    expect(container.querySelector('[data-feed-author-pfp]')?.getAttribute('data-feed-author-pfp')).toBe('author-hyd-1');
+
+    // Header wordmark font updated from Sora to Outfit
+    const html = readFileSync('index.html', 'utf8');
+    const css = readFileSync('src/styles/syphra.css', 'utf8');
+    expect(html).toContain('Outfit');
+    expect(html).not.toContain('family=Sora');
+    expect(css).toMatch(/\.sy-brand-wordmark[\s\S]*?'Outfit'/);
+  });
+
+  it('enforces 9MB photo / 90MB video Cloudinary-only limits, solid Reels action icons, contact-only group member search, duplicate-add block, and RTDB group rules', async () => {
+    const {
+      MAX_CLIENT_IMAGE_BYTES,
+      MAX_CLIENT_VIDEO_BYTES,
+      validateMediaFile,
+    } = await import('../src/utils/media');
+    const { readFileSync } = await import('node:fs');
+
+    // 1. Strict 9 MB photo & 90 MB video caps (safely below Cloudinary Free-Tier 10 MB / 100 MB)
+    expect(MAX_CLIENT_IMAGE_BYTES).toBe(9 * 1024 * 1024);
+    expect(MAX_CLIENT_VIDEO_BYTES).toBe(90 * 1024 * 1024);
+    expect(() => validateMediaFile(new Blob([new Uint8Array(100)]), 'image')).not.toThrow();
+    expect(() => validateMediaFile({ size: 9 * 1024 * 1024 + 1 } as Blob, 'image')).toThrow(/9 MB/);
+    expect(() => validateMediaFile({ size: 90 * 1024 * 1024 + 1 } as Blob, 'video')).toThrow(/90 MB/);
+
+    // 2. All uploads strictly require Cloudinary (no silent inline base64 DB fallback)
+    const mediaSrc = readFileSync('src/utils/media.ts', 'utf8');
+    expect(mediaSrc).not.toContain("provider: 'compressed-inline'");
+    expect(mediaSrc).toContain('isTransientGateway');
+
+    // 3. Reels action icons use solid Font Awesome classes so glyphs never render as missing boxes
+    const reelsSrc = readFileSync('src/reels/reels.ts', 'utf8');
+    expect(reelsSrc).not.toContain('far fa-heart');
+    expect(reelsSrc).not.toContain('far fa-comment');
+    expect(reelsSrc).not.toContain('far fa-bookmark');
+    expect(reelsSrc).toContain('fas fa-heart');
+    expect(reelsSrc).toContain('fas fa-comment-dots');
+    expect(reelsSrc).toContain('fas fa-bookmark');
+
+    // 4. Group member search is strictly scoped to caller chat contacts (no global users scan),
+    //    blocks duplicate additions, and syncs group avatar across all member chat lists
+    const groupsSrc = readFileSync('src/groups/groups.ts', 'utf8');
+    expect(groupsSrc).not.toContain("ref(rtdb, 'users')");
+    expect(groupsSrc).toContain('user_chats/${myUid}');
+    expect(groupsSrc).toContain('grp.members?.[targetUid]');
+    expect(groupsSrc).toContain('syncGroupAvatarEverywhere');
+    expect(groupsSrc).toContain('disabled aria-disabled="true"');
+
+    // 5. Real-time group avatar sync wired in profile crop modal & open chat listener
+    const profileSrc = readFileSync('src/profile/profile.ts', 'utf8');
+    const chatSrc = readFileSync('src/chat/chat.ts', 'utf8');
+    expect(profileSrc).toContain('syncGroupAvatarEverywhere(groupId, uploaded.url)');
+    expect(chatSrc).toContain('liveGroupPfp');
+
+    // 6. RTDB rules match boolean true membership on create and validate contact membership on add
+    const rules = JSON.parse(readFileSync('database.rules.json', 'utf8'));
+    const groupWrite = rules.rules.groups.$groupId['.write'] as string;
+    const memberValidate = rules.rules.groups.$groupId.members.$memberUid['.validate'] as string;
+    expect(groupWrite).toContain("newData.child('owner').val() === auth.uid");
+    expect(groupWrite).toContain("newData.child('members/' + auth.uid).val() === true");
+    expect(memberValidate).toContain("root.child('user_chats/' + auth.uid + '/' + $memberUid).exists()");
+  });
+
+  it('caps startup loader at 3s, keeps feed visible during pull-to-refresh, omits placeholder authors, and hardens display cache lifecycle', async () => {
+    const { readFileSync } = await import('node:fs');
+
+    // 1. 3s max startup watchdog in bootstrap.ts and 2.5s config fetch timeout in firebase/client.ts
+    const bootstrapSrc = readFileSync('src/app/bootstrap.ts', 'utf8');
+    expect(bootstrapSrc).toContain('3_000');
+    expect(bootstrapSrc).toContain('syncAuthorIdentityToOwnPosts');
+
+    const fbClientSrc = readFileSync('src/firebase/client.ts', 'utf8');
+    expect(fbClientSrc).toContain('AbortController');
+    expect(fbClientSrc).toContain('2500');
+
+    // 2. Non-sensitive auth display cache with 2.2s RTDB timeout, background revalidation, and cleanup on logout
+    const authSrc = readFileSync('src/auth/auth.ts', 'utf8');
+    expect(authSrc).toContain("const ME_DISPLAY_CACHE_KEY = 'syphra_me_cache_v1'");
+    expect(authSrc).toContain('withAuthTimeout(');
+    expect(authSrc).toContain('2200');
+    // Must clear display cache during logout
+    const logoutBlock = authSrc.slice(authSrc.indexOf('export async function logout'));
+    expect(logoutBlock).toContain('localStorage.removeItem(ME_DISPLAY_CACHE_KEY)');
+    // Slim cache helper must never persist sensitive credentials
+    const cacheBlock = authSrc.slice(
+      authSrc.indexOf('const ME_DISPLAY_CACHE_KEY'),
+      authSrc.indexOf('localStorage.setItem(ME_DISPLAY_CACHE_KEY'),
+    );
+    expect(cacheBlock).not.toContain('two_factor_pass');
+    expect(cacheBlock).not.toContain('phone:');
+    expect(cacheBlock).not.toContain('email:');
+
+    // 3. Pull-to-refresh uses { silent: true } so existing posts stay visible with only #pull-spinner
+    const postsSrc = readFileSync('src/posts/posts.ts', 'utf8');
+    expect(postsSrc).toContain('options?: { silent?: boolean }');
+    expect(postsSrc).toContain('{ silent: true }');
+    expect(postsSrc).toContain('export async function syncAuthorIdentityToOwnPosts');
+    expect(postsSrc).toContain('isPullRefreshing');
+
+    const templateSrc = readFileSync('src/app/template.ts', 'utf8');
+    expect(templateSrc).toContain('id="pull-spinner"');
+    expect(templateSrc).toContain('transition-[opacity,transform]');
+
+    // 4. Reels queue filters out placeholder authors before rendering & profile edits sync identity
+    const reelsSrc = readFileSync('src/reels/reels.ts', 'utf8');
+    expect(reelsSrc).toContain('!isPlaceholderAuthorName(r.author?.name)');
+    const profileSrc = readFileSync('src/profile/profile.ts', 'utf8');
+    expect(profileSrc).toContain('syncAuthorIdentityToOwnPosts');
   });
 });

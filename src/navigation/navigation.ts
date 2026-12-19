@@ -160,7 +160,8 @@ export async function switchTab(tab: MainTab): Promise<void> {
   closeAllSubPages();
   hideVisibleDropdowns();
 
-  if (tab !== 'home' && tab !== 'reels') {
+  const prevTabForMedia = appState.currentTab;
+  if (tab !== prevTabForMedia || (tab !== 'home' && tab !== 'reels')) {
     navHooks.onPauseVideos?.();
   }
 
@@ -270,9 +271,14 @@ export function setupBottomNavScrollHide(): void {
     el.addEventListener(
       'scroll',
       () => {
-        const currentTop = el.scrollTop;
+        const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
+        const currentTop = Math.min(maxScroll, Math.max(0, el.scrollTop));
         if (currentTop <= 16) {
           setBottomNavScrollHidden(false);
+          lastTop = currentTop;
+          return;
+        }
+        if (maxScroll > 40 && currentTop >= maxScroll - 8) {
           lastTop = currentTop;
           return;
         }

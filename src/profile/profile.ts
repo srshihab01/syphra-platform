@@ -5,6 +5,7 @@ import { showToast } from '../components/toast';
 import { rtdb } from '../firebase/client';
 import { extractModerationFrames, scheduleThreePassSafetyCheck } from '../moderation/safetyGuard';
 import { syncDrawerProfileCard, switchTab } from '../navigation/navigation';
+import { syncGroupAvatarEverywhere } from '../groups/groups';
 import { pushAppNotification } from '../notifications/notifications';
 import { openReportPage } from '../pages/subpages';
 import {
@@ -12,6 +13,7 @@ import {
   fetchActiveContactUidSet,
   getCachedUserProfile,
   openPostDetail,
+  syncAuthorIdentityToOwnPosts,
   syncFollowStateAcrossUI,
 } from '../posts/posts';
 import { syncTelegramSettingsOverview } from '../settings/settings';
@@ -543,6 +545,7 @@ export async function saveEditedInfo(): Promise<void> {
   syncDrawerProfileCard();
   loadMyProfile();
   syncTelegramSettingsOverview();
+  void syncAuthorIdentityToOwnPosts(user);
   closeBottomSheet('sheet-edit-info');
   showToast('Profile info updated!', 'success');
 }
@@ -861,7 +864,7 @@ export async function saveCroppedAvatarPhoto(): Promise<void> {
           folder: 'syphra/groups',
           skipImageResize: true,
         });
-        await update(ref(rtdb, `groups/${groupId}`), { pfp: uploaded.url });
+        await syncGroupAvatarEverywhere(groupId, uploaded.url);
         const sampledFrames = await sampledFramesPromise;
         closeAvatarCropModal();
         showToast('Group avatar updated!', 'success');
@@ -907,6 +910,7 @@ export async function saveCroppedAvatarPhoto(): Promise<void> {
         loadMyProfile();
         syncDrawerProfileCard();
         syncTelegramSettingsOverview();
+        void syncAuthorIdentityToOwnPosts(user);
         const homeSmall = document.getElementById('home-small-pfp') as HTMLImageElement | null;
         if (homeSmall) homeSmall.src = uploaded.url;
         const navImg = document.getElementById('nav-profile-img') as HTMLImageElement | null;

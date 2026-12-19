@@ -94,6 +94,8 @@ export function verifySecretPassword(password: string, storedHash: string): bool
   return crypto.timingSafeEqual(derived, expected);
 }
 
+let ephemeralFallbackSecret: string | null = null;
+
 function getSessionSecret(): string {
   const secret = process.env.SYPHRA_SESSION_SECRET?.trim();
   if (secret && secret.length >= 16) return secret;
@@ -107,7 +109,10 @@ function getSessionSecret(): string {
   if (pk) {
     return crypto.createHash('sha256').update(pk).digest('hex');
   }
-  return 'syphra-ephemeral-dev-session-secret';
+  if (!ephemeralFallbackSecret) {
+    ephemeralFallbackSecret = crypto.randomBytes(32).toString('hex');
+  }
+  return ephemeralFallbackSecret;
 }
 
 export function createUnlockToken(uid: string, ttlSeconds = 1800): string {
@@ -186,7 +191,6 @@ export function handleFunctionError(err: unknown): Response {
   if (err instanceof HttpError) {
     return jsonResponse(err.status, { error: err.message });
   }
-  const msg = err instanceof Error ? err.message : 'Internal server error';
   console.error('Netlify function error:', err);
-  return jsonResponse(500, { error: msg });
+  return jsonResponse(500, { error: 'Internal server error' });
 }

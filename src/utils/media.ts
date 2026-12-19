@@ -9,6 +9,7 @@ export interface MediaSignatureResponse {
   signature?: string;
   folder?: string;
   resourceType?: 'image' | 'video' | 'raw' | 'auto';
+  transformation?: string;
 }
 
 export interface MediaUploadOptions {
@@ -17,17 +18,61 @@ export interface MediaUploadOptions {
   onProgress?: (percent: number) => void;
   maxFallbackBytes?: number;
   skipImageResize?: boolean;
+  maxDurationSec?: number;
 }
 
 export interface MediaUploadResult {
   url: string;
   provider: 'cloudinary' | 'compressed-inline';
   bytes: number;
+  trimmedToSec?: number;
 }
 
-const MAX_CLIENT_VIDEO_BYTES = 25 * 1024 * 1024;
-const MAX_CLIENT_IMAGE_BYTES = 10 * 1024 * 1024;
-const MAX_SPARK_FALLBACK_BYTES = 380 * 1024;
+export const MAX_STORY_VIDEO_DURATION_SEC = 30;
+export const MAX_REEL_VIDEO_DURATION_SEC = 60;
+export const MAX_POST_VIDEO_DURATION_SEC = 120;
+
+export const MAX_CLIENT_IMAGE_BYTES = 9 * 1024 * 1024;
+export const MAX_CLIENT_VIDEO_BYTES = 90 * 1024 * 1024;
+export const MAX_CLIENT_AUDIO_BYTES = 9 * 1024 * 1024;
+
+export function resolveMaxVideoDurationSec(folder: MediaUploadOptions['folder']): number | null {
+  if (folder === 'syphra/stories') return MAX_STORY_VIDEO_DURATION_SEC;
+  if (folder === 'syphra/reels') return MAX_REEL_VIDEO_DURATION_SEC;
+  if (folder === 'syphra/posts') return MAX_POST_VIDEO_DURATION_SEC;
+  return null;
+}
+
+export function applyCloudinaryVideoTrimUrl(url: string, maxDurationSec: number): string {
+  if (!url || !Number.isFinite(maxDurationSec) || maxDurationSec <= 0) return url;
+  const cap = Math.floor(maxDurationSec);
+  if (!url.includes('res.cloudinary.com') || !url.includes('/video/upload/')) return url;
+  if (/\/video\/upload\/[^/]*\beo_\d+/.test(url)) return url;
+  return url.replace('/video/upload/', `/video/upload/so_0,eo_${cap}/`);
+}
+
+function resolveUploadFilename(file: Blob, kind: 'image' | 'video' | 'audio'): string {
+  const existingName = (file as File).name;
+  if (typeof existingName === 'string' && existingName.trim() && existingName.includes('.')) {
+    return existingName.trim().slice(0, 120);
+  }
+  const mime = (file.type || '').toLowerCase();
+  if (kind === 'image') {
+    if (mime.includes('webp')) return 'upload.webp';
+    if (mime.includes('png')) return 'upload.png';
+    if (mime.includes('gif')) return 'upload.gif';
+    return 'upload.jpg';
+  }
+  if (kind === 'audio') {
+    if (mime.includes('mp3') || mime.includes('mpeg')) return 'audio.mp3';
+    if (mime.includes('mp4') || mime.includes('m4a')) return 'audio.m4a';
+    if (mime.includes('ogg')) return 'audio.ogg';
+    return 'audio.webm';
+  }
+  if (mime.includes('webm')) return 'video.webm';
+  if (mime.includes('quicktime') || mime.includes('mov')) return 'video.mov';
+  return 'video.mp4';
+}
 
 export function blobToBase64(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -322,33 +367,39 @@ export async function readMediaDurationSec(file: Blob, kind: 'video' | 'audio'):
 
 export function validateMediaFile(file: Blob, kind: 'image' | 'video' | 'audio'): void {
   if (kind === 'image' && file.size > MAX_CLIENT_IMAGE_BYTES) {
-    throw new Error('Image exceeds 10 MB limit.');
+    throw new Error('Photo exceeds the 9 MB maximum limit.');
   }
   if (kind === 'video' && file.size > MAX_CLIENT_VIDEO_BYTES) {
-    throw new Error('Video exceeds 25 MB limit.');
+    throw new Error('Video exceeds the 90 MB maximum limit.');
   }
-  if (kind === 'audio' && file.size > 5 * 1024 * 1024) {
-    throw new Error('Audio exceeds 5 MB limit.');
+  if (kind === 'audio' && file.size > MAX_CLIENT_AUDIO_BYTES) {
+    throw new Error('Audio exceeds the 9 MB maximum limit.');
   }
 }
 
 async function uploadToCloudinary(
   file: Blob,
-  sig: Required<Pick<MediaSignatureResponse, 'cloudName' | 'apiKey' | 'timestamp' | 'signature' | 'folder'>>,
+  kind: 'image' | 'video' | 'audio',
+  sig: Required<Pick<MediaSignatureResponse, 'cloudName' | 'apiKey' | 'timestamp' | 'signature' | 'folder'>> & {
+    transformation?: string;
+  },
   resourceType: 'image' | 'video' | 'auto',
   onProgress?: (percent: number) => void,
 ): Promise<string> {
   const endpoint = `https://api.cloudinary.com/v1_1/${encodeURIComponent(sig.cloudName)}/${resourceType}/upload`;
   const form = new FormData();
-  form.append('file', file);
+  form.append('file', file, resolveUploadFilename(file, kind));
   form.append('api_key', sig.apiKey);
   form.append('timestamp', String(sig.timestamp));
   form.append('signature', sig.signature);
   form.append('folder', sig.folder);
+  if (sig.transformation) {
+    form.append('transformation', sig.transformation);
+  }
 
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.timeout = 45_000;
+    xhr.timeout = kind === 'video' ? 120_000 : 45_000;
     const unregister = registerManagedXhr(xhr);
     xhr.open('POST', endpoint, true);
 
@@ -413,75 +464,84 @@ export async function uploadMediaFile(
     }
   }
 
-  let cloudinaryErrorMessage = '';
-  let cloudinaryWasConfigured = false;
-  try {
-    const sig = await apiFetch<MediaSignatureResponse>('/api/media-sign', {
-      method: 'POST',
-      body: JSON.stringify({
-        folder: options.folder,
-        resourceType,
-      }),
-    });
-
-    if (
-      sig.configured &&
-      sig.cloudName &&
-      sig.apiKey &&
-      sig.timestamp &&
-      sig.signature &&
-      sig.folder
-    ) {
-      cloudinaryWasConfigured = true;
-      const secureUrl = await uploadToCloudinary(
-        preparedBlob,
-        {
-          cloudName: sig.cloudName,
-          apiKey: sig.apiKey,
-          timestamp: sig.timestamp,
-          signature: sig.signature,
-          folder: sig.folder,
-        },
-        resourceType,
-        options.onProgress,
-      );
-      return { url: secureUrl, provider: 'cloudinary', bytes: preparedBlob.size };
-    }
-  } catch (err) {
-    cloudinaryErrorMessage = err instanceof Error ? err.message : String(err || '');
-    console.warn('Signed Cloudinary upload unavailable, evaluating Spark-safe fallback:', err);
-  }
-
-  // If Cloudinary is already configured and the actual upload failed, surface the real Cloudinary reason immediately
-  if (cloudinaryWasConfigured && cloudinaryErrorMessage) {
-    throw new Error(cloudinaryErrorMessage);
-  }
-
-  const maxBytes = options.maxFallbackBytes ?? MAX_SPARK_FALLBACK_BYTES;
-  if (kind === 'image') {
-    const compressed = await compressImageToDataUrl(preparedBlob, 800, 0.72);
-    if (compressed.length <= maxBytes * 1.4) {
-      options.onProgress?.(100);
-      return { url: compressed, provider: 'compressed-inline', bytes: compressed.length };
-    }
-    const smaller = await compressImageToDataUrl(preparedBlob, 560, 0.62);
-    if (smaller.length <= maxBytes * 1.4) {
-      options.onProgress?.(100);
-      return { url: smaller, provider: 'compressed-inline', bytes: smaller.length };
+  // Strictly enforce max video duration per destination (Story 30s, Reel 60s, Video Post 120s)
+  const effectiveMaxDurationSec =
+    kind === 'video' ? (options.maxDurationSec ?? resolveMaxVideoDurationSec(options.folder)) : null;
+  let measuredDurationSec: number | null = null;
+  let needsAutoTrim = false;
+  if (kind === 'video' && effectiveMaxDurationSec) {
+    measuredDurationSec = await readMediaDurationSec(file, 'video');
+    if (measuredDurationSec === null || measuredDurationSec > effectiveMaxDurationSec + 0.25) {
+      needsAutoTrim = true;
     }
   }
 
-  if (preparedBlob.size <= maxBytes) {
-    const dataUrl = await blobToBase64(preparedBlob);
-    options.onProgress?.(100);
-    return { url: dataUrl, provider: 'compressed-inline', bytes: preparedBlob.size };
+  let lastSignError = '';
+  let sig: MediaSignatureResponse | null = null;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      sig = await apiFetch<MediaSignatureResponse>('/api/media-sign', {
+        method: 'POST',
+        body: JSON.stringify({
+          folder: options.folder,
+          resourceType,
+          ...(needsAutoTrim && effectiveMaxDurationSec ? { trimToDurationSec: effectiveMaxDurationSec } : {}),
+        }),
+      });
+      lastSignError = '';
+      break;
+    } catch (err) {
+      const status = (err as { status?: number })?.status;
+      lastSignError = err instanceof Error ? err.message : String(err || '');
+      const isTransientGateway = status === 502 || status === 503 || status === 504 || status === 408;
+      if (attempt === 0 && isTransientGateway) {
+        await new Promise((r) => setTimeout(r, 650));
+        continue;
+      }
+      break;
+    }
   }
 
-  if (cloudinaryErrorMessage) {
-    throw new Error(`Upload service error: ${cloudinaryErrorMessage}`);
+  if (lastSignError) {
+    throw new Error(`Cloudinary sign error: ${lastSignError}`);
   }
 
-  throw new Error(
-    'Large video/audio uploads require Cloudinary Free-Tier keys in server environment variables to protect your Firebase Spark quota.',
+  if (
+    !sig ||
+    !sig.configured ||
+    !sig.cloudName ||
+    !sig.apiKey ||
+    !sig.timestamp ||
+    !sig.signature ||
+    !sig.folder
+  ) {
+    throw new Error(
+      'Cloudinary is not configured on the server. All photos, stories, videos, and reels require Cloudinary.',
+    );
+  }
+
+  const rawSecureUrl = await uploadToCloudinary(
+    preparedBlob,
+    kind,
+    {
+      cloudName: sig.cloudName,
+      apiKey: sig.apiKey,
+      timestamp: sig.timestamp,
+      signature: sig.signature,
+      folder: sig.folder,
+      transformation: sig.transformation,
+    },
+    resourceType,
+    options.onProgress,
   );
+  const finalUrl =
+    needsAutoTrim && effectiveMaxDurationSec
+      ? applyCloudinaryVideoTrimUrl(rawSecureUrl, effectiveMaxDurationSec)
+      : rawSecureUrl;
+  return {
+    url: finalUrl,
+    provider: 'cloudinary',
+    bytes: preparedBlob.size,
+    ...(needsAutoTrim && effectiveMaxDurationSec ? { trimmedToSec: effectiveMaxDurationSec } : {}),
+  };
 }

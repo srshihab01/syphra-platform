@@ -159,6 +159,7 @@ import {
   submitPostReport,
   submitUnifiedPost,
   subscribeMyFollowsRealtime,
+  syncAuthorIdentityToOwnPosts,
   toggleCreatePostPrivacyMenu,
   toggleCreatePostTool,
   togglePostReaction,
@@ -199,7 +200,19 @@ import {
   toggleFollowUser,
   viewUserProfile,
 } from '../profile/profile';
-import { loadReelsFeed } from '../reels/reels';
+import {
+  handleReelOptionAction,
+  hideHomeReelsShelf,
+  loadReelsFeed,
+  openReelFromHomeShelf,
+  openReelOptionsSheet,
+  setReelAudioLanguage,
+  setReelPlaybackSpeed,
+  setReelQuality,
+  toggleHomeReelsShelfMenu,
+  toggleReelClearMode,
+  toggleReelOptionsSubPanel,
+} from '../reels/reels';
 import { configureSearchHooks, performSearch, setSearchMode, setupSearchHandlers, toggleSearch } from '../search/search';
 import {
   cancelChatUnlockVerify,
@@ -440,6 +453,17 @@ function exposeWindowBridge(): void {
     openSavedCollectionsSubPage,
     handleCollectionsBackClick,
     createCollectionFromSettings,
+    // Reels & Home Reels Shelf
+    hideHomeReelsShelf,
+    toggleHomeReelsShelfMenu,
+    openReelFromHomeShelf,
+    openReelOptionsSheet,
+    handleReelOptionAction,
+    setReelPlaybackSpeed,
+    setReelQuality,
+    setReelAudioLanguage,
+    toggleReelOptionsSubPanel,
+    toggleReelClearMode,
     // Stories
     toggleStoriesExpand,
     openMyStoryChain,
@@ -761,27 +785,30 @@ export async function bootstrapSyphraApp(): Promise<void> {
 
   configureAuthHooks({
     onShowMain: () => {
+      // Stage 1 (Critical Path — instant Home + Stories first, minimum RTDB reads)
       subscribeMyFollowsRealtime();
-      void syncSavedCollectionsFromServer();
-      loadChatList();
       initIncomingCallsListener();
       handleInitialDeepLinks();
 
-      // Priority 1: Load Home Feed + Stories simultaneously first
       void Promise.all([loadHomeFeed(), loadStoriesBar()]).finally(() => {
-        // Priority 2: Gently preload My Profile (posts/videos/followers) + Reels in background
+        // Stage 2 (Deferred Idle): Warm Chats unread badges & saved collections without slowing Home/Stories
         const warmSecondary = () => {
-          loadMyProfile();
-          void loadReelsFeed(false, true);
+          loadChatList();
+          void syncSavedCollectionsFromServer();
+          if (appState.myData) {
+            void syncAuthorIdentityToOwnPosts(appState.myData);
+          }
         };
         if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
           (window as unknown as { requestIdleCallback: (cb: () => void, opts?: { timeout: number }) => void }).requestIdleCallback(
             warmSecondary,
-            { timeout: 1200 },
+            { timeout: 1800 },
           );
         } else {
-          setTimeout(warmSecondary, 180);
+          setTimeout(warmSecondary, 900);
         }
+        // Stage 3 (Lazy On-Demand): Profile & Reels load when the user actually taps Profile or Reels tab
+        // (Reels reuses the cached Home feed snapshot so opening Reels costs zero extra posts reads.)
       });
     },
     onRefreshChatList: () => loadChatList(),
@@ -833,13 +860,13 @@ export async function bootstrapSyphraApp(): Promise<void> {
     onOpenGroupProfile: (gid) => openGroupProfile(gid),
   });
 
-  // 15s initialization watchdog
+  // Strict 3s initialization watchdog so the app loader never stalls
   setTimeout(() => {
     if (!appState.hasInitializedSucceeded) {
       document.getElementById('loader-normal-container')?.classList.add('hidden');
       document.getElementById('loader-error-container')?.classList.remove('hidden');
     }
-  }, 15_000);
+  }, 3_000);
 
   try {
     await initFirebaseClient();
