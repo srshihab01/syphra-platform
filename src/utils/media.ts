@@ -413,6 +413,8 @@ export async function uploadMediaFile(
     }
   }
 
+  let cloudinaryErrorMessage = '';
+  let cloudinaryWasConfigured = false;
   try {
     const sig = await apiFetch<MediaSignatureResponse>('/api/media-sign', {
       method: 'POST',
@@ -430,6 +432,7 @@ export async function uploadMediaFile(
       sig.signature &&
       sig.folder
     ) {
+      cloudinaryWasConfigured = true;
       const secureUrl = await uploadToCloudinary(
         preparedBlob,
         {
@@ -445,7 +448,13 @@ export async function uploadMediaFile(
       return { url: secureUrl, provider: 'cloudinary', bytes: preparedBlob.size };
     }
   } catch (err) {
+    cloudinaryErrorMessage = err instanceof Error ? err.message : String(err || '');
     console.warn('Signed Cloudinary upload unavailable, evaluating Spark-safe fallback:', err);
+  }
+
+  // If Cloudinary is already configured and the actual upload failed, surface the real Cloudinary reason immediately
+  if (cloudinaryWasConfigured && cloudinaryErrorMessage) {
+    throw new Error(cloudinaryErrorMessage);
   }
 
   const maxBytes = options.maxFallbackBytes ?? MAX_SPARK_FALLBACK_BYTES;
@@ -466,6 +475,10 @@ export async function uploadMediaFile(
     const dataUrl = await blobToBase64(preparedBlob);
     options.onProgress?.(100);
     return { url: dataUrl, provider: 'compressed-inline', bytes: preparedBlob.size };
+  }
+
+  if (cloudinaryErrorMessage) {
+    throw new Error(`Upload service error: ${cloudinaryErrorMessage}`);
   }
 
   throw new Error(

@@ -1,14 +1,84 @@
 import crypto from 'node:crypto';
 import { z } from 'zod';
-import { isAdminConfigured } from './shared/firebaseAdmin.ts';
-import {
-  extractBearerToken,
-  handleFunctionError,
-  HttpError,
-  jsonResponse,
-  parseJsonBody,
-  verifyCaller,
-} from './shared/securityHelpers.ts';
+import { firebaseConfig } from './firebase-config.ts';
+
+const JSON_HEADERS: Record<string, string> = {
+  'Content-Type': 'application/json; charset=utf-8',
+  'Cache-Control': 'no-store',
+  'X-Content-Type-Options': 'nosniff',
+};
+
+function jsonResponse(status: number, body: Record<string, unknown>): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: JSON_HEADERS,
+  });
+}
+
+function extractBearerToken(req: Request): string | null {
+  const header = req.headers.get('authorization') || req.headers.get('Authorization') || '';
+  const match = header.match(/^Bearer\s+(.+)$/i);
+  return match ? match[1].trim() : null;
+}
+
+function parseCloudinaryCredentials(): { cloudName: string; apiKey: string; apiSecret: string } | null {
+  let cloudName = process.env.CLOUDINARY_CLOUD_NAME?.trim() || '';
+  let apiKey = process.env.CLOUDINARY_API_KEY?.trim() || '';
+  let apiSecret = process.env.CLOUDINARY_API_SECRET?.trim() || '';
+
+  if ((!cloudName || !apiKey || !apiSecret) && process.env.CLOUDINARY_URL) {
+    try {
+      const parsed = new URL(process.env.CLOUDINARY_URL.trim());
+      if (parsed.protocol === 'cloudinary:') {
+        apiKey = apiKey || decodeURIComponent(parsed.username || '');
+        apiSecret = apiSecret || decodeURIComponent(parsed.password || '');
+        cloudName = cloudName || decodeURIComponent(parsed.hostname || '');
+      }
+    } catch {
+      // ignore malformed CLOUDINARY_URL
+    }
+  }
+
+  if (!cloudName || !apiKey || !apiSecret) {
+    return null;
+  }
+  return { cloudName, apiKey, apiSecret };
+}
+
+async function verifyFirebaseIdTokenRest(idToken: string): Promise<void> {
+  const apiKey = firebaseConfig.apiKey;
+  if (!apiKey) {
+    throw new Error('Firebase Web API key is unavailable.');
+  }
+
+  const res = await fetch(
+    `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ idToken }),
+    },
+  );
+
+  if (!res.ok) {
+    const err = new Error('Invalid or expired authentication token.') as Error & { status?: number };
+    err.status = 401;
+    throw err;
+  }
+
+  const data = (await res.json()) as { users?: Array<{ localId?: string; disabled?: boolean }> };
+  const user = data.users?.[0];
+  if (!user?.localId) {
+    const err = new Error('Invalid authentication token.') as Error & { status?: number };
+    err.status = 401;
+    throw err;
+  }
+  if (user.disabled === true) {
+    const err = new Error('Account is disabled.') as Error & { status?: number };
+    err.status = 403;
+    throw err;
+  }
+}
 
 const MediaSignSchema = z.object({
   folder: z.enum([
@@ -30,29 +100,33 @@ export default async function handler(req: Request): Promise<Response> {
   }
 
   try {
-    const cloudName = process.env.CLOUDINARY_CLOUD_NAME?.trim();
-    const apiKey = process.env.CLOUDINARY_API_KEY?.trim();
-    const apiSecret = process.env.CLOUDINARY_API_SECRET?.trim();
-
-    if (!cloudName || !apiKey || !apiSecret) {
+    const creds = parseCloudinaryCredentials();
+    if (!creds) {
       return jsonResponse(200, { configured: false });
     }
 
-    if (isAdminConfigured()) {
-      await verifyCaller(req, true);
-    } else if (!extractBearerToken(req)) {
-      throw new HttpError(401, 'Missing Authorization Bearer token.');
+    const token = extractBearerToken(req);
+    if (!token) {
+      return jsonResponse(401, { error: 'Missing Authorization Bearer token.' });
     }
 
-    const body = MediaSignSchema.parse(await parseJsonBody(req));
+    await verifyFirebaseIdTokenRest(token);
+
+    let rawBody: unknown;
+    try {
+      rawBody = await req.json();
+    } catch {
+      return jsonResponse(400, { error: 'Invalid JSON request body.' });
+    }
+    const body = MediaSignSchema.parse(rawBody);
     const timestamp = Math.floor(Date.now() / 1000);
-    const paramsToSign = `folder=${body.folder}&timestamp=${timestamp}${apiSecret}`;
+    const paramsToSign = `folder=${body.folder}&timestamp=${timestamp}${creds.apiSecret}`;
     const signature = crypto.createHash('sha1').update(paramsToSign).digest('hex');
 
     return jsonResponse(200, {
       configured: true,
-      cloudName,
-      apiKey,
+      cloudName: creds.cloudName,
+      apiKey: creds.apiKey,
       timestamp,
       signature,
       folder: body.folder,
@@ -62,6 +136,11 @@ export default async function handler(req: Request): Promise<Response> {
     if (err instanceof z.ZodError) {
       return jsonResponse(400, { error: err.issues[0]?.message || 'Invalid media sign request' });
     }
-    return handleFunctionError(err);
+    const status = (err as { status?: number })?.status;
+    if (status === 401 || status === 403) {
+      return jsonResponse(status, { error: err instanceof Error ? err.message : 'Unauthorized' });
+    }
+    console.error('media-sign error:', err);
+    return jsonResponse(500, { error: err instanceof Error ? err.message : 'Failed to sign media upload.' });
   }
 }

@@ -109,6 +109,14 @@ describe('Netlify Functions Security Boundaries', () => {
     });
     const res = await mediaSignHandler(req);
     expect(res.status).toBe(401);
+
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    for (const file of ['netlify/functions/media-sign.ts', 'netlify/functions/health.ts']) {
+      const src = fs.readFileSync(path.resolve(file), 'utf8');
+      expect(src).not.toContain('securityHelpers');
+      expect(src).not.toContain('firebase-admin');
+    }
   });
 
   it('rejects non-POST methods on security-chatlock, reports, and admin-action', async () => {
