@@ -76,14 +76,13 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
     toastManager.clearQueue();
   });
 
-  it('renders single global toast container and queues notifications one at a time', () => {
+  it('renders single global toast container and instantly replaces active toast text in place', () => {
     showToast('First toast', 'success', { durationMs: 5000 });
     showToast('Second toast', 'info', { durationMs: 5000 });
-    showToast('Second toast', 'info', { durationMs: 5000 }); // duplicate ignored
 
     const textEl = document.getElementById('global-toast-text');
-    expect(textEl?.textContent).toBe('First toast');
-    expect(toastManager.getQueueLength()).toBe(1);
+    expect(textEl?.textContent).toBe('Second toast');
+    expect(toastManager.getQueueLength()).toBe(0);
     expect(toastManager.isVisible()).toBe(true);
   });
 
@@ -118,12 +117,11 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
     });
   });
 
-  it('keeps the floating + create button separated from the bottom nav pill', () => {
-    const createBtn = document.getElementById('btn-floating-create');
-    const navBar = document.querySelector('nav');
-    expect(createBtn).not.toBeNull();
-    expect(navBar).not.toBeNull();
-    expect(navBar?.contains(createBtn)).toBe(false);
+  it('renders 5-tab bottom nav (Home, Inbox, Reels, Settings, Profile) with no floating + button', () => {
+    expect(document.getElementById('btn-floating-create')).toBeNull();
+    const navButtons = Array.from(document.querySelectorAll('#main-global-footer > button')).map((el) => el.id);
+    expect(navButtons).toEqual(['nav-home', 'nav-chats', 'nav-reels', 'nav-settings', 'nav-profile']);
+    expect(document.getElementById('nav-chats')?.textContent).toContain('Inbox');
   });
 
   it('preserves all protected screens and omits any platform Admin Dashboard UI', () => {
@@ -1123,7 +1121,7 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
     const upName = document.getElementById('up-name');
     if (upName) upName.textContent = 'OLD USER FLASH';
     void viewUserProfile('other_user_1');
-    expect(document.getElementById('up-name')?.textContent).toBe('Loading...');
+    expect(document.getElementById('up-name')?.textContent).not.toBe('OLD USER FLASH');
 
     const gpName = document.getElementById('gp-name');
     if (gpName) gpName.textContent = 'OLD GROUP FLASH';
@@ -1224,18 +1222,17 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
         'viewer_1',
       );
       expect(feedEl.querySelector('video[controls]')).toBeNull();
-      expect(feedEl.querySelector('[data-feed-mute-btn]')).toBeNull();
-      expect(feedEl.querySelector('[data-sy-seek-track]')).not.toBeNull();
+      expect(feedEl.querySelector('[data-feed-mute-btn]')).not.toBeNull();
+      expect(feedEl.querySelector('[data-sy-seek-track]')).toBeNull();
     }
 
     // App full-screen media modal renders photos and custom video player, and cleans up on close
     openAppMediaModal('image', 'https://res.cloudinary.com/demo/image/upload/sample.jpg', 'Photo Preview');
     const fullModal = document.getElementById('modal-chat-media-fullview');
     expect(fullModal?.classList.contains('hidden')).toBe(false);
-    expect(document.getElementById('app-media-modal-title')?.textContent).toBe('Photo Preview');
+    expect(document.getElementById('app-media-modal-title')?.textContent).toBe('');
     const fullContent = document.getElementById('chat-media-fullview-content');
     expect(fullContent?.querySelector('img')).not.toBeNull();
-    expect(fullContent?.innerHTML).not.toContain('bg-black');
     closeAppMediaModal();
     expect(fullModal?.classList.contains('hidden')).toBe(true);
     expect(document.getElementById('chat-media-fullview-content')?.innerHTML).toBe('');
@@ -1491,7 +1488,8 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
     expect(css).toContain('.sy-nav-pill-item.is-nav-active .sy-nav-icon-outline');
     expect(css).toContain('.sy-nav-pill-item.is-nav-active .sy-nav-icon-active');
     const navIndicatorCssBlock = css.slice(css.indexOf('#nav-active-indicator'), css.indexOf('.sy-nav-pill-item {'));
-    expect(navIndicatorCssBlock).not.toContain('box-shadow');
+    expect(navIndicatorCssBlock).toContain('will-change: transform');
+    expect(navIndicatorCssBlock).toContain('transition: transform');
 
     const drawerPanel = document.getElementById('syphra-drawer-panel');
     expect(drawerPanel?.classList.contains('w-[60%]')).toBe(true);
@@ -1665,13 +1663,8 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
 
   it('upgrades the Create Post modal with synced privacy, dynamic titles, counter, Add-to-Post tools, Reel 9:16 audio, and immediate feed prepend', async () => {
     const { appState } = await import('../src/app/state');
+    const { CREATE_POST_TITLES, isCreatePostSubmittable } = await import('../src/posts/postCreatorConfig');
     const {
-      CREATE_POST_TITLES,
-      buildValidatedPollPayload,
-      isCreatePostSubmittable,
-    } = await import('../src/posts/postCreatorConfig');
-    const {
-      addCreatePostPollOption,
       insertPostEmoji,
       openPostSelectorModal,
       prependFeedCard,
@@ -1698,32 +1691,11 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
 
     setupPostMediaHelpers();
 
-    // Pure config helpers
-    expect(
-      isCreatePostSubmittable({ mode: 'text', caption: '   ', fileCount: 0, pollQuestion: '', pollOptions: [] }),
-    ).toBe(false);
-    expect(
-      isCreatePostSubmittable({ mode: 'text', caption: 'বাংলা পোস্ট', fileCount: 0, pollQuestion: '', pollOptions: [] }),
-    ).toBe(true);
-    expect(
-      isCreatePostSubmittable({
-        mode: 'text',
-        caption: '',
-        fileCount: 0,
-        pollQuestion: 'Favorite tea?',
-        pollOptions: ['Masala', 'Green'],
-      }),
-    ).toBe(true);
-    expect(
-      isCreatePostSubmittable({ mode: 'image', caption: 'Caption only', fileCount: 0, pollQuestion: '', pollOptions: [] }),
-    ).toBe(false);
-    expect(
-      isCreatePostSubmittable({ mode: 'reel', caption: '', fileCount: 1, pollQuestion: '', pollOptions: [] }),
-    ).toBe(true);
-
-    const pollPayload = buildValidatedPollPayload('Best coding snack?', ['Coffee', 'Biscuit', '']);
-    expect(pollPayload?.options).toHaveLength(2);
-    expect(buildValidatedPollPayload('Empty options?', ['Only one'])).toBeNull();
+    // Pure config helpers (poll system removed)
+    expect(isCreatePostSubmittable({ mode: 'text', caption: '   ', fileCount: 0 })).toBe(false);
+    expect(isCreatePostSubmittable({ mode: 'text', caption: 'বাংলা পোস্ট', fileCount: 0 })).toBe(true);
+    expect(isCreatePostSubmittable({ mode: 'image', caption: 'Caption only', fileCount: 0 })).toBe(false);
+    expect(isCreatePostSubmittable({ mode: 'reel', caption: '', fileCount: 1 })).toBe(true);
 
     // Open Create Post modal & verify dynamic headers across modes
     await openPostSelectorModal('text');
@@ -1758,7 +1730,8 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
     expect(document.getElementById('create-post-visibility-label')?.textContent).toContain('Only Me');
     expect(document.getElementById('post-visibility-select-label')?.textContent).toBe('Only Me');
 
-    // Add-to-post toolbar: Emoji, Feeling, Location, Poll
+    // Add-to-post toolbar: Emoji, Feeling, Location (poll tool completely removed)
+    expect(document.querySelector('[data-post-tool="poll"]')).toBeNull();
     toggleCreatePostTool('emoji');
     insertPostEmoji('✨');
     expect(captionEl.value).toContain('✨');
@@ -1773,11 +1746,7 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
     selectCreatePostLocation('Dhaka, Bangladesh');
     expect(document.getElementById('create-post-active-badges')?.textContent).toContain('Dhaka, Bangladesh');
 
-    toggleCreatePostTool('poll');
-    addCreatePostPollOption();
-    expect(document.querySelectorAll('[data-poll-draft-idx]').length).toBe(3);
-
-    // Immediate prependFeedCard adds multi-photo grid and poll card cleanly
+    // Immediate prependFeedCard adds multi-photo grid cleanly without poll markup
     const feedEl = document.getElementById('home-feed-container');
     expect(feedEl).not.toBeNull();
     if (feedEl) {
@@ -1787,7 +1756,7 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
         {
           postId: 'post_multi_1',
           authorUid: 'author_me',
-          caption: 'নতুন ছবি ও পোল',
+          caption: 'নতুন ছবি পোস্ট',
           type: 'image',
           url: 'https://res.cloudinary.com/example/image/upload/p1.jpg',
           mediaUrls: [
@@ -1796,13 +1765,6 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
           ],
           feeling: '😊 Happy',
           location: 'Dhaka, Bangladesh',
-          poll: {
-            question: 'Favorite sunset view?',
-            options: [
-              { id: 'opt_1', text: 'River', votes: {} },
-              { id: 'opt_2', text: 'Rooftop', votes: {} },
-            ],
-          },
           time: Date.now(),
           author: appState.myData,
           likesCount: 0,
@@ -1812,7 +1774,7 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
       );
       expect(feedEl.firstElementChild?.getAttribute('data-feed-item-id')).toBe('post_multi_1');
       expect(feedEl.querySelectorAll('[data-feed-grid-photo] img').length).toBe(2);
-      expect(feedEl.textContent).toContain('Favorite sunset view?');
+      expect(feedEl.querySelector('[data-feed-poll-box]')).toBeNull();
       expect(feedEl.textContent).toContain('Dhaka, Bangladesh');
     }
   });
@@ -1989,7 +1951,8 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
     expect(emojiRegex.test(document.getElementById('create-post-bottom-toolbar')?.textContent || '')).toBe(false);
 
     toggleCreatePostTool('feeling');
-    expect(emojiRegex.test(document.getElementById('create-post-tool-panel')?.textContent || '')).toBe(false);
+    expect(document.getElementById('sheet-create-post-tool')?.classList.contains('hidden')).toBe(false);
+    expect(emojiRegex.test(document.getElementById('create-post-tool-sheet-body')?.textContent || '')).toBe(false);
     selectCreatePostFeeling('😊 Happy');
     expect(emojiRegex.test(document.getElementById('create-post-active-badges')?.textContent || '')).toBe(false);
     expect(document.querySelector('#create-post-active-badges i')).not.toBeNull();
@@ -2038,10 +2001,10 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
     autoGrowTextarea(msgInput, 110);
     expect(msgInput.style.overflowY).toBe('hidden');
 
-    // 3. Bottom nav hides on Settings tab and restores on Home tab
+    // 3. Bottom nav remains visible on Settings tab (now a main bottom tab) and Home tab
     const footerWrap = document.getElementById('main-global-footer-wrap');
     await switchTab('settings');
-    expect(footerWrap?.classList.contains('hidden')).toBe(true);
+    expect(footerWrap?.classList.contains('hidden')).toBe(false);
     await switchTab('home');
     expect(footerWrap?.classList.contains('hidden')).toBe(false);
 
@@ -2706,7 +2669,7 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
       expect(video?.hasAttribute('muted')).toBe(false);
       expect(video?.muted).toBe(false);
 
-      // Single tap pauses & flashes Pause icon, auto-hides after 1 second
+      // Single tap pauses & shows persistent Play icon; next tap resumes & flashes Pause icon briefly
       vi.useFakeTimers();
       try {
         Object.defineProperty(video!, 'paused', { configurable: true, get: () => false });
@@ -2716,18 +2679,17 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
         vi.advanceTimersByTime(220);
         expect(video!.pause).toHaveBeenCalledTimes(1);
         expect(tapIndicator?.classList.contains('is-visible')).toBe(true);
-        expect(tapIndicator?.querySelector('.fa-pause')).not.toBeNull();
-        vi.advanceTimersByTime(1050);
-        expect(tapIndicator?.classList.contains('is-visible')).toBe(false);
+        expect(tapIndicator?.querySelector('.fa-play')).not.toBeNull();
 
-        // Next tap when paused plays & flashes Play icon, auto-hides after 1 second
+        // Next single tap when paused (past double-tap window) plays & flashes Pause icon, auto-hides after 650ms
+        vi.advanceTimersByTime(300);
         Object.defineProperty(video!, 'paused', { configurable: true, get: () => true });
         video!.dispatchEvent(new window.MouseEvent('click', { bubbles: true, clientX: 100, clientY: 200 }));
         vi.advanceTimersByTime(220);
         expect(video!.play).toHaveBeenCalledTimes(1);
         expect(tapIndicator?.classList.contains('is-visible')).toBe(true);
-        expect(tapIndicator?.querySelector('.fa-play')).not.toBeNull();
-        vi.advanceTimersByTime(1050);
+        expect(tapIndicator?.querySelector('.fa-pause')).not.toBeNull();
+        vi.advanceTimersByTime(700);
         expect(tapIndicator?.classList.contains('is-visible')).toBe(false);
       } finally {
         vi.useRealTimers();
@@ -2939,12 +2901,12 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
     expect(memberValidate).toContain("root.child('user_chats/' + auth.uid + '/' + $memberUid).exists()");
   });
 
-  it('caps startup loader at 3s, keeps feed visible during pull-to-refresh, omits placeholder authors, and hardens display cache lifecycle', async () => {
+  it('caps startup loader at 10s, keeps feed visible during pull-to-refresh, omits placeholder authors, and hardens display cache lifecycle', async () => {
     const { readFileSync } = await import('node:fs');
 
-    // 1. 3s max startup watchdog in bootstrap.ts and 2.5s config fetch timeout in firebase/client.ts
+    // 1. 10s startup watchdog in bootstrap.ts and 2.5s config fetch timeout in firebase/client.ts
     const bootstrapSrc = readFileSync('src/app/bootstrap.ts', 'utf8');
-    expect(bootstrapSrc).toContain('3_000');
+    expect(bootstrapSrc).toContain('10_000');
     expect(bootstrapSrc).toContain('syncAuthorIdentityToOwnPosts');
 
     const fbClientSrc = readFileSync('src/firebase/client.ts', 'utf8');
@@ -2953,16 +2915,18 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
 
     // 2. Non-sensitive auth display cache with 2.2s RTDB timeout, background revalidation, and cleanup on logout
     const authSrc = readFileSync('src/auth/auth.ts', 'utf8');
-    expect(authSrc).toContain("const ME_DISPLAY_CACHE_KEY = 'syphra_me_cache_v1'");
+    const appCacheSrc = readFileSync('src/utils/appCache.ts', 'utf8');
+    expect(appCacheSrc).toContain("export const ME_DISPLAY_CACHE_KEY = 'syphra_me_cache_v1'");
     expect(authSrc).toContain('withAuthTimeout(');
     expect(authSrc).toContain('2200');
     // Must clear display cache during logout
     const logoutBlock = authSrc.slice(authSrc.indexOf('export async function logout'));
     expect(logoutBlock).toContain('localStorage.removeItem(ME_DISPLAY_CACHE_KEY)');
+    expect(logoutBlock).toContain('clearAllAppCaches()');
     // Slim cache helper must never persist sensitive credentials
-    const cacheBlock = authSrc.slice(
-      authSrc.indexOf('const ME_DISPLAY_CACHE_KEY'),
-      authSrc.indexOf('localStorage.setItem(ME_DISPLAY_CACHE_KEY'),
+    const cacheBlock = appCacheSrc.slice(
+      appCacheSrc.indexOf('export function writeMeCache'),
+      appCacheSrc.indexOf('export function readUsersCacheStore'),
     );
     expect(cacheBlock).not.toContain('two_factor_pass');
     expect(cacheBlock).not.toContain('phone:');
@@ -2984,5 +2948,608 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
     expect(reelsSrc).toContain('!isPlaceholderAuthorName(r.author?.name)');
     const profileSrc = readFileSync('src/profile/profile.ts', 'utf8');
     expect(profileSrc).toContain('syncAuthorIdentityToOwnPosts');
+  });
+
+  it('implements 5-tab profile redesign, bento photos, reels shuffle, storage/devices screens, inline SVG avatar fallback, fullscreen media previews, and fullscreen video call', async () => {
+    const { readFileSync } = await import('node:fs');
+
+    // 1. Zero external ui-avatars fallback
+    const sanitizeSrc = readFileSync('src/utils/sanitize.ts', 'utf8');
+    expect(sanitizeSrc).not.toContain('ui-avatars.com');
+    expect(sanitizeSrc).toContain('data:image/svg+xml');
+
+    // 2. Persistent user display cache + Home video bottom-right mute & fullscreen preview + comment thumbnail-only
+    const postsSrc = readFileSync('src/posts/posts.ts', 'utf8');
+    const appCacheSrc2 = readFileSync('src/utils/appCache.ts', 'utf8');
+    expect(appCacheSrc2).toContain('syphra_users_cache_v1');
+    expect(postsSrc).toContain('USERS_SNAPSHOT_STORAGE_KEY');
+    expect(postsSrc).toContain('data-feed-mute-btn');
+    expect(postsSrc).toContain('openFullscreenVideoPreview');
+    expect(postsSrc).toContain('openPhotoGalleryPreview');
+    expect(postsSrc).toContain('data-pd-video-thumb');
+
+    // 3. Reels session-seeded variety shuffle
+    const rankingSrc = readFileSync('src/utils/ranking.ts', 'utf8');
+    const reelsSrc = readFileSync('src/reels/reels.ts', 'utf8');
+    expect(rankingSrc).toContain('shuffleVariety');
+    expect(reelsSrc).toContain('refreshReelsSessionSeed');
+    expect(reelsSrc).toContain('shuffleVariety: true');
+
+    // 4. Redesigned Storage & Devices screens in template/settings/security
+    const templateSrc = readFileSync('src/app/template.ts', 'utf8');
+    const settingsSrc = readFileSync('src/settings/settings.ts', 'utf8');
+    const securitySrc = readFileSync('src/security/security.ts', 'utf8');
+    expect(templateSrc).toContain('id="storage-total-kb"');
+    expect(templateSrc).toContain('id="storage-data-saver-toggle"');
+    expect(templateSrc).toContain('id="security-sessions-count"');
+    expect(templateSrc).toContain('id="security-chatlock-pill"');
+    expect(templateSrc).toContain('id="security-2fa-pill"');
+    expect(settingsSrc).toContain('toggleDataSaverMode');
+    expect(securitySrc).toContain('detectRealDeviceInfo');
+    expect(securitySrc).toContain('getHighEntropyValues');
+
+    // 5. 5 Profile tabs (All, Photos, Reels, Videos, Details) on both own and other user profiles
+    for (const prefix of ['prof', 'up']) {
+      for (const tab of ['all', 'photos', 'reels', 'videos', 'details']) {
+        expect(templateSrc).toContain(`id="${prefix}-tab-${tab}-btn"`);
+        expect(templateSrc).toContain(`id="${prefix}-${tab}-section"`);
+      }
+    }
+    expect(templateSrc).toContain('sy-bento-photos-grid');
+
+    // 6. Fullscreen video call API & pinch-zoom photo gallery
+    const callsSrc = readFileSync('src/calls/calls.ts', 'utf8');
+    const chatSrc = readFileSync('src/chat/chat.ts', 'utf8');
+    expect(callsSrc).toContain('enterVideoCallFullscreen');
+    expect(callsSrc).toContain('exitVideoCallFullscreen');
+    expect(chatSrc).toContain('export function openFullscreenVideoPreview');
+    expect(chatSrc).toContain('export function openPhotoGalleryPreview');
+
+    // 7. Resilient Search fallback and complete removal of post_polls / poll UI
+    const rules = JSON.parse(readFileSync('database.rules.json', 'utf8'));
+    expect(rules.rules.post_polls).toBeUndefined();
+    const searchSrc = readFileSync('src/search/search.ts', 'utf8');
+    expect(searchSrc).toContain('username_index/');
+    expect(searchSrc).toContain('phone_index/');
+    expect(postsSrc).not.toContain('data-poll-radio');
+    expect(postsSrc).not.toContain('fa-poll');
+    expect(postsSrc).not.toContain('voteOnPostPoll');
+  });
+
+  it('uses simple 10s loader, bottom sheet post tools, red-only phone validation, duplicate phone errors, and resilient Home/Reels/Chats loading', async () => {
+    const { readFileSync } = await import('node:fs');
+
+    const templateSrc = readFileSync('src/app/template.ts', 'utf8');
+    expect(templateSrc).not.toContain('sy-splash-ring');
+    expect(templateSrc).not.toContain('sy-splash-logo-wrap');
+    expect(templateSrc).toContain('longer than 10 seconds');
+    expect(templateSrc).toContain('id="sheet-create-post-tool"');
+    expect(templateSrc).toContain('id="auth-phone-row"');
+    expect(templateSrc).toContain('id="auth-phone-hint" class="text-[11px] text-red-500 hidden font-semibold pl-1"></p>');
+
+    const authSrc = readFileSync('src/auth/auth.ts', 'utf8');
+    expect(authSrc).toContain('auth/email-already-in-use');
+    expect(authSrc).toContain('permission_denied');
+    expect(authSrc).toContain('This phone number is already registered.');
+    expect(authSrc).not.toContain('Valid ${country.name} number');
+    expect(authSrc).toContain("phoneRow?.classList.add('border-red-500')");
+    expect(authSrc).toContain('onConnectionRecovered');
+    expect(authSrc).toContain('clearAllAppCaches();');
+
+    const bootstrapSrc = readFileSync('src/app/bootstrap.ts', 'utf8');
+    expect(bootstrapSrc).toContain('await initFirebaseClient();\n    initNetworkGuard();');
+    expect(bootstrapSrc).toContain('onConnectionRecovered');
+
+    const postsSrc = readFileSync('src/posts/posts.ts', 'utf8');
+    expect(postsSrc).toContain("openBottomSheet('sheet-create-post-tool')");
+    expect(postsSrc).toContain("registerSheetCloseHandler('sheet-create-post-tool'");
+    expect(postsSrc).toContain('export async function fetchRawPostsResult');
+    expect(postsSrc).toContain("withTimeoutReject(readPromise, 15_000, 'Posts load')");
+    expect(postsSrc).toContain('withTimeout(get(ref(rtdb, `users/${uid}`)), 5000, null)');
+    expect(postsSrc).toContain('onclick="loadHomeFeed(true)"');
+
+    const reelsSrc = readFileSync('src/reels/reels.ts', 'utf8');
+    expect(reelsSrc).toContain('onclick="loadReelsFeed(true)"');
+    expect(reelsSrc).toContain('readReelsSnapshot(myUid)');
+
+    const chatSrc = readFileSync('src/chat/chat.ts', 'utf8');
+    expect(chatSrc).toContain("const CHATS_DISPLAY_CACHE_KEY = 'syphra_chats_cache_v1'");
+    expect(chatSrc).toContain('showChatLoadError');
+    expect(chatSrc).toContain('onclick="loadChatList()"');
+    expect(chatSrc).toContain('Loading chats...');
+
+    const storiesSrc = readFileSync('src/stories/stories.ts', 'utf8');
+    expect(storiesSrc).toContain('storiesSnapPromise');
+    expect(storiesSrc).toContain('8000');
+  });
+
+  it('handles stylized Unicode, emoji, and lone surrogates in buildAvatarFallback and exposes Retry loaders on window', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { buildAvatarFallback } = await import('../src/utils/sanitize');
+
+    expect(() => buildAvatarFallback('𝑵𝒊𝒓𝒐𝒃 𝑰𝒔𝒍𝒂𝒎')).not.toThrow();
+    expect(() => buildAvatarFallback('🔥')).not.toThrow();
+    expect(() => buildAvatarFallback('😎✨')).not.toThrow();
+    expect(() => buildAvatarFallback('\uD835')).not.toThrow();
+    expect(() => buildAvatarFallback('A\uD800B')).not.toThrow();
+    expect(buildAvatarFallback('𝑵𝒊𝒓𝒐𝒃 𝑰𝒔𝒍𝒂𝒎')).toContain('data:image/svg+xml;charset=utf-8,');
+    expect(buildAvatarFallback('\uD835')).toContain('data:image/svg+xml;charset=utf-8,');
+
+    const bootstrapSrc = readFileSync('src/app/bootstrap.ts', 'utf8');
+    const bridgeSection = bootstrapSrc.slice(
+      bootstrapSrc.indexOf('function exposeWindowBridge()'),
+      bootstrapSrc.indexOf('export async function bootstrapSyphraApp()'),
+    );
+    expect(bridgeSection).toContain('loadHomeFeed,');
+    expect(bridgeSection).toContain('loadReelsFeed,');
+    expect(bridgeSection).toContain('loadChatList,');
+    expect(bootstrapSrc).toContain('hydratePersistentUsersCache();');
+
+    const templateSrc = readFileSync('src/app/template.ts', 'utf8');
+    expect(templateSrc).not.toContain('Syphra User');
+
+    const authSrc = readFileSync('src/auth/auth.ts', 'utf8');
+    expect(authSrc.indexOf('const cachedMe = readMeCache(targetUid)')).toBeLessThan(
+      authSrc.indexOf('withAuthTimeout(get(ref(rtdb, `users/${targetUid}`)), 2200, null)'),
+    );
+
+    const postsSrc = readFileSync('src/posts/posts.ts', 'utf8');
+    expect(postsSrc).toContain('const FEED_CACHE_TTL_MS = 120_000;');
+    expect(postsSrc).not.toContain("resolveAuthorFallbackFromPost(post): UserProfile");
+
+    expect(authSrc).not.toContain("push(ref(rtdb, 'chats/nexgen_broadcast/messages')");
+    const presenceBlock = authSrc.slice(authSrc.indexOf('export function setupPresence'), authSrc.indexOf('export async function isFeatureAllowed'));
+    expect(presenceBlock).toContain('auth?.currentUser && auth.currentUser.uid !== uid');
+    expect(presenceBlock).toContain('.catch(() => undefined)');
+
+    const chatSrc = readFileSync('src/chat/chat.ts', 'utf8');
+    expect(chatSrc).toContain('const isGroupAdmin = grp.owner === myData.uid || Boolean(grp.admins?.[myData.uid]);');
+    expect(chatSrc).toContain('if (grp?.admins?.[myUid])');
+  });
+
+  it('guards RTDB write paths and broadcast clear actions against unhandled PERMISSION_DENIED rejections', async () => {
+    const { readFileSync } = await import('node:fs');
+
+    const callsSrc = readFileSync('src/calls/calls.ts', 'utf8');
+    expect(callsSrc).toContain("push(ref(rtdb, `calls/${callId}/callerCandidates`), event.candidate.toJSON()).catch(() => undefined)");
+    expect(callsSrc).toContain("push(ref(rtdb, `calls/${callId}/receiverCandidates`), event.candidate.toJSON()).catch(() => undefined)");
+    expect(callsSrc).toContain("await update(ref(rtdb, `calls/${currentCallId}`), { status: 'ringing' }).catch(() => undefined)");
+    expect(callsSrc).toContain('[RTDB denied] initIncomingCallsListener:');
+
+    const postsSrc = readFileSync('src/posts/posts.ts', 'utf8');
+    expect(postsSrc).toContain('[RTDB denied] togglePostReaction:');
+    expect(postsSrc).toContain('[RTDB denied] toggleFeedFollowAuthor:');
+    expect(postsSrc).toContain('[RTDB denied] submitPostComment:');
+    expect(postsSrc).toContain('[RTDB denied] openSharePostSheet:');
+
+    const chatSrc = readFileSync('src/chat/chat.ts', 'utf8');
+    expect(chatSrc).toContain('[RTDB denied] loadMessages:');
+    expect(chatSrc).toContain('[RTDB denied] sendMessage:');
+    expect(chatSrc).toContain('[RTDB denied] quickHeartMessage:');
+    expect(chatSrc).toContain('[RTDB denied] togglePinChatConversation:');
+    expect(chatSrc).toContain('[RTDB denied] executeSingleChatClear:');
+    expect(chatSrc).toContain('[RTDB denied] clearOrDeleteChatByPartner:');
+
+    const storiesSrc = readFileSync('src/stories/stories.ts', 'utf8');
+    expect(storiesSrc).toContain('[RTDB denied] reactToStory:');
+
+    const groupsSrc = readFileSync('src/groups/groups.ts', 'utf8');
+    expect(groupsSrc).toContain('[RTDB denied] syncGroupAvatarEverywhere:');
+
+    const profileSrc = readFileSync('src/profile/profile.ts', 'utf8');
+    expect(profileSrc).toContain('[RTDB denied] saveEditedInfo:');
+
+    const settingsSrc = readFileSync('src/settings/settings.ts', 'utf8');
+    expect(settingsSrc).toContain('[RTDB denied] submitVerificationFromSubPage:');
+  });
+
+  it('preserves full profile/cover URLs in appCache, merges old + new users, caches chat messages, and hides phone/email by default', async () => {
+    const { readFileSync } = await import('node:fs');
+    const {
+      clearAllAppCaches,
+      mergeUserCacheEntry,
+      readCachedChatMessages,
+      readMeCache,
+      readUsersCacheStore,
+      removeCachedChatMessages,
+      sanitizeCacheableImageUrl,
+      writeCachedChatMessages,
+      writeMeCache,
+      writeUsersCacheStore,
+    } = await import('../src/utils/appCache');
+
+    clearAllAppCaches();
+
+    // Preserves long https:// URLs (> 2200 chars) and rejects fake SVG fallback avatars
+    const longHttps = `https://res.cloudinary.com/demo/image/upload/${'a'.repeat(2400)}.jpg`;
+    expect(sanitizeCacheableImageUrl(longHttps)).toBe(longHttps);
+    expect(sanitizeCacheableImageUrl('data:image/svg+xml;charset=utf-8,%3Csvg%3E%3C/svg%3E')).toBe('');
+
+    // writeMeCache preserves pfp/coverPhoto and defaults phone/email visibility to private (Hidden)
+    writeMeCache({
+      uid: 'u_me_cache',
+      name: 'Nirob Islam',
+      username: 'nirob',
+      phone: '+8801700000000',
+      email: 'nirob@example.com',
+      bio: 'Creator',
+      pfp: longHttps,
+      coverPhoto: longHttps,
+      joined: 1000,
+    });
+    const meCached = readMeCache('u_me_cache');
+    expect(meCached?.pfp).toBe(longHttps);
+    expect(meCached?.coverPhoto).toBe(longHttps);
+    expect(meCached?.phone).toBe('');
+    expect(meCached?.email).toBe('');
+    expect(meCached?.phoneVisibility).toBe('private');
+    expect(meCached?.emailVisibility).toBe('private');
+
+    // Merging user cache retains old entries and never wipes existing pfp/coverPhoto with empty string
+    const storeMap = new Map();
+    const initial = mergeUserCacheEntry(undefined, {
+      uid: 'u_friend',
+      name: 'Amina',
+      username: 'amina',
+      phone: '+8801800000000',
+      email: 'amina@example.com',
+      bio: 'Bio',
+      pfp: longHttps,
+      coverPhoto: longHttps,
+      joined: 2000,
+    });
+    storeMap.set('u_friend', initial);
+    storeMap.set(
+      'u_friend',
+      mergeUserCacheEntry(initial, {
+        uid: 'u_friend',
+        name: 'Amina',
+        username: 'amina',
+        phone: '',
+        email: '',
+        bio: '',
+        pfp: '',
+        joined: 2000,
+      }),
+    );
+    writeUsersCacheStore(storeMap);
+    const hydrated = readUsersCacheStore();
+    expect(hydrated.u_friend?.pfp).toBe(longHttps);
+    expect(hydrated.u_friend?.coverPhoto).toBe(longHttps);
+    expect((hydrated.u_friend as unknown as { phone?: string }).phone).toBeUndefined();
+
+    // Chat message cache stores recent messages for 0ms room opens and removes on clear
+    writeCachedChatMessages('dm_a_b', [
+      [
+        'm1',
+        {
+          sender: 'u_friend',
+          text: 'Hello fast chat',
+          time: Date.now(),
+          status: 'sent',
+        },
+      ],
+    ]);
+    const cachedMsgs = readCachedChatMessages('dm_a_b');
+    expect(cachedMsgs).toHaveLength(1);
+    expect(cachedMsgs[0][1].text).toBe('Hello fast chat');
+    removeCachedChatMessages('dm_a_b');
+    expect(readCachedChatMessages('dm_a_b')).toHaveLength(0);
+
+    // Privacy settings markup defaults phone and email visibility to Hidden ('private')
+    const templateSrc = readFileSync('src/app/template.ts', 'utf8');
+    expect(templateSrc).toContain('id="privacy-phone-visibility"');
+    expect(templateSrc).toContain('id="privacy-email-visibility"');
+    expect(templateSrc).not.toContain('data-post-tool="poll"');
+
+    const chatSrc = readFileSync('src/chat/chat.ts', 'utf8');
+    expect(chatSrc).toContain('readCachedChatMessages(appState.activeChatId)');
+    expect(chatSrc).toContain('writeCachedChatMessages(activeId, entries)');
+
+    clearAllAppCaches();
+  });
+
+  it('implements Facebook-style reel counts, borderless video overlays, double-tap seek, shell avatar sync, fast stories, and flat settings sub-pages', async () => {
+    const { readFileSync } = await import('node:fs');
+
+    // RTDB rule for post_views
+    const rules = JSON.parse(readFileSync('database.rules.json', 'utf8'));
+    expect(rules.rules.post_views?.['$postKey']?.['$uid']?.['.write']).toContain('auth.uid == $uid');
+
+    // auth.ts refreshes shell avatars (#home-small-pfp, #nav-profile-img, etc.) on freshSnap
+    const authSrc = readFileSync('src/auth/auth.ts', 'utf8');
+    expect(authSrc).toContain('export function applyMyProfileToShellUI');
+    expect(authSrc).toContain('applyMyProfileToShellUI(freshProfile);');
+
+    // posts.ts: recordPostView, unmuted-first playback with fallback, double-tap skip & flash
+    const postsSrc = readFileSync('src/posts/posts.ts', 'utf8');
+    expect(postsSrc).toContain('export function recordPostView(');
+    expect(postsSrc).toContain('data-feed-seek-flash');
+    expect(postsSrc).toContain('data-feed-post-id');
+
+    // reels.ts: no relative "ago" timestamp under @username and records views
+    const reelsSrc = readFileSync('src/reels/reels.ts', 'utf8');
+    expect(reelsSrc).not.toContain('data-reel-time-label=');
+    expect(reelsSrc).not.toContain('@${escapeHtml(reel.author.username)} •');
+    expect(reelsSrc).toContain('recordPostView(');
+
+    // profile.ts: bright white FB-style reel views & borderless video overlay with likes + views
+    const profileSrc = readFileSync('src/profile/profile.ts', 'utf8');
+    expect(profileSrc).toContain('data-prof-views=');
+    expect(profileSrc).toContain('data-prof-likes=');
+    expect(profileSrc).toContain('hydrateProfileMediaCounts');
+    expect(profileSrc).not.toContain('getRelativeTimeString(p.time)');
+
+    // stories.ts: 24h snapshot cache, non-blocking background reverse-block check, deduplicated in-flight load, always-visible My Story bubble
+    const storiesSrc = readFileSync('src/stories/stories.ts', 'utf8');
+    expect(storiesSrc).toContain('const STORIES_SNAPSHOT_MAX_AGE_MS = 24 * 60 * 60_000;');
+    expect(storiesSrc).toContain('needsFreshAvatar');
+    expect(storiesSrc).toContain('data-my-story-bubble="true"');
+    expect(storiesSrc).toContain('data-my-story-avatar="true"');
+    expect(storiesSrc).toContain('inFlightStoriesPromise');
+
+    // template.ts: "Videos" (no "Long Videos") and flat edge-to-edge settings screens
+    const templateSrc = readFileSync('src/app/template.ts', 'utf8');
+    expect(templateSrc).not.toContain('Long Videos');
+    expect(templateSrc).toContain('id="security-center-scroll" class="flex-1 overflow-y-auto w-full pb-12"');
+    const storageSection = templateSrc.slice(
+      templateSrc.indexOf('id="screen-settings-storage"'),
+      templateSrc.indexOf('id="screen-settings-faq"'),
+    );
+    expect(storageSection).not.toContain('rounded-3xl');
+    expect(storageSection).not.toContain('max-w-xl');
+    const securitySection = templateSrc.slice(
+      templateSrc.indexOf('id="screen-security-center"'),
+      templateSrc.indexOf('id="screen-settings-account"'),
+    );
+    expect(securitySection).not.toContain('rounded-3xl');
+    expect(securitySection).not.toContain('max-w-xl');
+  });
+
+  it('supports flat theme toggles, 14 chat bubble themes, global video pause, upload toasts, call logs with Call Back, and live typing indicator', async () => {
+    const {
+      CHAT_BUBBLE_THEMES,
+      openChatBubbleThemePage,
+      saveSelectedChatBubbleTheme,
+      selectPreviewBubbleTheme,
+      getSavedChatBubbleThemeId,
+    } = await import('../src/chat/bubbleThemes');
+    const { formatCallDuration } = await import('../src/calls/calls');
+
+    // 1. Flat Dark/Light toggle switches + no old selectable cards
+    expect(document.getElementById('theme-card-dark')).toBeNull();
+    expect(document.getElementById('theme-card-light')).toBeNull();
+    expect(document.getElementById('toggle-theme-dark')).not.toBeNull();
+    expect(document.getElementById('toggle-theme-light')).not.toBeNull();
+    expect(document.getElementById('row-chat-bubble-themes')).not.toBeNull();
+
+    // 2. 14 cartoon dual-side bubble themes with live preview + Save persistence + no "(14 designs)" text
+    expect(document.getElementById('screen-settings-appearance')?.textContent).not.toContain('(14 designs)');
+    expect(CHAT_BUBBLE_THEMES.length).toBe(14);
+    openChatBubbleThemePage();
+    expect(document.getElementById('screen-chat-bubble-themes')?.classList.contains('hidden')).toBe(false);
+    expect(document.querySelectorAll('[data-bubble-theme-choice]').length).toBe(CHAT_BUBBLE_THEMES.length);
+    selectPreviewBubbleTheme('capybara');
+    expect(document.getElementById('bubble-theme-preview-stage')?.getAttribute('data-bubble-theme')).toBe('capybara');
+    expect(document.querySelector('[data-preview-mascot-in] svg')).not.toBeNull();
+    expect(document.querySelector('[data-preview-mascot-out] svg')).not.toBeNull();
+    saveSelectedChatBubbleTheme();
+    expect(getSavedChatBubbleThemeId()).toBe('capybara');
+    expect(document.documentElement.getAttribute('data-bubble-theme')).toBe('capybara');
+    expect(document.getElementById('screen-chat-bubble-themes')?.classList.contains('hidden')).toBe(true);
+
+    // 3. Call duration formatting & typing indicator container
+    expect(formatCallDuration(0)).toBe('00:00');
+    expect(formatCallDuration(155)).toBe('02:35');
+    expect(formatCallDuration(3661)).toBe('1:01:01');
+    expect(document.getElementById('chat-typing-indicator')).not.toBeNull();
+
+    // 4. Lifecycle toasts & global video pause wiring
+    const { readFileSync } = await import('node:fs');
+    const postsSrc = readFileSync('src/posts/posts.ts', 'utf8');
+    const storiesSrc = readFileSync('src/stories/stories.ts', 'utf8');
+    const profileSrc = readFileSync('src/profile/profile.ts', 'utf8');
+    const chatSrc = readFileSync('src/chat/chat.ts', 'utf8');
+    const callsSrc = readFileSync('src/calls/calls.ts', 'utf8');
+    expect(postsSrc).toContain('showToast(`Posting ${uploadLabel}...`');
+    expect(storiesSrc).toContain("showToast('Posting Story...'");
+    expect(storiesSrc).toContain("showToast('Story posted!'");
+    expect(profileSrc).toContain('pauseAllFeedVideos();');
+    expect(callsSrc).toContain("type: 'call_log'");
+    expect(chatSrc).toContain('callBackUser(');
+    expect(chatSrc).toContain('chats/${typingRoomId}/typing/${partnerUid}');
+    expect(chatSrc).toContain('sy-msg-enter');
+  });
+
+  it('hardens post_views security, syncs single-tap theme toggles, themes reel options sheet, fixes profile Reel open & Light contrast, and supports max-3 accounts', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { selectAppearanceTheme } = await import('../src/settings/settings');
+    const { MAX_SAVED_ACCOUNTS, readSavedAccounts, registerCurrentAccountInSwitcher, SAVED_ACCOUNTS_STORAGE_KEY } =
+      await import('../src/auth/accounts');
+
+    // 1. Hardened RTDB post_views rule
+    const rules = JSON.parse(readFileSync('database.rules.json', 'utf8')) as {
+      rules?: { post_views?: { $postKey?: { $uid?: { '.write'?: string; '.validate'?: string } } } };
+    };
+    const pvRule = rules.rules?.post_views?.$postKey?.$uid;
+    expect(pvRule?.['.write']).toContain('!data.exists()');
+    expect(pvRule?.['.validate']).toContain('newData.isBoolean() && newData.val() === true');
+
+    // 2. Single-tap Dark/Light toggle syncs checkboxes immediately
+    selectAppearanceTheme('light');
+    expect((document.getElementById('toggle-theme-light') as HTMLInputElement | null)?.checked).toBe(true);
+    expect((document.getElementById('toggle-theme-dark') as HTMLInputElement | null)?.checked).toBe(false);
+    selectAppearanceTheme('dark');
+    expect((document.getElementById('toggle-theme-dark') as HTMLInputElement | null)?.checked).toBe(true);
+    expect((document.getElementById('toggle-theme-light') as HTMLInputElement | null)?.checked).toBe(false);
+
+    // 3. Reels options sheet supports Light & Dark theme variables (no hardcoded dark zinc surface colors)
+    const reelSheetHtml = document.getElementById('sheet-reel-options')?.outerHTML || '';
+    expect(reelSheetHtml).not.toContain('#1f1f22');
+    expect(reelSheetHtml).not.toContain('#2b2b2f');
+    expect(reelSheetHtml).toContain('bg-[var(--sy-surface-elevated)]');
+    expect(reelSheetHtml).toContain('bg-[var(--sy-surface)]');
+
+    // 4. Clean symmetrical Settings active gear SVG & dual-side cartoon CSS
+    const activeGearSvg = document.querySelector('#nav-settings svg.sy-nav-icon-active path');
+    expect(activeGearSvg?.getAttribute('fill-rule')).toBe('evenodd');
+    const cssSrc = readFileSync('src/styles/syphra.css', 'utf8');
+    expect(cssSrc).toContain('[data-bubble-theme="capybara"] .sy-chat-bubble-in');
+    expect(cssSrc).toContain('[data-bubble-theme="capybara"] .sy-chat-bubble-out');
+    expect(cssSrc).toContain('color: #ffffff !important;');
+
+    // 5. Profile Reel modal dismissal, Light-mode sy-keep-white overlays, Reels & Home video view counts, auto-resume
+    const reelsSrc = readFileSync('src/reels/reels.ts', 'utf8');
+    const profileSrc = readFileSync('src/profile/profile.ts', 'utf8');
+    const postsSrc = readFileSync('src/posts/posts.ts', 'utf8');
+    expect(reelsSrc).toContain("document.getElementById('modal-user-profile')");
+    expect(reelsSrc).toContain('export function resumeActiveReelIfVisible');
+    expect(reelsSrc).not.toContain('data-reel-views=');
+    expect(profileSrc).toContain('sy-keep-white');
+    expect(profileSrc).toContain('data-prof-views=');
+    expect(postsSrc).toContain('data-feed-views=');
+
+    // 6. Multi-account switcher (max 3 accounts, no plaintext passwords persisted)
+    expect(MAX_SAVED_ACCOUNTS).toBe(3);
+    expect(document.getElementById('screen-settings-accounts')).not.toBeNull();
+    expect(document.getElementById('settings-top-accounts-list')).not.toBeNull();
+    localStorage.removeItem(SAVED_ACCOUNTS_STORAGE_KEY);
+    for (let i = 1; i <= 4; i += 1) {
+      registerCurrentAccountInSwitcher({
+        uid: `uid_${i}`,
+        name: `User ${i}`,
+        username: `user${i}`,
+        email: `u${i}@example.com`,
+        pfp: '',
+        phone: '',
+        bio: '',
+        joined: Date.now(),
+      });
+    }
+    const saved = readSavedAccounts();
+    expect(saved.length).toBe(3);
+    expect(JSON.stringify(saved)).not.toContain('password');
+  });
+
+  it('implements equal-width zero-jump bottom nav, Telegram accounts UI & long-press popover, optimistic view counts, 2-line Reels caption toggle, auto-resume, own-video suppression, and full-pool Home Reels shelf', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { appState } = await import('../src/app/state');
+    const { rankFeedItemsWithAI } = await import('../src/utils/ranking');
+    const {
+      openProfileAccountPopover,
+      closeProfileAccountPopover,
+      renderSettingsTopAccounts,
+      renderAccountSubPageAccounts,
+      registerCurrentAccountInSwitcher,
+      SAVED_ACCOUNTS_STORAGE_KEY,
+    } = await import('../src/auth/accounts');
+    const { getEffectivePostViewCount, recordPostView } = await import('../src/posts/posts');
+
+    // 1. Equal-width zero-jump bottom nav
+    const css = readFileSync('src/styles/syphra.css', 'utf8');
+    expect(css).not.toContain('flex: 1.8 1 0%');
+    expect(css).not.toContain('flex-grow 320ms');
+    const navSrc = readFileSync('src/navigation/navigation.ts', 'utf8');
+    expect(navSrc).not.toContain('setTimeout(position, 240)');
+
+    // 2. Telegram-style Settings top Accounts, Account sub-page redesign, and long-press Profile popover
+    localStorage.removeItem(SAVED_ACCOUNTS_STORAGE_KEY);
+    appState.myData = {
+      uid: 'acc_active',
+      name: 'Active User',
+      username: 'activeuser',
+      email: 'active@example.com',
+      phone: '+8801700000001',
+      bio: 'Hello world',
+      pfp: '',
+      joined: Date.now(),
+    };
+    registerCurrentAccountInSwitcher(appState.myData);
+    renderSettingsTopAccounts();
+    renderAccountSubPageAccounts();
+    expect(document.getElementById('settings-top-accounts-list')?.textContent).toContain('Current');
+    expect(document.getElementById('account-page-saved-list')?.textContent).toContain('Active User');
+    expect(document.getElementById('screen-settings-account')?.textContent).toContain('Your name');
+    expect(document.getElementById('screen-settings-account')?.textContent).toContain('Your Info');
+    expect(document.getElementById('screen-settings-account')?.textContent).toContain('Add Account');
+    expect(document.getElementById('screen-settings-account')?.textContent).toContain('Log Out');
+    openProfileAccountPopover();
+    expect(document.getElementById('profile-accounts-popover')?.classList.contains('hidden')).toBe(false);
+    closeProfileAccountPopover();
+    expect(document.getElementById('profile-accounts-popover')?.classList.contains('hidden')).toBe(true);
+
+    // 3. Profile Reels grid shows FB-style play/view count overlay; full-screen Reels action bar does NOT
+    const profileSrc = readFileSync('src/profile/profile.ts', 'utf8');
+    const reelsGridSlice = profileSrc.slice(profileSrc.indexOf('if (reelsGrid)'), profileSrc.indexOf('// 4. VIDEOS TAB'));
+    expect(reelsGridSlice).toContain('data-prof-views=');
+    expect(reelsGridSlice).toContain('fa-play');
+
+    // 3b. Account sub-page is full-width edge-to-edge, removes password/edit rows, removes Accounts & Switch from Settings, adds My Groups bottom sheet
+    const accountPage = document.getElementById('screen-settings-account');
+    expect(accountPage?.innerHTML).not.toContain('rounded-2xl');
+    expect(accountPage?.innerHTML).not.toContain('max-w-xl');
+    expect(accountPage?.textContent).not.toContain('Change Account Password');
+    expect(accountPage?.textContent).not.toContain('Edit Profile Details');
+    expect(document.getElementById('tab-settings')?.textContent).not.toContain('Accounts & Switch');
+    expect(document.getElementById('btn-account-my-groups')).not.toBeNull();
+    expect(document.getElementById('sheet-my-groups')).not.toBeNull();
+    const groupsSrc = readFileSync('src/groups/groups.ts', 'utf8');
+    expect(groupsSrc).toContain('if (grp.owner !== myUid) return null;');
+    const settingsSrc = readFileSync('src/settings/settings.ts', 'utf8');
+    expect(settingsSrc).toContain('auth?.currentUser?.email');
+    expect(settingsSrc).toContain('auth?.currentUser?.phoneNumber');
+
+    // 4. Optimistic persistent view counts
+    recordPostView('p_reel_test', 'author_other');
+    expect(getEffectivePostViewCount('author_other_p_reel_test', 0)).toBe(1);
+    expect(getEffectivePostViewCount('author_other_p_reel_test', 12)).toBe(12);
+
+    // 5. Reels 2-line caption See more / See less & BottomSheet auto-resume
+    const reelsSrc = readFileSync('src/reels/reels.ts', 'utf8');
+    expect(reelsSrc).toContain('data-reel-see-more');
+    expect(reelsSrc).toContain('line-clamp-2');
+    expect(reelsSrc).toContain('See less');
+    const bottomSheetSrc = readFileSync('src/components/bottomSheet.ts', 'utf8');
+    expect(bottomSheetSrc).toContain('resumeActiveReelIfVisible');
+
+    // 6. Own videos/Reels suppressed when >= 5 other videos/Reels exist
+    const mkVideo = (id: string, authorUid: string) => ({
+      postId: id,
+      authorUid,
+      caption: 'vid',
+      type: 'video' as const,
+      isReel: true,
+      url: 'https://example.com/v.mp4',
+      time: Date.now(),
+      likesCount: 1,
+      commentsCount: 0,
+      author: {
+        uid: authorUid,
+        name: authorUid,
+        username: authorUid,
+        phone: '',
+        email: '',
+        bio: '',
+        pfp: '',
+        joined: 0,
+      },
+    });
+    const ranked = rankFeedItemsWithAI(
+      [
+        mkVideo('own1', 'acc_active'),
+        mkVideo('o1', 'u1'),
+        mkVideo('o2', 'u2'),
+        mkVideo('o3', 'u3'),
+        mkVideo('o4', 'u4'),
+        mkVideo('o5', 'u5'),
+      ],
+      { mode: 'reels', myUid: 'acc_active', sessionSeed: 0.42 },
+    );
+    expect(ranked.some((r) => r.authorUid === 'acc_active')).toBe(false);
+
+    // 7. Dynamic Home feed shuffle & full-pool Reels extraction
+    const postsSrc = readFileSync('src/posts/posts.ts', 'utf8');
+    expect(postsSrc).toContain('homeFeedSessionSeed = Math.random()');
+    expect(postsSrc).toContain('parseCandidatePosts(rawResult.data, 120)');
   });
 });

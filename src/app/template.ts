@@ -95,12 +95,8 @@ export function renderAppShellHtml(): string {
   <!-- LOADER SCREEN -->
   <div id="screen-loading" class="fixed inset-0 z-[100] bg-[var(--sy-bg)] flex flex-col items-center justify-center text-[var(--sy-text)] transition-opacity duration-300 px-6">
     <div id="loader-normal-container" class="flex flex-col items-center text-center">
-      <div class="relative mb-5">
-        <div class="absolute -inset-3 rounded-[30px] bg-blue-500/20 blur-xl animate-pulse pointer-events-none"></div>
-        <img src="${BRAND_FALLBACK_ICON}" alt="Syphra" class="relative w-20 h-20 rounded-[24px] shadow-2xl border border-blue-500/25 object-cover">
-      </div>
-      <h2 class="text-2xl font-black tracking-tight name-font">Syphra</h2>
-      <p class="text-[11px] uppercase tracking-[0.22em] text-blue-500 font-bold mt-1 mb-5">Private Messenger</p>
+      <img src="${BRAND_FALLBACK_ICON}" alt="Syphra" class="w-20 h-20 rounded-[22px] mb-4 shadow-xl object-cover border border-[var(--sy-border)]">
+      <h2 class="text-xl font-black tracking-tight name-font mb-4">Syphra</h2>
       <div class="sy-loader-track">
         <div class="sy-loader-bar"></div>
       </div>
@@ -110,7 +106,7 @@ export function renderAppShellHtml(): string {
         <i class="fas fa-exclamation-triangle animate-pulse"></i>
       </div>
       <h3 class="font-extrabold text-lg">Something went wrong</h3>
-      <p id="loader-error-message" class="text-xs text-[var(--sy-text-secondary)] max-w-xs leading-relaxed">Initialization took longer than 15 seconds. Check your connection and retry.</p>
+      <p id="loader-error-message" class="text-xs text-[var(--sy-text-secondary)] max-w-xs leading-relaxed">Initialization took longer than 10 seconds. Check your connection and retry.</p>
       <button id="btn-loader-retry" onclick="retryAppLoading()" class="bg-blue-600 hover:bg-blue-700 text-white font-extrabold px-6 py-3 rounded-2xl text-xs transition active:scale-95 shadow-lg">
         <i class="fas fa-sync-alt mr-1.5"></i> Retry Connection
       </button>
@@ -150,7 +146,7 @@ export function renderAppShellHtml(): string {
             <input id="auth-fname" type="text" placeholder="First Name" class="w-full p-3.5 bg-[var(--sy-surface)] border border-[var(--sy-border)] rounded-xl outline-none text-sm focus:border-blue-500 font-semibold">
             <input id="auth-lname" type="text" placeholder="Last Name" class="w-full p-3.5 bg-[var(--sy-surface)] border border-[var(--sy-border)] rounded-xl outline-none text-sm focus:border-blue-500 font-semibold">
           </div>
-          <div class="flex items-center bg-[var(--sy-surface)] border border-[var(--sy-border)] rounded-xl overflow-hidden focus-within:border-blue-500">
+          <div id="auth-phone-row" class="flex items-center bg-[var(--sy-surface)] border border-[var(--sy-border)] rounded-xl overflow-hidden focus-within:border-blue-500 transition-colors">
             <input id="auth-country-code" type="hidden" value="+880" data-country-code="BD">
             <button id="auth-country-picker-btn" type="button" onclick="openCountryPickerSheet()" aria-label="Select country code" class="py-3.5 pl-3 pr-2.5 flex items-center gap-1.5 font-bold cursor-pointer text-xs hover:bg-[var(--sy-surface-muted)] transition shrink-0">
               <span id="auth-country-flag" class="text-base leading-none">🇧🇩</span>
@@ -160,7 +156,7 @@ export function renderAppShellHtml(): string {
             <div class="h-5 w-[1px] bg-[var(--sy-border)]"></div>
             <input id="auth-phone" type="tel" inputmode="tel" autocomplete="tel-national" oninput="handleSignupPhoneInput()" placeholder="01712345678" class="flex-1 bg-transparent p-3.5 outline-none text-sm font-semibold">
           </div>
-          <p id="auth-phone-hint" class="text-[10px] text-[var(--sy-text-muted)] font-semibold pl-1">Enter a valid Bangladesh (+880) number, e.g. 01712345678</p>
+          <p id="auth-phone-hint" class="text-[11px] text-red-500 hidden font-semibold pl-1"></p>
           <p id="auth-error-signup" class="text-red-500 text-[11px] hidden font-semibold pl-1">Invalid signup details.</p>
         </div>
 
@@ -243,7 +239,7 @@ export function renderAppShellHtml(): string {
                 </div>
               </div>
               <div class="min-w-0">
-                <p id="home-user-name" class="text-sm font-black text-[var(--sy-text)] truncate leading-tight">Syphra User</p>
+                <p id="home-user-name" class="text-sm font-black text-[var(--sy-text)] truncate leading-tight"></p>
                 <p id="home-user-subtitle" class="text-[11px] font-bold text-blue-500 truncate leading-tight mt-0.5">Syphra Creator</p>
               </div>
             </div>
@@ -425,33 +421,61 @@ export function renderAppShellHtml(): string {
           </div>
         </div>
 
-        <div class="flex border-b border-zinc-800 mx-4 mb-4 font-bold text-xs">
-          <button id="prof-tab-photos-btn" onclick="switchProfileSubTab('photos')" class="flex-1 pb-3 border-b-2 border-blue-500 text-center text-white">Photos</button>
-          <button id="prof-tab-videos-btn" onclick="switchProfileSubTab('videos')" class="flex-1 pb-3 text-slate-400 text-center">Videos</button>
-          <button id="prof-tab-details-btn" onclick="switchProfileSubTab('details')" class="flex-1 pb-3 text-slate-400 text-center">Details</button>
+        <div class="flex items-center gap-2 overflow-x-auto no-scrollbar px-4 mb-4 font-bold text-xs">
+          <button id="prof-tab-all-btn" type="button" onclick="switchProfileSubTab('all')" class="shrink-0 px-4 py-2 rounded-full bg-blue-600 text-white flex items-center gap-1.5 transition"><i class="fas fa-stream text-[11px]"></i><span>All</span></button>
+          <button id="prof-tab-photos-btn" type="button" onclick="switchProfileSubTab('photos')" class="shrink-0 px-4 py-2 rounded-full bg-[var(--sy-surface-muted)] text-[var(--sy-text-secondary)] flex items-center gap-1.5 transition"><i class="far fa-image text-[11px]"></i><span>Photos</span></button>
+          <button id="prof-tab-reels-btn" type="button" onclick="switchProfileSubTab('reels')" class="shrink-0 px-4 py-2 rounded-full bg-[var(--sy-surface-muted)] text-[var(--sy-text-secondary)] flex items-center gap-1.5 transition"><i class="fas fa-clapperboard text-[11px]"></i><span>Reels</span></button>
+          <button id="prof-tab-videos-btn" type="button" onclick="switchProfileSubTab('videos')" class="shrink-0 px-4 py-2 rounded-full bg-[var(--sy-surface-muted)] text-[var(--sy-text-secondary)] flex items-center gap-1.5 transition"><i class="far fa-play-circle text-[11px]"></i><span>Videos</span></button>
+          <button id="prof-tab-details-btn" type="button" onclick="switchProfileSubTab('details')" class="shrink-0 px-4 py-2 rounded-full bg-[var(--sy-surface-muted)] text-[var(--sy-text-secondary)] flex items-center gap-1.5 transition"><i class="fas fa-info-circle text-[11px]"></i><span>Details</span></button>
         </div>
 
-        <div id="prof-photos-section" class="px-4 mb-20 min-h-[150px]">
-          <div id="my-posts-grid" class="grid grid-cols-3 gap-1">
+        <div id="prof-all-section" class="mb-20 min-h-[150px]">
+          <div id="my-all-posts-feed" class="divide-y divide-[var(--sy-border)]">
+            <p class="text-center text-slate-400 text-xs py-8 font-semibold">No posts yet.</p>
+          </div>
+        </div>
+
+        <div id="prof-photos-section" class="px-4 mb-20 hidden min-h-[150px]">
+          <div id="my-posts-grid" class="sy-bento-photos-grid">
             <p class="col-span-3 text-center text-slate-400 text-xs py-8 font-semibold">No photos yet.</p>
           </div>
         </div>
 
-        <div id="prof-videos-section" class="px-4 mb-20 hidden min-h-[150px]">
-          <div id="my-videos-grid" class="grid grid-cols-3 gap-1">
-            <p class="col-span-3 text-center text-slate-400 text-xs py-8 font-semibold">No videos yet.</p>
+        <div id="prof-reels-section" class="px-4 mb-20 hidden min-h-[150px] space-y-3">
+          <div class="flex items-center justify-between">
+            <h3 class="text-sm font-extrabold">Short Reels</h3>
+            <span id="my-reels-count-label" class="text-xs font-semibold text-[var(--sy-text-muted)]">0 reels</span>
+          </div>
+          <div id="my-reels-grid" class="grid grid-cols-3 gap-2">
+            <p class="col-span-3 text-center text-slate-400 text-xs py-8 font-semibold">No reels yet.</p>
+          </div>
+        </div>
+
+        <div id="prof-videos-section" class="px-4 mb-20 hidden min-h-[150px] space-y-3">
+          <div class="flex items-center justify-between">
+            <h3 class="text-sm font-extrabold">Videos</h3>
+            <span id="my-videos-count-label" class="text-xs font-semibold text-[var(--sy-text-muted)]">0 videos</span>
+          </div>
+          <div id="my-videos-grid" class="space-y-4">
+            <p class="text-center text-slate-400 text-xs py-8 font-semibold">No videos yet.</p>
           </div>
         </div>
 
         <div id="prof-details-section" class="px-4 mb-20 hidden space-y-3 font-semibold">
-          <div class="sy-preserved-card bg-[#18181b] rounded-2xl p-4 space-y-3 border border-zinc-800">
-            <div>
-              <p class="text-[11px] text-slate-400">Mobile</p>
-              <p id="prof-phone" class="text-sm text-slate-200">...</p>
+          <div class="sy-preserved-card bg-[var(--sy-surface)] rounded-2xl p-4 space-y-3 border border-[var(--sy-border)]">
+            <div class="flex items-center gap-3">
+              <div class="w-9 h-9 rounded-xl bg-blue-500/10 text-blue-500 flex items-center justify-center shrink-0"><i class="fas fa-phone-alt text-xs"></i></div>
+              <div class="min-w-0">
+                <p class="text-[11px] text-[var(--sy-text-muted)]">Mobile</p>
+                <p id="prof-phone" class="text-sm truncate">...</p>
+              </div>
             </div>
-            <div>
-              <p class="text-[11px] text-slate-400">Email Address</p>
-              <p id="prof-email" class="text-sm text-slate-200">Not set</p>
+            <div class="flex items-center gap-3">
+              <div class="w-9 h-9 rounded-xl bg-emerald-500/10 text-emerald-500 flex items-center justify-center shrink-0"><i class="fas fa-envelope text-xs"></i></div>
+              <div class="min-w-0">
+                <p class="text-[11px] text-[var(--sy-text-muted)]">Email Address</p>
+                <p id="prof-email" class="text-sm truncate">Not set</p>
+              </div>
             </div>
           </div>
         </div>
@@ -471,7 +495,13 @@ export function renderAppShellHtml(): string {
           </button>
         </div>
 
-        <div class="max-w-xl mx-auto pb-6">
+        <div class="max-w-xl mx-auto pb-24">
+
+          <!-- Top Accounts Switcher (Telegram Style) -->
+          <div class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)]">
+            <p class="px-4 pt-3 pb-1.5 text-xs font-extrabold text-blue-500 tracking-wide">Accounts</p>
+            <div id="settings-top-accounts-list" class="divide-y divide-[var(--sy-border)]"></div>
+          </div>
 
           <!-- Group 1: Account -->
           <div class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)] divide-y divide-[var(--sy-border)]">
@@ -614,36 +644,51 @@ export function renderAppShellHtml(): string {
       </section>
     </main>
 
-    <!-- FLOATING BOTTOM NAVIGATION BAR + SEPARATE CREATE + BUTTON -->
-    <div id="main-global-footer-wrap" class="fixed bottom-nav-offset left-1/2 -translate-x-1/2 z-40 flex items-center gap-2.5 w-[92%] max-w-[430px] justify-center transition-all duration-200">
-      <nav id="main-global-footer" aria-label="Primary Navigation" class="relative flex-1 bg-[var(--sy-nav-bg)] backdrop-blur-md border border-[var(--sy-border)] rounded-full p-1.5 shadow-[0_2px_12px_rgba(0,0,0,0.12)] flex items-center gap-1">
+    <!-- FLOATING 5-TAB BOTTOM NAVIGATION BAR (Home, Inbox, Reels, Settings, Profile) -->
+    <div id="main-global-footer-wrap" class="fixed bottom-nav-offset left-1/2 -translate-x-1/2 z-40 flex items-center w-[94%] max-w-[440px] justify-center transition-all duration-200">
+      <nav id="main-global-footer" aria-label="Primary Navigation" class="relative flex-1 bg-[var(--sy-nav-bg)] backdrop-blur-md border border-[var(--sy-border)] rounded-full p-1 shadow-[0_4px_18px_rgba(0,0,0,0.14)] flex items-center">
         <span id="nav-active-indicator" aria-hidden="true"></span>
-        <button type="button" onclick="switchTab('home')" id="nav-home" aria-current="page" class="sy-nav-pill-item is-nav-active flex-1 min-w-0 flex items-center justify-center py-2 px-1.5 rounded-full text-[11px]">
-          <span class="relative inline-flex items-center justify-center w-[19px] h-[19px] shrink-0">
-            <svg class="sy-nav-icon-outline w-[19px] h-[19px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 10v9.5a1.5 1.5 0 0 0 1.5 1.5H10v-5.5a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1V21h3.5a1.5 1.5 0 0 0 1.5-1.5V10"/></svg>
-            <svg class="sy-nav-icon-active w-[19px] h-[19px]" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" clip-rule="evenodd" d="M11.36 2.75a1 1 0 0 1 1.28 0l8.5 7.08A1 1 0 0 1 21 11.4v8.1A2.5 2.5 0 0 1 18.5 22h-3.75a.75.75 0 0 1-.75-.75V16a1.5 1.5 0 0 0-1.5-1.5h-1A1.5 1.5 0 0 0 10 16v5.25a.75.75 0 0 1-.75.75H5.5A2.5 2.5 0 0 1 3 19.5v-8.1a1 1 0 0 1-.14-1.57l8.5-7.08z"/></svg>
+        <button type="button" onclick="switchTab('home')" id="nav-home" aria-current="page" class="sy-nav-pill-item is-nav-active flex-1 min-w-0 flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-full">
+          <span class="relative inline-flex items-center justify-center w-[20px] h-[20px] shrink-0">
+            <svg class="sy-nav-icon-outline w-[20px] h-[20px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 10v9.5a1.5 1.5 0 0 0 1.5 1.5H10v-5.5a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1V21h3.5a1.5 1.5 0 0 0 1.5-1.5V10"/></svg>
+            <svg class="sy-nav-icon-active w-[20px] h-[20px]" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" clip-rule="evenodd" d="M11.36 2.75a1 1 0 0 1 1.28 0l8.5 7.08A1 1 0 0 1 21 11.4v8.1A2.5 2.5 0 0 1 18.5 22h-3.75a.75.75 0 0 1-.75-.75V16a1.5 1.5 0 0 0-1.5-1.5h-1A1.5 1.5 0 0 0 10 16v5.25a.75.75 0 0 1-.75.75H5.5A2.5 2.5 0 0 1 3 19.5v-8.1a1 1 0 0 1-.14-1.57l8.5-7.08z"/></svg>
           </span><span data-nav-label>Home</span>
         </button>
-        <button type="button" onclick="switchTab('chats')" id="nav-chats" aria-current="false" class="sy-nav-pill-item relative flex-1 min-w-0 flex items-center justify-center py-2 px-1.5 rounded-full text-[11px]">
-          <span class="relative inline-flex items-center justify-center w-[19px] h-[19px] shrink-0">
-            <svg class="sy-nav-icon-outline w-[19px] h-[19px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
-            <svg class="sy-nav-icon-active w-[19px] h-[19px]" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" clip-rule="evenodd" d="M12.5 3h-.5A9.5 9.5 0 0 0 3.7 16.9L2 21.8a.6.6 0 0 0 .76.76l4.9-1.66A9.5 9.5 0 0 0 22 12.5V12A9 9 0 0 0 12.5 3zm-3.5 8.25a1 1 0 1 1 0 2 1 1 0 0 1 0-2zm3.5 0a1 1 0 1 1 0 2 1 1 0 0 1 0-2zm3.5 0a1 1 0 1 1 0 2 1 1 0 0 1 0-2z"/></svg>
+        <button type="button" onclick="switchTab('chats')" id="nav-chats" aria-current="false" class="sy-nav-pill-item relative flex-1 min-w-0 flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-full">
+          <span class="relative inline-flex items-center justify-center w-[20px] h-[20px] shrink-0">
+            <svg class="sy-nav-icon-outline w-[20px] h-[20px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
+            <svg class="sy-nav-icon-active w-[20px] h-[20px]" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" clip-rule="evenodd" d="M12.5 3h-.5A9.5 9.5 0 0 0 3.7 16.9L2 21.8a.6.6 0 0 0 .76.76l4.9-1.66A9.5 9.5 0 0 0 22 12.5V12A9 9 0 0 0 12.5 3zm-3.5 8.25a1 1 0 1 1 0 2 1 1 0 0 1 0-2zm3.5 0a1 1 0 1 1 0 2 1 1 0 0 1 0-2zm3.5 0a1 1 0 1 1 0 2 1 1 0 0 1 0-2z"/></svg>
             <span id="chats-global-badge" class="absolute -top-1 -right-2 min-w-[14px] h-[14px] px-[3px] rounded-full bg-rose-500 text-white text-[8.5px] font-extrabold leading-none flex items-center justify-center tabular-nums ring-[1.5px] ring-[var(--sy-nav-bg)] pointer-events-none hidden">0</span>
-          </span><span data-nav-label>Chats</span>
+          </span><span data-nav-label>Inbox</span>
         </button>
-        <button type="button" onclick="switchTab('reels')" id="nav-reels" aria-current="false" class="sy-nav-pill-item flex-1 min-w-0 flex items-center justify-center py-2 px-1.5 rounded-full text-[11px]">
-          <span class="relative inline-flex items-center justify-center w-[19px] h-[19px] shrink-0">
-            <svg class="sy-nav-icon-outline w-[19px] h-[19px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="5"/><polygon points="10 8.5 16 12 10 15.5 10 8.5"/></svg>
-            <svg class="sy-nav-icon-active w-[19px] h-[19px]" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" clip-rule="evenodd" d="M8 2.25A5.75 5.75 0 0 0 2.25 8v8A5.75 5.75 0 0 0 8 21.75h8A5.75 5.75 0 0 0 21.75 16V8A5.75 5.75 0 0 0 16 2.25H8zm2.62 6.08a.75.75 0 0 0-1.12.65v6.04a.75.75 0 0 0 1.12.65l5.26-3.02a.75.75 0 0 0 0-1.3l-5.26-3.02z"/></svg>
+        <button type="button" onclick="switchTab('reels')" id="nav-reels" aria-current="false" class="sy-nav-pill-item flex-1 min-w-0 flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-full">
+          <span class="relative inline-flex items-center justify-center w-[20px] h-[20px] shrink-0">
+            <svg class="sy-nav-icon-outline w-[20px] h-[20px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="5"/><polygon points="10 8.5 16 12 10 15.5 10 8.5"/></svg>
+            <svg class="sy-nav-icon-active w-[20px] h-[20px]" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" clip-rule="evenodd" d="M8 2.25A5.75 5.75 0 0 0 2.25 8v8A5.75 5.75 0 0 0 8 21.75h8A5.75 5.75 0 0 0 21.75 16V8A5.75 5.75 0 0 0 16 2.25H8zm2.62 6.08a.75.75 0 0 0-1.12.65v6.04a.75.75 0 0 0 1.12.65l5.26-3.02a.75.75 0 0 0 0-1.3l-5.26-3.02z"/></svg>
           </span><span data-nav-label>Reels</span>
         </button>
-        <button type="button" onclick="switchTab('profile')" id="nav-profile" aria-current="false" class="sy-nav-pill-item flex-1 min-w-0 flex items-center justify-center py-2 px-1.5 rounded-full text-[11px]">
-          <img id="nav-profile-img" src="${BRAND_FALLBACK_ICON}" alt="Profile" class="w-5 h-5 rounded-full object-cover border border-[var(--sy-border)] shrink-0"><span data-nav-label>Profile</span>
+        <button type="button" onclick="switchTab('settings')" id="nav-settings" aria-current="false" class="sy-nav-pill-item flex-1 min-w-0 flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-full">
+          <span class="relative inline-flex items-center justify-center w-[20px] h-[20px] shrink-0">
+            <svg class="sy-nav-icon-outline w-[20px] h-[20px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            <svg class="sy-nav-icon-active w-[20px] h-[20px]" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" clip-rule="evenodd" d="M11.078 2.25c-.917 0-1.699.663-1.85 1.567L9.05 4.889c-.02.12-.115.26-.297.348a7.493 7.493 0 0 0-.986.57c-.166.115-.334.126-.45.083L6.3 5.508a1.875 1.875 0 0 0-2.282.819l-.922 1.597a1.875 1.875 0 0 0 .432 2.385l.84.692c.095.078.17.229.154.43a7.598 7.598 0 0 0 0 1.139c.015.2-.059.352-.153.43l-.841.692a1.875 1.875 0 0 0-.432 2.385l.922 1.597a1.875 1.875 0 0 0 2.282.818l1.019-.382c.115-.043.283-.031.45.082.312.214.641.405.985.57.182.088.277.228.297.35l.178 1.071c.151.904.933 1.567 1.85 1.567h1.844c.916 0 1.699-.663 1.85-1.567l.178-1.072c.02-.12.114-.26.297-.349.344-.165.673-.356.985-.57.167-.114.335-.125.45-.082l1.02.382a1.875 1.875 0 0 0 2.28-.819l.923-1.597a1.875 1.875 0 0 0-.432-2.385l-.84-.692c-.095-.078-.17-.229-.154-.43a7.614 7.614 0 0 0 0-1.139c-.016-.2.059-.352.153-.43l.84-.692c.708-.582.891-1.59.433-2.385l-.922-1.597a1.875 1.875 0 0 0-2.282-.818l-1.02.382c-.114.043-.282.031-.449-.083a7.49 7.49 0 0 0-.985-.57c-.183-.087-.277-.227-.297-.348l-.179-1.072a1.875 1.875 0 0 0-1.85-1.567h-1.843ZM12 15.75a3.75 3.75 0 1 0 0-7.5 3.75 3.75 0 0 0 0 7.5Z"/></svg>
+          </span><span data-nav-label>Settings</span>
+        </button>
+        <button type="button" onclick="switchTab('profile')" id="nav-profile" aria-current="false" class="sy-nav-pill-item flex-1 min-w-0 flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-full select-none">
+          <img id="nav-profile-img" src="${BRAND_FALLBACK_ICON}" alt="Profile" class="w-5 h-5 rounded-full object-cover border border-[var(--sy-border)] shrink-0 pointer-events-none"><span data-nav-label>Profile</span>
         </button>
       </nav>
-      <button id="btn-floating-create" type="button" onclick="openPostSelectorModal()" aria-label="Create new post or reel" class="w-12 h-12 rounded-full bg-blue-600 hover:bg-blue-700 text-white flex items-center justify-center shadow-md shrink-0 active:scale-90 transition">
-        <i class="fas fa-plus text-lg"></i>
+    </div>
+  </div>
+
+  <!-- LONG-PRESS PROFILE ACCOUNT SWITCHER POPOVER (Telegram Style) -->
+  <div id="profile-accounts-popover" class="fixed inset-0 z-[88] bg-black/35 backdrop-blur-[3px] hidden" onclick="if(event.target===this) closeProfileAccountPopover()">
+    <div id="profile-accounts-popover-card" class="absolute right-4 bottom-24 w-[240px] rounded-2xl bg-[var(--sy-surface-elevated)] border border-[var(--sy-border)] shadow-2xl overflow-hidden text-[var(--sy-text)]">
+      <button type="button" onclick="closeProfileAccountPopover(); openAccountsSubPage(); showAddAccountForm();" class="w-full px-4 py-3 flex items-center gap-3 text-left text-sm font-bold text-blue-500 hover:bg-[var(--sy-surface-muted)] transition">
+        <span class="w-8 h-8 rounded-full bg-blue-500/15 text-blue-500 flex items-center justify-center shrink-0"><i class="fas fa-plus text-xs"></i></span>
+        <span>Add Account</span>
       </button>
+      <div class="h-px bg-[var(--sy-border)]"></div>
+      <div id="profile-accounts-popover-list" class="divide-y divide-[var(--sy-border)] max-h-60 overflow-y-auto"></div>
     </div>
   </div>
 
@@ -763,8 +808,8 @@ export function renderAppShellHtml(): string {
             <span id="drawer-profile-online" class="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full border-2 border-[var(--sy-surface)] bg-emerald-500"></span>
           </div>
           <div class="min-w-0">
-            <p id="drawer-profile-name" class="text-xs font-black truncate flex items-center">Syphra User</p>
-            <p id="drawer-profile-username" class="text-[10px] text-[var(--sy-text-muted)] truncate">@user</p>
+            <p id="drawer-profile-name" class="text-xs font-black truncate flex items-center"></p>
+            <p id="drawer-profile-username" class="text-[10px] text-[var(--sy-text-muted)] truncate"></p>
           </div>
         </button>
         <button id="btn-drawer-logout" type="button" onclick="logout()" aria-label="Logout" class="w-8 h-8 rounded-xl bg-red-500/10 text-red-500 hover:bg-red-500/20 flex items-center justify-center shrink-0">
@@ -820,8 +865,8 @@ export function renderAppShellHtml(): string {
       <button type="button" onclick="closeSubPage('screen-support')" class="p-1.5 text-blue-500"><i class="fas fa-arrow-left text-lg"></i></button>
       <h1 class="text-base font-black name-font">Support & Help Center</h1>
     </header>
-    <div class="flex-1 overflow-y-auto p-4 space-y-4 max-w-xl w-full mx-auto">
-      <div class="p-4 rounded-2xl border border-[var(--sy-border)] bg-[var(--sy-surface)] space-y-3">
+    <div class="flex-1 overflow-y-auto w-full pb-12">
+      <div class="mt-3 px-4 py-4 border-y border-[var(--sy-border)] bg-[var(--sy-surface)] space-y-3">
         <h2 class="text-xs font-black uppercase tracking-wider text-blue-500">Create Support Ticket</h2>
         <input id="support-subject-input" type="text" placeholder="Subject (e.g., Verification or Account Help)" class="w-full p-3 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] text-xs font-semibold outline-none focus:border-blue-500">
         <input id="support-category-select" type="hidden" value="general">
@@ -832,9 +877,9 @@ export function renderAppShellHtml(): string {
         <textarea id="support-message-input" rows="4" enterkeyhint="enter" placeholder="Describe your request clearly..." class="w-full p-3 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] text-xs font-semibold outline-none focus:border-blue-500 resize-none"></textarea>
         <button id="btn-submit-support" type="button" onclick="submitSupportTicket()" class="w-full py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold transition">Submit Support Ticket</button>
       </div>
-      <div class="space-y-2">
-        <h3 class="text-xs font-black uppercase tracking-wider text-[var(--sy-text-muted)]">My Recent Requests</h3>
-        <div id="support-tickets-list" class="space-y-2"></div>
+      <div class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)]">
+        <h3 class="px-4 pt-3.5 pb-2 text-xs font-black uppercase tracking-wider text-[var(--sy-text-muted)]">My Recent Requests</h3>
+        <div id="support-tickets-list" class="divide-y divide-[var(--sy-border)]"></div>
       </div>
     </div>
   </div>
@@ -844,8 +889,8 @@ export function renderAppShellHtml(): string {
       <button type="button" onclick="closeSubPage('screen-report')" class="p-1.5 text-blue-500"><i class="fas fa-arrow-left text-lg"></i></button>
       <h1 class="text-base font-black name-font">Report User, Content, or Bug</h1>
     </header>
-    <div class="flex-1 overflow-y-auto p-4 max-w-xl w-full mx-auto">
-      <div class="p-4 rounded-2xl border border-[var(--sy-border)] bg-[var(--sy-surface)] space-y-3">
+    <div class="flex-1 overflow-y-auto w-full pb-12">
+      <div class="mt-3 px-4 py-4 border-y border-[var(--sy-border)] bg-[var(--sy-surface)] space-y-3">
         <label class="block text-[10px] font-bold uppercase text-[var(--sy-text-muted)]">Target Type</label>
         <input id="report-target-type" type="hidden" value="user">
         <button id="report-target-type-btn" type="button" data-custom-select="report-target-type" onclick="openCustomSelectSheet('report-target-type')" class="w-full p-3 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] text-xs font-semibold flex items-center justify-between text-left hover:border-blue-500 transition">
@@ -878,91 +923,180 @@ export function renderAppShellHtml(): string {
     <div id="info-page-body" class="flex-1 overflow-y-auto p-4 space-y-3 max-w-xl w-full mx-auto"></div>
   </div>
 
-  <!-- SECURITY & SESSIONS CENTER (Full Page — Active Sessions at top, z-[75] above Settings subpages) -->
+  <!-- SECURITY & SESSIONS CENTER (Redesigned to Match Pic 3, z-[75] above Settings subpages) -->
   <div id="screen-security-center" class="fixed inset-0 z-[75] bg-[var(--sy-bg)] text-[var(--sy-text)] hidden flex flex-col">
-    <header class="glass sticky top-0 px-4 py-3 border-b border-[var(--sy-border)] flex items-center gap-3">
-      <button type="button" onclick="closeSubPage('screen-security-center')" class="p-1.5 text-blue-500"><i class="fas fa-arrow-left text-lg"></i></button>
-      <h1 class="text-base font-black name-font">Devices & Active Sessions</h1>
+    <header class="bg-[var(--sy-surface)] sticky top-0 px-4 py-3.5 border-b border-[var(--sy-border)] flex items-center justify-between gap-3">
+      <div class="flex items-center gap-3 min-w-0">
+        <button type="button" onclick="closeSubPage('screen-security-center')" class="p-1.5 text-blue-600"><i class="fas fa-chevron-left text-base"></i></button>
+        <h1 class="text-base font-black name-font truncate">Devices & Active Sessions</h1>
+      </div>
+      <span class="px-3 py-1 rounded-full bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 text-[11px] font-bold shrink-0">Protected</span>
     </header>
-    <div id="security-center-scroll" class="flex-1 overflow-y-auto p-4 space-y-4 max-w-xl w-full mx-auto pb-12">
-      <div class="p-4 rounded-2xl border border-[var(--sy-border)] bg-[var(--sy-surface)] space-y-3">
-        <div class="flex items-center justify-between gap-2">
-          <h2 class="text-xs font-black uppercase tracking-wider text-blue-500">Active Sessions & Devices</h2>
-          <button type="button" onclick="revokeOtherSessions()" class="px-3 py-1.5 rounded-xl bg-red-600/15 text-red-500 text-[10px] font-extrabold hover:bg-red-600/25">Logout Other Sessions</button>
+    <div id="security-center-scroll" class="flex-1 overflow-y-auto w-full pb-12">
+      <div class="mt-3 border-y border-[var(--sy-border)] bg-[var(--sy-surface)]">
+        <div class="px-4 py-3.5 border-b border-[var(--sy-border)] flex items-start justify-between gap-2">
+          <div>
+            <h2 class="text-xs font-black uppercase tracking-wider text-blue-600">Active Sessions</h2>
+            <p id="security-sessions-count" class="text-[11px] text-[var(--sy-text-muted)] font-medium mt-0.5">1 device logged in</p>
+          </div>
+          <button type="button" onclick="revokeOtherSessions()" class="px-3.5 py-1.5 rounded-full bg-rose-500/10 text-rose-500 text-[11px] font-bold hover:bg-rose-500/20 transition shrink-0">Logout Others</button>
         </div>
-        <div id="security-sessions-list" class="space-y-2 text-xs"></div>
+        <div id="security-sessions-list" class="divide-y divide-[var(--sy-border)] text-xs"></div>
       </div>
 
-      <div class="grid grid-cols-2 gap-2">
-        <button type="button" onclick="challengePasscodeSecurity()" class="p-3 rounded-2xl border border-[var(--sy-border)] bg-[var(--sy-surface)] text-left space-y-1">
-          <i class="fas fa-lock text-blue-500"></i>
-          <p class="text-xs font-extrabold">Chat Lock</p>
-          <p class="text-[10px] text-[var(--sy-text-muted)]">Password-protected chats</p>
+      <div class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)] divide-y divide-[var(--sy-border)]">
+        <button type="button" onclick="challengePasscodeSecurity()" class="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-[var(--sy-surface-muted)] transition">
+          <div class="flex items-center gap-3.5 min-w-0">
+            <div class="w-10 h-10 rounded-xl bg-blue-500/10 text-blue-600 flex items-center justify-center shrink-0">
+              <i class="fas fa-lock text-base"></i>
+            </div>
+            <div class="min-w-0">
+              <p class="text-sm font-extrabold">Chat Lock</p>
+              <p class="text-[11px] text-[var(--sy-text-muted)] font-medium">Password-protected chats</p>
+            </div>
+          </div>
+          <div class="flex items-center gap-2 shrink-0">
+            <span id="security-chatlock-pill" class="px-2.5 py-1 rounded-full bg-[var(--sy-surface-muted)] text-[var(--sy-text-secondary)] text-[11px] font-bold">Off</span>
+            <i class="fas fa-chevron-right text-xs text-[var(--sy-text-muted)]"></i>
+          </div>
         </button>
-        <button type="button" onclick="open2FASetupModal()" class="p-3 rounded-2xl border border-[var(--sy-border)] bg-[var(--sy-surface)] text-left space-y-1">
-          <i class="fas fa-shield-alt text-emerald-500"></i>
-          <p class="text-xs font-extrabold">2FA Protection</p>
-          <p class="text-[10px] text-[var(--sy-text-muted)]">Server-hashed passcode</p>
+
+        <button type="button" onclick="open2FASetupModal()" class="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-[var(--sy-surface-muted)] transition">
+          <div class="flex items-center gap-3.5 min-w-0">
+            <div class="w-10 h-10 rounded-xl bg-emerald-500/10 text-emerald-600 flex items-center justify-center shrink-0">
+              <i class="fas fa-shield-alt text-base"></i>
+            </div>
+            <div class="min-w-0">
+              <p class="text-sm font-extrabold">2FA Protection</p>
+              <p class="text-[11px] text-[var(--sy-text-muted)] font-medium">Server-hashed passcode</p>
+            </div>
+          </div>
+          <div class="flex items-center gap-2 shrink-0">
+            <span id="security-2fa-pill" class="px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[11px] font-bold">Enabled</span>
+            <i class="fas fa-chevron-right text-xs text-[var(--sy-text-muted)]"></i>
+          </div>
         </button>
       </div>
 
-      <div class="p-4 rounded-2xl border border-[var(--sy-border)] bg-[var(--sy-surface)] space-y-3">
-        <h2 class="text-xs font-black uppercase tracking-wider text-[var(--sy-text-muted)]">Recent Security Events</h2>
-        <div id="security-events-list" class="space-y-2 text-xs"></div>
+      <div class="mt-3 border-y border-[var(--sy-border)] bg-[var(--sy-surface)]">
+        <div class="px-4 py-3 border-b border-[var(--sy-border)] flex items-center justify-between gap-2">
+          <h2 class="text-xs font-black uppercase tracking-wider text-[var(--sy-text-muted)]">Recent Security Events</h2>
+          <span class="px-2.5 py-0.5 rounded-full bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 text-[10px] font-bold">All Clear</span>
+        </div>
+        <div id="security-events-list" class="divide-y divide-[var(--sy-border)] text-xs"></div>
       </div>
 
-      <div class="p-4 rounded-2xl border border-[var(--sy-border)] bg-[var(--sy-surface)] space-y-3">
-        <h2 class="text-xs font-black uppercase tracking-wider text-[var(--sy-text-muted)]">Blocked Users</h2>
-        <div id="security-blocked-users-list" class="space-y-2 text-xs"></div>
+      <div class="mt-3 border-y border-[var(--sy-border)] bg-[var(--sy-surface)]">
+        <div class="px-4 py-3 border-b border-[var(--sy-border)]">
+          <h2 class="text-xs font-black uppercase tracking-wider text-[var(--sy-text-muted)]">Blocked Users</h2>
+        </div>
+        <div id="security-blocked-users-list" class="divide-y divide-[var(--sy-border)] text-xs"></div>
       </div>
     </div>
   </div>
 
   <!-- DEDICATED FULL TELEGRAM SETTINGS SUB-PAGES -->
 
-  <!-- 1. Account Sub-Page -->
+  <!-- 1. Account Sub-Page (Edge-to-Edge Full Width, Telegram Style) -->
   <div id="screen-settings-account" class="fixed inset-0 z-[65] bg-[var(--sy-bg)] text-[var(--sy-text)] hidden flex flex-col">
     <header class="glass sticky top-0 px-4 py-3 border-b border-[var(--sy-border)] flex items-center justify-between">
       <div class="flex items-center gap-3">
-        <button type="button" onclick="closeSettingsSubPage('screen-settings-account')" class="p-1.5 text-blue-500"><i class="fas fa-arrow-left text-lg"></i></button>
+        <button type="button" onclick="closeSettingsSubPage('screen-settings-account')" aria-label="Back" class="w-9 h-9 rounded-full bg-[var(--sy-surface-muted)] flex items-center justify-center text-[var(--sy-text)] hover:opacity-85 transition"><i class="fas fa-arrow-left text-sm"></i></button>
         <h1 class="text-base font-black name-font">Account</h1>
       </div>
-      <button type="button" onclick="openEditInfoModal()" class="text-xs font-bold text-blue-500 hover:underline">Edit</button>
+      <button type="button" onclick="openEditInfoModal()" class="text-xs font-extrabold text-blue-500 hover:underline px-2 py-1">Edit</button>
     </header>
-    <div class="flex-1 overflow-y-auto pb-12 max-w-xl w-full mx-auto">
-      <div class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)] divide-y divide-[var(--sy-border)]">
-        <div class="px-4 py-3.5">
-          <p class="text-[11px] font-semibold text-[var(--sy-text-muted)]">Display Name</p>
-          <p id="set-acc-name" class="text-sm font-bold mt-0.5">...</p>
-        </div>
-        <div class="px-4 py-3.5">
-          <p class="text-[11px] font-semibold text-[var(--sy-text-muted)]">Username</p>
-          <p id="set-acc-username" class="text-sm font-bold mt-0.5 text-blue-500">@...</p>
-        </div>
-        <div class="px-4 py-3.5">
-          <p class="text-[11px] font-semibold text-[var(--sy-text-muted)]">Mobile Number</p>
-          <p id="set-acc-phone" class="text-sm font-bold mt-0.5">...</p>
-        </div>
-        <div class="px-4 py-3.5">
-          <p class="text-[11px] font-semibold text-[var(--sy-text-muted)]">Email Address</p>
-          <p id="set-acc-email" class="text-sm font-bold mt-0.5">Not set</p>
-        </div>
-        <div class="px-4 py-3.5">
-          <p class="text-[11px] font-semibold text-[var(--sy-text-muted)]">Bio</p>
-          <p id="set-acc-bio" class="text-xs font-medium text-[var(--sy-text-secondary)] mt-1 whitespace-pre-wrap break-words">...</p>
-        </div>
-      </div>
+    <div class="flex-1 overflow-y-auto pb-12 w-full">
+      <!-- Your name -->
+      <section class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)]">
+        <p class="px-4 pt-3 pb-1 text-xs font-extrabold text-blue-500">Your name</p>
+        <button type="button" onclick="openEditInfoModal()" class="w-full px-4 py-3 text-left hover:bg-[var(--sy-surface-muted)] transition">
+          <p id="set-acc-name" class="text-[15px] font-bold">...</p>
+        </button>
+      </section>
 
-      <div class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)] divide-y divide-[var(--sy-border)]">
-        <button type="button" onclick="openEditInfoModal()" class="w-full min-h-[54px] px-4 py-3 flex items-center justify-between text-left hover:bg-[var(--sy-surface-muted)] transition">
-          <span class="text-sm font-bold text-blue-500">Edit Profile Details</span>
-          <i class="fas fa-chevron-right text-xs text-[var(--sy-text-muted)]"></i>
+      <!-- Bio -->
+      <section class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)]">
+        <button type="button" onclick="openEditInfoModal()" class="w-full px-4 py-3.5 text-left hover:bg-[var(--sy-surface-muted)] transition">
+          <p id="set-acc-bio" class="text-sm font-medium leading-relaxed whitespace-pre-wrap break-words">No bio added yet.</p>
         </button>
-        <button type="button" onclick="openPrivacyActions('password')" class="w-full min-h-[54px] px-4 py-3 flex items-center justify-between text-left hover:bg-[var(--sy-surface-muted)] transition">
-          <span class="text-sm font-bold">Change Account Password</span>
-          <i class="fas fa-chevron-right text-xs text-[var(--sy-text-muted)]"></i>
+      </section>
+      <p class="px-4 pt-1.5 text-[11px] font-semibold text-[var(--sy-text-muted)]">Everyone can see your bio. <button type="button" onclick="openEditInfoModal()" class="text-blue-500 font-bold hover:underline">Change &gt;</button></p>
+
+      <!-- Your Info -->
+      <section class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)]">
+        <p class="px-4 pt-3 pb-1.5 text-xs font-extrabold text-blue-500">Your Info</p>
+        <div class="divide-y divide-[var(--sy-border)]">
+          <button type="button" onclick="openEditInfoModal()" class="w-full px-4 py-3 flex items-center gap-3.5 text-left hover:bg-[var(--sy-surface-muted)] transition">
+            <span class="w-8 h-8 rounded-full bg-emerald-500 text-white flex items-center justify-center shrink-0"><i class="fas fa-phone-alt text-xs"></i></span>
+            <div class="min-w-0">
+              <p id="set-acc-phone" class="text-sm font-bold truncate">Not set</p>
+              <p class="text-[11px] text-[var(--sy-text-muted)]">Mobile number</p>
+            </div>
+          </button>
+          <button type="button" onclick="openEditInfoModal()" class="w-full px-4 py-3 flex items-center gap-3.5 text-left hover:bg-[var(--sy-surface-muted)] transition">
+            <span class="w-8 h-8 rounded-full bg-amber-500 text-white flex items-center justify-center shrink-0"><i class="fas fa-at text-xs"></i></span>
+            <div class="min-w-0">
+              <p id="set-acc-username" class="text-sm font-bold truncate">@...</p>
+              <p class="text-[11px] text-[var(--sy-text-muted)]">Username</p>
+            </div>
+          </button>
+          <button type="button" onclick="openEditInfoModal()" class="w-full px-4 py-3 flex items-center gap-3.5 text-left hover:bg-[var(--sy-surface-muted)] transition">
+            <span class="w-8 h-8 rounded-full bg-blue-500 text-white flex items-center justify-center shrink-0"><i class="fas fa-envelope text-xs"></i></span>
+            <div class="min-w-0">
+              <p id="set-acc-email" class="text-sm font-bold truncate">Not set</p>
+              <p class="text-[11px] text-[var(--sy-text-muted)]">Email address</p>
+            </div>
+          </button>
+        </div>
+      </section>
+
+      <!-- My Groups (opens Bottom Sheet with owned groups only) -->
+      <section class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)]">
+        <button type="button" id="btn-account-my-groups" onclick="openMyGroupsSheet()" class="w-full min-h-[56px] px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[var(--sy-surface-muted)] transition">
+          <div class="flex items-center gap-3.5 min-w-0">
+            <span class="w-8 h-8 rounded-full bg-violet-500 text-white flex items-center justify-center shrink-0"><i class="fas fa-users text-xs"></i></span>
+            <div class="min-w-0">
+              <p class="text-sm font-bold truncate">Groups</p>
+              <p class="text-[11px] text-[var(--sy-text-muted)] truncate">View and manage groups you own</p>
+            </div>
+          </div>
+          <i class="fas fa-chevron-right text-xs text-[var(--sy-text-muted)] shrink-0"></i>
         </button>
+      </section>
+
+      <!-- Accounts Group (Telegram Bottom Section) -->
+      <section class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)] divide-y divide-[var(--sy-border)]">
+        <button type="button" onclick="openAccountsSubPage(); showAddAccountForm();" class="w-full min-h-[52px] px-4 py-3 flex items-center gap-3.5 text-left hover:bg-[var(--sy-surface-muted)] transition">
+          <span class="w-8 h-8 rounded-full bg-blue-500/15 text-blue-500 flex items-center justify-center shrink-0"><i class="fas fa-plus text-xs"></i></span>
+          <span class="text-sm font-bold text-blue-500">Add Account</span>
+        </button>
+        <div id="account-page-saved-list" class="divide-y divide-[var(--sy-border)]"></div>
+      </section>
+
+      <!-- Log Out -->
+      <section class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)]">
+        <button type="button" onclick="logout()" class="w-full min-h-[52px] px-4 py-3 text-center text-sm font-extrabold text-red-500 hover:bg-red-500/10 transition">
+          Log Out
+        </button>
+      </section>
+    </div>
+  </div>
+
+  <!-- My Groups Bottom Sheet (Owned Groups Only) -->
+  <div id="sheet-my-groups" data-bottom-sheet class="fixed inset-0 z-[96] bg-black/55 backdrop-blur-[2px] hidden flex items-end justify-center" aria-hidden="true">
+    <div class="sy-sheet-panel w-full max-w-xl rounded-t-3xl bg-[var(--sy-surface-elevated)] border-t border-[var(--sy-border)] text-[var(--sy-text)] shadow-2xl max-h-[75vh] flex flex-col">
+      <div data-sheet-handle class="pt-3 pb-2 flex flex-col items-center cursor-grab">
+        <span class="w-10 h-1 rounded-full bg-[var(--sy-border)]"></span>
       </div>
+      <div class="px-4 pb-3 border-b border-[var(--sy-border)] flex items-center justify-between">
+        <div>
+          <h2 class="text-base font-black name-font">My Groups</h2>
+          <p class="text-[11px] font-semibold text-[var(--sy-text-muted)]">Groups created and owned by you</p>
+        </div>
+        <button type="button" onclick="closeMyGroupsSheet()" aria-label="Close" class="w-8 h-8 rounded-full bg-[var(--sy-surface-muted)] flex items-center justify-center text-xs"><i class="fas fa-times"></i></button>
+      </div>
+      <div id="my-groups-sheet-list" class="flex-1 overflow-y-auto divide-y divide-[var(--sy-border)] pb-6"></div>
     </div>
   </div>
 
@@ -972,8 +1106,8 @@ export function renderAppShellHtml(): string {
       <button type="button" onclick="closeSettingsSubPage('screen-settings-verification')" class="p-1.5 text-blue-500"><i class="fas fa-arrow-left text-lg"></i></button>
       <h1 class="text-base font-black name-font">Blue Tick Verification</h1>
     </header>
-    <div class="flex-1 overflow-y-auto p-4 space-y-4 max-w-xl w-full mx-auto pb-12">
-      <div class="p-4 rounded-2xl bg-[var(--sy-surface)] border border-[var(--sy-border)] space-y-2">
+    <div class="flex-1 overflow-y-auto w-full pb-12">
+      <div class="mt-3 px-4 py-4 bg-[var(--sy-surface)] border-y border-[var(--sy-border)] space-y-2">
         <div class="flex items-center justify-between">
           <span class="text-xs font-bold text-[var(--sy-text-muted)]">Account Verification Status</span>
           <span id="verify-page-status-badge" class="text-xs font-extrabold text-[var(--sy-text-secondary)]">Standard Account</span>
@@ -981,7 +1115,7 @@ export function renderAppShellHtml(): string {
         <p id="verify-page-status-desc" class="text-xs leading-relaxed text-[var(--sy-text-secondary)]">Submit a verification request with a brief note explaining your public profile or channel.</p>
       </div>
 
-      <div id="verify-page-form-wrap" class="p-4 rounded-2xl bg-[var(--sy-surface)] border border-[var(--sy-border)] space-y-3">
+      <div id="verify-page-form-wrap" class="mt-3 px-4 py-4 bg-[var(--sy-surface)] border-y border-[var(--sy-border)] space-y-3">
         <label for="verify-page-reason-input" class="block text-xs font-extrabold">Why should this profile be verified?</label>
         <textarea id="verify-page-reason-input" rows="4" enterkeyhint="enter" placeholder="Share your official links, creator role, or community reason..." class="w-full p-3 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] text-xs font-semibold outline-none focus:border-blue-500 resize-none"></textarea>
         <button type="button" onclick="submitVerificationFromSubPage()" class="w-full min-h-[44px] py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold transition">Submit Verification Request</button>
@@ -1147,72 +1281,273 @@ export function renderAppShellHtml(): string {
             <i class="fas fa-chevron-down text-[10px] text-[var(--sy-text-muted)]"></i>
           </button>
         </div>
+
+        <div class="min-h-[58px] px-4 py-3 flex items-center justify-between gap-3">
+          <div class="min-w-0">
+            <p class="text-sm font-bold">Mobile Number Visibility</p>
+            <p class="text-[11px] text-[var(--sy-text-muted)]">Hidden by default — choose who can see your number</p>
+          </div>
+          <input id="privacy-phone-visibility" type="hidden" value="private">
+          <button id="privacy-phone-visibility-btn" type="button" data-custom-select="privacy-phone-visibility" onclick="openCustomSelectSheet('privacy-phone-visibility')" class="px-3.5 py-2 rounded-xl bg-[var(--sy-surface-muted)] border border-[var(--sy-border)] text-xs font-bold flex items-center gap-2 shrink-0 hover:border-blue-500 transition">
+            <span id="privacy-phone-visibility-label">Hidden</span>
+            <i class="fas fa-chevron-down text-[10px] text-[var(--sy-text-muted)]"></i>
+          </button>
+        </div>
+
+        <div class="min-h-[58px] px-4 py-3 flex items-center justify-between gap-3">
+          <div class="min-w-0">
+            <p class="text-sm font-bold">Email Visibility</p>
+            <p class="text-[11px] text-[var(--sy-text-muted)]">Hidden by default — choose who can see your email</p>
+          </div>
+          <input id="privacy-email-visibility" type="hidden" value="private">
+          <button id="privacy-email-visibility-btn" type="button" data-custom-select="privacy-email-visibility" onclick="openCustomSelectSheet('privacy-email-visibility')" class="px-3.5 py-2 rounded-xl bg-[var(--sy-surface-muted)] border border-[var(--sy-border)] text-xs font-bold flex items-center gap-2 shrink-0 hover:border-blue-500 transition">
+            <span id="privacy-email-visibility-label">Hidden</span>
+            <i class="fas fa-chevron-down text-[10px] text-[var(--sy-text-muted)]"></i>
+          </button>
+        </div>
       </div>
     </div>
   </div>
 
-  <!-- 5. Appearance & Chat Settings Sub-Page -->
+  <!-- 5. Appearance & Chat Settings Sub-Page (Edge-to-Edge Flat Design) -->
   <div id="screen-settings-appearance" class="fixed inset-0 z-[65] bg-[var(--sy-bg)] text-[var(--sy-text)] hidden flex flex-col">
     <header class="glass sticky top-0 px-4 py-3 border-b border-[var(--sy-border)] flex items-center gap-3">
       <button type="button" onclick="closeSettingsSubPage('screen-settings-appearance')" class="p-1.5 text-blue-500"><i class="fas fa-arrow-left text-lg"></i></button>
       <h1 class="text-base font-black name-font">Chat Settings & Theme</h1>
     </header>
-    <div class="flex-1 overflow-y-auto p-4 space-y-4 max-w-xl w-full mx-auto pb-12">
-      <div class="space-y-2">
-        <p class="text-xs font-extrabold text-[var(--sy-text-muted)] px-1">Color Theme</p>
-        <div class="grid grid-cols-2 gap-3">
-          <button id="theme-card-dark" type="button" onclick="selectAppearanceTheme('dark', event)" class="p-4 rounded-2xl border border-[var(--sy-border)] bg-[var(--sy-surface)] text-left space-y-1.5 transition">
-            <div class="w-9 h-9 rounded-xl bg-zinc-900 border border-zinc-700 text-blue-400 flex items-center justify-center"><i class="fas fa-moon"></i></div>
-            <p class="text-sm font-bold">Dark OLED</p>
-            <p class="text-[11px] text-[var(--sy-text-muted)]">Pure dark contrast for night reading</p>
-          </button>
-          <button id="theme-card-light" type="button" onclick="selectAppearanceTheme('light', event)" class="p-4 rounded-2xl border border-[var(--sy-border)] bg-[var(--sy-surface)] text-left space-y-1.5 transition">
-            <div class="w-9 h-9 rounded-xl bg-blue-50 border border-blue-200 text-amber-500 flex items-center justify-center"><i class="fas fa-sun"></i></div>
-            <p class="text-sm font-bold">Daylight</p>
-            <p class="text-[11px] text-[var(--sy-text-muted)]">Crisp bright surface for outdoor clarity</p>
-          </button>
+    <div class="flex-1 overflow-y-auto w-full pb-12">
+      <p class="px-4 pt-4 pb-2 text-[11px] font-extrabold uppercase tracking-wider text-[var(--sy-text-muted)]">Display Theme</p>
+      <div class="bg-[var(--sy-surface)] border-y border-[var(--sy-border)] divide-y divide-[var(--sy-border)]">
+        <div id="row-theme-dark" class="min-h-[60px] px-4 py-3 flex items-center justify-between gap-3">
+          <div class="flex items-center gap-3 min-w-0">
+            <span class="w-9 h-9 rounded-xl bg-zinc-900 border border-zinc-700 text-blue-400 flex items-center justify-center shrink-0"><i class="fas fa-moon text-sm"></i></span>
+            <div class="min-w-0">
+              <p class="text-sm font-bold">Dark Mode</p>
+              <p class="text-[11px] text-[var(--sy-text-muted)]">Deep contrast for comfortable night viewing</p>
+            </div>
+          </div>
+          <label class="relative inline-flex items-center cursor-pointer shrink-0">
+            <input type="checkbox" id="toggle-theme-dark" class="sr-only peer" onchange="toggleAppearanceThemeSwitch('dark', event)">
+            <div class="w-10 h-5 bg-zinc-600/70 rounded-full peer peer-checked:after:translate-x-5 after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-blue-600"></div>
+          </label>
+        </div>
+
+        <div id="row-theme-light" class="min-h-[60px] px-4 py-3 flex items-center justify-between gap-3">
+          <div class="flex items-center gap-3 min-w-0">
+            <span class="w-9 h-9 rounded-xl bg-blue-500/12 text-amber-500 flex items-center justify-center shrink-0"><i class="fas fa-sun text-sm"></i></span>
+            <div class="min-w-0">
+              <p class="text-sm font-bold">Light Mode</p>
+              <p class="text-[11px] text-[var(--sy-text-muted)]">Crisp daylight surface for outdoor clarity</p>
+            </div>
+          </div>
+          <label class="relative inline-flex items-center cursor-pointer shrink-0">
+            <input type="checkbox" id="toggle-theme-light" class="sr-only peer" onchange="toggleAppearanceThemeSwitch('light', event)">
+            <div class="w-10 h-5 bg-zinc-600/70 rounded-full peer peer-checked:after:translate-x-5 after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-blue-600"></div>
+          </label>
         </div>
       </div>
 
-      <div class="bg-[var(--sy-surface)] border border-[var(--sy-border)] rounded-2xl divide-y divide-[var(--sy-border)] overflow-hidden">
-        <div class="min-h-[58px] px-4 py-3 flex items-center justify-between gap-3">
-          <div>
+      <p class="px-4 pt-5 pb-2 text-[11px] font-extrabold uppercase tracking-wider text-[var(--sy-text-muted)]">Chat Bubbles</p>
+      <div class="bg-[var(--sy-surface)] border-y border-[var(--sy-border)]">
+        <button id="row-chat-bubble-themes" type="button" onclick="openChatBubbleThemePage()" class="w-full min-h-[60px] px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[var(--sy-surface-muted)] transition">
+          <div class="flex items-center gap-3 min-w-0">
+            <span id="settings-bubble-theme-swatch" class="w-9 h-9 rounded-xl flex items-center justify-center text-white shrink-0 shadow-xs" style="background:#2563eb"><i class="fas fa-comment-dots text-sm"></i></span>
+            <div class="min-w-0">
+              <p class="text-sm font-bold">Chat Bubble Theme</p>
+              <p class="text-[11px] text-[var(--sy-text-muted)]">Customize your message bubble style</p>
+            </div>
+          </div>
+          <div class="flex items-center gap-2 shrink-0">
+            <span id="settings-bubble-theme-label" class="text-xs font-bold text-blue-500">Default</span>
+            <i class="fas fa-chevron-right text-[11px] text-[var(--sy-text-muted)]"></i>
+          </div>
+        </button>
+      </div>
+
+      <p class="px-4 pt-5 pb-2 text-[11px] font-extrabold uppercase tracking-wider text-[var(--sy-text-muted)]">Preferences</p>
+      <div class="bg-[var(--sy-surface)] border-y border-[var(--sy-border)] divide-y divide-[var(--sy-border)]">
+        <div class="min-h-[60px] px-4 py-3 flex items-center justify-between gap-3">
+          <div class="min-w-0">
             <p class="text-sm font-bold">Enter Key Sends Message</p>
             <p class="text-[11px] text-[var(--sy-text-muted)]">Press Enter on desktop keyboards to send immediately</p>
           </div>
           <label class="relative inline-flex items-center cursor-pointer shrink-0">
             <input type="checkbox" id="toggle-enter-sends" class="sr-only peer" onchange="saveAppearancePreference('syphra_enter_sends', 'toggle-enter-sends')" checked>
-            <div class="w-10 h-5 bg-zinc-700 rounded-full peer peer-checked:after:translate-x-5 after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-blue-600"></div>
+            <div class="w-10 h-5 bg-zinc-600/70 rounded-full peer peer-checked:after:translate-x-5 after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-blue-600"></div>
           </label>
         </div>
 
-        <div class="min-h-[58px] px-4 py-3 flex items-center justify-between gap-3">
-          <div>
+        <div class="min-h-[60px] px-4 py-3 flex items-center justify-between gap-3">
+          <div class="min-w-0">
             <p class="text-sm font-bold">Follow Button on Home Posts</p>
             <p class="text-[11px] text-[var(--sy-text-muted)]">Show Follow or Following beside authors in Home feed</p>
           </div>
           <label class="relative inline-flex items-center cursor-pointer shrink-0">
             <input type="checkbox" id="toggle-home-follow-btn" class="sr-only peer" onchange="saveHomeFollowPreference()" checked>
-            <div class="w-10 h-5 bg-zinc-700 rounded-full peer peer-checked:after:translate-x-5 after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-blue-600"></div>
+            <div class="w-10 h-5 bg-zinc-600/70 rounded-full peer peer-checked:after:translate-x-5 after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-blue-600"></div>
           </label>
         </div>
       </div>
     </div>
   </div>
 
-  <!-- 6. Data & Storage Sub-Page -->
-  <div id="screen-settings-storage" class="fixed inset-0 z-[65] bg-[var(--sy-bg)] text-[var(--sy-text)] hidden flex flex-col">
-    <header class="glass sticky top-0 px-4 py-3 border-b border-[var(--sy-border)] flex items-center gap-3">
-      <button type="button" onclick="closeSettingsSubPage('screen-settings-storage')" class="p-1.5 text-blue-500"><i class="fas fa-arrow-left text-lg"></i></button>
-      <h1 class="text-base font-black name-font">Data and Storage</h1>
+  <!-- 5b. Chat Bubble Theme Sub-Page (Cancel | Select bubble style | Save) -->
+  <div id="screen-chat-bubble-themes" class="fixed inset-0 z-[72] bg-[var(--sy-bg)] text-[var(--sy-text)] hidden flex flex-col">
+    <header class="bg-[var(--sy-surface)] sticky top-0 px-4 py-3.5 border-b border-[var(--sy-border)] flex items-center justify-between shrink-0">
+      <button type="button" onclick="closeChatBubbleThemePage()" class="text-sm font-semibold text-[var(--sy-text)] hover:opacity-75 transition px-1 py-0.5">Cancel</button>
+      <h1 class="text-[15px] font-black name-font">Select bubble style</h1>
+      <button id="btn-save-bubble-theme" type="button" onclick="saveSelectedChatBubbleTheme()" class="text-sm font-extrabold text-[var(--sy-text-muted)] transition px-1 py-0.5">Save</button>
     </header>
-    <div class="flex-1 overflow-y-auto p-4 space-y-4 max-w-xl w-full mx-auto pb-12">
-      <div class="p-4 rounded-2xl bg-[var(--sy-surface)] border border-[var(--sy-border)] space-y-2">
-        <p class="text-xs font-extrabold text-blue-500">Local Cache Usage</p>
-        <p id="storage-cache-summary" class="text-sm font-bold">Checking local cache...</p>
-        <p class="text-[11px] text-[var(--sy-text-muted)]">Photos and chat media are automatically compressed to save data and stay fast on mobile networks.</p>
+
+    <!-- Live Chat Preview Stage -->
+    <div id="bubble-theme-preview-stage" data-bubble-theme="default" class="px-4 py-7 bg-[var(--sy-surface)] border-b border-[var(--sy-border)] space-y-5 shrink-0">
+      <div class="flex flex-col items-start">
+        <div class="relative sy-chat-bubble-in sy-preview-in-bubble max-w-[78%] px-3.5 py-2.5 rounded-2xl rounded-bl-sm text-[13px] leading-snug shadow-xs">
+          <span data-preview-mascot-in class="pointer-events-none"></span>
+          Hey! How does this new look feel?
+        </div>
       </div>
-      <button type="button" onclick="clearLocalAppCache()" class="w-full min-h-[48px] py-3 px-4 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold transition">Clear Local Cache</button>
+      <div class="flex flex-col items-end">
+        <div class="relative sy-chat-bubble-out sy-preview-out-bubble max-w-[82%] px-3.5 py-2.5 rounded-2xl rounded-br-sm text-[13px] leading-snug shadow-sm">
+          <span data-preview-mascot-out class="pointer-events-none"></span>
+          Love it! Every chat gets this fresh bubble style instantly.
+        </div>
+      </div>
+      <p class="text-center text-[11px] font-bold text-[var(--sy-text-muted)] pt-1">Active style: <span id="bubble-theme-preview-name" class="text-[var(--sy-text)]">Default</span></p>
+    </div>
+
+    <!-- Scrollable Bubble Style Grid -->
+    <div class="flex-1 overflow-y-auto px-3 py-4 bg-[var(--sy-bg)]">
+      <p class="px-1 pb-3 text-xs text-[var(--sy-text-muted)] font-semibold">Tap any design below to preview it live above, then tap Save.</p>
+      <div id="bubble-theme-grid" class="grid grid-cols-3 gap-2.5 pb-10"></div>
+    </div>
+  </div>
+
+  <!-- 5c. Multi-Account Switcher Sub-Page (Edge-to-Edge, Max 3 Accounts) -->
+  <div id="screen-settings-accounts" class="fixed inset-0 z-[72] bg-[var(--sy-bg)] text-[var(--sy-text)] hidden flex flex-col">
+    <header class="bg-[var(--sy-surface)] sticky top-0 px-4 py-3.5 border-b border-[var(--sy-border)] flex items-center justify-between gap-3 shrink-0">
+      <div class="flex items-center gap-3">
+        <button type="button" onclick="closeAccountsSubPage()" aria-label="Back" class="p-1.5 text-blue-500"><i class="fas fa-arrow-left text-lg"></i></button>
+        <h1 class="text-base font-black name-font">Accounts &amp; Switch</h1>
+      </div>
+      <span id="accounts-page-count" class="text-[11px] font-bold text-[var(--sy-text-muted)] tabular-nums">1 of 3 accounts saved</span>
+    </header>
+    <div class="flex-1 overflow-y-auto w-full pb-12">
+      <p class="px-4 pt-4 pb-2 text-[11px] font-extrabold uppercase tracking-wider text-[var(--sy-text-muted)]">Saved Accounts</p>
+      <div id="saved-accounts-list" class="bg-[var(--sy-surface)] border-y border-[var(--sy-border)] divide-y divide-[var(--sy-border)]"></div>
+
+      <div class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)]">
+        <button id="btn-add-account-toggle" type="button" onclick="showAddAccountForm()" class="w-full min-h-[56px] px-4 py-3 flex items-center gap-3.5 text-left hover:bg-[var(--sy-surface-muted)] transition">
+          <span class="w-9 h-9 rounded-xl bg-blue-600/15 text-blue-500 flex items-center justify-center shrink-0"><i class="fas fa-plus text-sm"></i></span>
+          <div class="min-w-0">
+            <p class="text-sm font-extrabold text-blue-500">Add Account</p>
+            <p class="text-[11px] text-[var(--sy-text-muted)]">Sign in with another Syphra account</p>
+          </div>
+        </button>
+      </div>
+
+      <div id="add-account-form-wrap" class="hidden mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)] px-4 py-4 space-y-3">
+        <div class="flex items-center justify-between gap-2">
+          <h2 id="add-account-form-title" class="text-sm font-black">Add Account</h2>
+          <button type="button" onclick="hideAddAccountForm()" class="text-xs font-bold text-[var(--sy-text-muted)] hover:text-[var(--sy-text)]">Cancel</button>
+        </div>
+        <div class="space-y-2.5">
+          <input id="add-account-email" type="email" autocomplete="username" placeholder="Email address" class="w-full px-3.5 py-3 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] text-sm font-semibold focus:outline-none focus:border-blue-500">
+          <input id="add-account-password" type="password" autocomplete="current-password" placeholder="Password" class="w-full px-3.5 py-3 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] text-sm font-semibold focus:outline-none focus:border-blue-500">
+        </div>
+        <p id="add-account-error" class="hidden text-xs font-bold text-red-500"></p>
+        <button id="btn-submit-add-account" type="button" onclick="submitAddOrSwitchAccount()" class="w-full py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold active:scale-[0.98] transition">Continue</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 6. Data & Storage Sub-Page (Redesigned to Match Pic 1) -->
+  <div id="screen-settings-storage" class="fixed inset-0 z-[65] bg-[var(--sy-bg)] text-[var(--sy-text)] hidden flex flex-col">
+    <header class="bg-[var(--sy-surface)] sticky top-0 px-4 py-3.5 border-b border-[var(--sy-border)] flex items-center justify-between gap-3">
+      <div class="flex items-center gap-3">
+        <button type="button" onclick="closeSettingsSubPage('screen-settings-storage')" class="p-1.5 text-blue-600"><i class="fas fa-chevron-left text-base"></i></button>
+        <h1 class="text-base font-black name-font">Data and Storage</h1>
+      </div>
+      <span class="px-3 py-1 rounded-full bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 text-[11px] font-bold">Optimized</span>
+    </header>
+    <div class="flex-1 overflow-y-auto w-full pb-12">
+      <div class="mt-3 px-4 py-4 bg-[var(--sy-surface)] border-y border-[var(--sy-border)] space-y-4">
+        <div class="flex items-start justify-between gap-3">
+          <div>
+            <p class="text-[11px] font-black uppercase tracking-wider text-blue-600">Local Cache Usage</p>
+            <div class="flex items-baseline gap-2 mt-1">
+              <span id="storage-total-kb" class="text-3xl font-black tracking-tight tabular-nums">-- KB</span>
+              <span id="storage-profile-entries" class="text-xs font-medium text-[var(--sy-text-muted)]">(0 profile entries)</span>
+            </div>
+          </div>
+          <div class="w-11 h-11 rounded-xl bg-blue-500/10 text-blue-600 flex items-center justify-center shrink-0">
+            <i class="fas fa-database text-lg"></i>
+          </div>
+        </div>
+        <div class="h-2.5 w-full rounded-full bg-[var(--sy-surface-muted)] overflow-hidden flex gap-0.5">
+          <div id="storage-bar-photos" class="h-full bg-blue-600 rounded-l-full transition-all duration-300" style="width:68%"></div>
+          <div id="storage-bar-chat" class="h-full bg-emerald-500 rounded-r-full transition-all duration-300" style="width:32%"></div>
+        </div>
+        <div class="flex items-center flex-wrap gap-x-4 gap-y-1 text-xs font-medium text-[var(--sy-text-secondary)]">
+          <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-blue-600"></span>Photos (<span id="storage-photos-kb">-- KB</span>)</span>
+          <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-emerald-500"></span>Chat Media (<span id="storage-chat-kb">-- KB</span>)</span>
+        </div>
+        <p class="text-xs text-[var(--sy-text-muted)] leading-relaxed">Photos and chat media are automatically compressed to save data and stay fast on mobile networks.</p>
+        <p id="storage-cache-summary" class="sr-only">Checking local cache...</p>
+        <button type="button" onclick="clearLocalAppCache()" class="w-full min-h-[46px] py-3 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold flex items-center justify-center gap-2 transition active:scale-[0.98]">
+          <i class="far fa-trash-alt"></i>
+          <span>Clear Local Cache</span>
+        </button>
+      </div>
+
+      <div class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)]">
+        <div class="px-4 pt-3.5 pb-2">
+          <p class="text-[11px] font-black uppercase tracking-wider text-[var(--sy-text-muted)]">Network & Media</p>
+        </div>
+        <div class="divide-y divide-[var(--sy-border)]">
+          <div class="px-4 py-3.5 flex items-center justify-between gap-3">
+            <div class="flex items-center gap-3.5 min-w-0">
+              <div class="w-10 h-10 rounded-xl bg-emerald-500/12 text-amber-500 flex items-center justify-center shrink-0">
+                <i class="fas fa-bolt text-sm"></i>
+              </div>
+              <div class="min-w-0">
+                <p class="text-sm font-extrabold">Data Saver Mode</p>
+                <p class="text-[11px] text-[var(--sy-text-muted)] font-medium">Compress media on mobile data</p>
+              </div>
+            </div>
+            <label class="relative inline-flex items-center cursor-pointer shrink-0">
+              <input id="storage-data-saver-toggle" type="checkbox" onchange="toggleDataSaverMode()" class="sr-only sy-switch-input">
+              <span class="sy-switch-track w-12 h-7 rounded-full bg-[var(--sy-border)] transition-colors flex items-center px-1">
+                <span class="sy-switch-knob w-5 h-5 rounded-full bg-white shadow transition-transform"></span>
+              </span>
+            </label>
+          </div>
+          <button type="button" onclick="cycleStorageAutoDownload()" class="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-[var(--sy-surface-muted)] transition">
+            <div class="flex items-center gap-3.5 min-w-0">
+              <div class="w-10 h-10 rounded-xl bg-purple-500/12 text-purple-500 flex items-center justify-center shrink-0">
+                <i class="fas fa-inbox text-sm"></i>
+              </div>
+              <div class="min-w-0">
+                <p class="text-sm font-extrabold">Auto-Download Media</p>
+                <p class="text-[11px] text-[var(--sy-text-muted)] font-medium">Tap to switch rule</p>
+              </div>
+            </div>
+            <span id="storage-auto-download-label" class="px-3 py-1 rounded-full bg-blue-500/10 text-blue-600 dark:text-blue-400 text-[11px] font-bold shrink-0">Wi-Fi Only</span>
+          </button>
+          <button type="button" onclick="cycleStorageUploadQuality()" class="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-[var(--sy-surface-muted)] transition">
+            <div class="flex items-center gap-3.5 min-w-0">
+              <div class="w-10 h-10 rounded-xl bg-amber-500/12 text-amber-600 flex items-center justify-center shrink-0">
+                <i class="fas fa-film text-sm"></i>
+              </div>
+              <div class="min-w-0">
+                <p class="text-sm font-extrabold">Media Upload Quality</p>
+                <p class="text-[11px] text-[var(--sy-text-muted)] font-medium">For photos & Reels</p>
+              </div>
+            </div>
+            <span id="storage-upload-quality-label" class="px-3 py-1 rounded-full bg-[var(--sy-surface-muted)] text-[var(--sy-text-secondary)] text-[11px] font-bold shrink-0">HD Quality</span>
+          </button>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -1300,6 +1635,18 @@ export function renderAppShellHtml(): string {
     </div>
 
     <div id="messages-container" class="flex-1 px-3 py-3 overflow-y-auto space-y-2 bg-[var(--sy-bg)]"></div>
+
+    <!-- Live Typing Indicator -->
+    <div id="chat-typing-indicator" class="hidden px-4 py-1.5 bg-[var(--sy-bg)] shrink-0">
+      <div class="inline-flex items-center gap-2 px-3 py-1.5 rounded-2xl rounded-bl-sm bg-[var(--sy-surface)] border border-[var(--sy-border)] shadow-xs">
+        <span class="flex items-center gap-1" aria-hidden="true">
+          <span class="sy-typing-dot"></span>
+          <span class="sy-typing-dot" style="animation-delay:0.15s"></span>
+          <span class="sy-typing-dot" style="animation-delay:0.3s"></span>
+        </span>
+        <span id="chat-typing-text" class="text-[11px] font-bold text-[var(--sy-text-muted)]">typing...</span>
+      </div>
+    </div>
 
     <div id="chat-blocked-notice" class="bg-red-950/40 p-3 text-center text-xs text-red-400 font-bold hidden border-t border-red-900/40">
       <i class="fas fa-lock mr-1"></i> Chat locked. You have blocked or been blocked by this user.
@@ -1399,23 +1746,45 @@ export function renderAppShellHtml(): string {
         </a>
       </div>
 
-      <div class="flex border-b border-zinc-800 mb-4 font-black text-xs font-sans">
-        <button id="up-tab-photos-btn" onclick="switchUpProfileSubTab('photos')" class="flex-1 pb-3 border-b-2 border-blue-500 text-center">Photos</button>
-        <button id="up-tab-videos-btn" onclick="switchUpProfileSubTab('videos')" class="flex-1 pb-3 text-slate-400 text-center">Videos</button>
-        <button id="up-tab-details-btn" onclick="switchUpProfileSubTab('details')" class="flex-1 pb-3 text-slate-400 text-center">Details</button>
+      <div class="flex items-center gap-2 overflow-x-auto no-scrollbar mb-4 font-bold text-xs">
+        <button id="up-tab-all-btn" type="button" onclick="switchUpProfileSubTab('all')" class="shrink-0 px-4 py-2 rounded-full bg-blue-600 text-white flex items-center gap-1.5 transition"><i class="fas fa-stream text-[11px]"></i><span>All</span></button>
+        <button id="up-tab-photos-btn" type="button" onclick="switchUpProfileSubTab('photos')" class="shrink-0 px-4 py-2 rounded-full bg-[var(--sy-surface-muted)] text-[var(--sy-text-secondary)] flex items-center gap-1.5 transition"><i class="far fa-image text-[11px]"></i><span>Photos</span></button>
+        <button id="up-tab-reels-btn" type="button" onclick="switchUpProfileSubTab('reels')" class="shrink-0 px-4 py-2 rounded-full bg-[var(--sy-surface-muted)] text-[var(--sy-text-secondary)] flex items-center gap-1.5 transition"><i class="fas fa-clapperboard text-[11px]"></i><span>Reels</span></button>
+        <button id="up-tab-videos-btn" type="button" onclick="switchUpProfileSubTab('videos')" class="shrink-0 px-4 py-2 rounded-full bg-[var(--sy-surface-muted)] text-[var(--sy-text-secondary)] flex items-center gap-1.5 transition"><i class="far fa-play-circle text-[11px]"></i><span>Videos</span></button>
+        <button id="up-tab-details-btn" type="button" onclick="switchUpProfileSubTab('details')" class="shrink-0 px-4 py-2 rounded-full bg-[var(--sy-surface-muted)] text-[var(--sy-text-secondary)] flex items-center gap-1.5 transition"><i class="fas fa-info-circle text-[11px]"></i><span>Details</span></button>
       </div>
 
-      <div id="up-photos-section" class="min-h-[150px]"><div id="up-posts-grid" class="grid grid-cols-3 gap-1"></div></div>
-      <div id="up-videos-section" class="hidden min-h-[150px]"><div id="up-videos-grid" class="grid grid-cols-3 gap-1"></div></div>
+      <div id="up-all-section" class="min-h-[150px] -mx-4"><div id="up-all-posts-feed" class="divide-y divide-[var(--sy-border)]"></div></div>
+      <div id="up-photos-section" class="hidden min-h-[150px]"><div id="up-posts-grid" class="sy-bento-photos-grid"></div></div>
+      <div id="up-reels-section" class="hidden min-h-[150px] space-y-3">
+        <div class="flex items-center justify-between">
+          <h3 class="text-sm font-extrabold">Short Reels</h3>
+          <span id="up-reels-count-label" class="text-xs font-semibold text-[var(--sy-text-muted)]">0 reels</span>
+        </div>
+        <div id="up-reels-grid" class="grid grid-cols-3 gap-2"></div>
+      </div>
+      <div id="up-videos-section" class="hidden min-h-[150px] space-y-3">
+        <div class="flex items-center justify-between">
+          <h3 class="text-sm font-extrabold">Videos</h3>
+          <span id="up-videos-count-label" class="text-xs font-semibold text-[var(--sy-text-muted)]">0 videos</span>
+        </div>
+        <div id="up-videos-grid" class="space-y-4"></div>
+      </div>
       <div id="up-details-section" class="hidden space-y-3 font-semibold">
-        <div class="sy-preserved-card bg-[#18181b] border border-zinc-800 rounded-2xl p-4 space-y-3">
-          <div>
-            <p class="text-[11px] text-slate-400">Mobile</p>
-            <p id="up-phone" class="text-sm text-zinc-200">...</p>
+        <div class="sy-preserved-card bg-[var(--sy-surface)] border border-[var(--sy-border)] rounded-2xl p-4 space-y-3">
+          <div class="flex items-center gap-3">
+            <div class="w-9 h-9 rounded-xl bg-blue-500/10 text-blue-500 flex items-center justify-center shrink-0"><i class="fas fa-phone-alt text-xs"></i></div>
+            <div class="min-w-0">
+              <p class="text-[11px] text-[var(--sy-text-muted)]">Mobile</p>
+              <p id="up-phone" class="text-sm truncate">...</p>
+            </div>
           </div>
-          <div>
-            <p class="text-[11px] text-slate-400">Email Address</p>
-            <p id="up-email" class="text-sm text-zinc-200">Not set</p>
+          <div class="flex items-center gap-3">
+            <div class="w-9 h-9 rounded-xl bg-emerald-500/10 text-emerald-500 flex items-center justify-center shrink-0"><i class="fas fa-envelope text-xs"></i></div>
+            <div class="min-w-0">
+              <p class="text-[11px] text-[var(--sy-text-muted)]">Email Address</p>
+              <p id="up-email" class="text-sm truncate">Not set</p>
+            </div>
           </div>
         </div>
       </div>
@@ -1689,7 +2058,7 @@ export function renderAppShellHtml(): string {
           <div class="absolute -inset-1.5 bg-blue-500/20 rounded-full animate-ping"></div>
           <img id="call-user-pfp" src="" alt="" class="w-28 h-28 rounded-full object-cover border-4 border-blue-500 shadow-2xl relative z-10">
         </div>
-        <h2 id="call-user-name" class="text-xl font-extrabold tracking-tight name-font drop-shadow">Syphra User</h2>
+        <h2 id="call-user-name" class="text-xl font-extrabold tracking-tight name-font drop-shadow"></h2>
         <p id="call-incoming-label" class="text-sm font-semibold text-slate-400 animate-pulse hidden">Incoming Call</p>
       </div>
       <div id="call-controls-bar" class="mb-4 pb-safe flex flex-col items-center gap-5 pointer-events-auto z-40">
@@ -1748,7 +2117,7 @@ export function renderAppShellHtml(): string {
       <div class="flex items-start gap-3 relative">
         <img id="create-post-author-pfp" src="${BRAND_FALLBACK_ICON}" alt="" class="w-11 h-11 rounded-full object-cover border border-[var(--sy-border)] bg-[var(--sy-surface-muted)] shrink-0">
         <div class="min-w-0 flex-1 space-y-1.5">
-          <p id="create-post-author-name" class="text-sm font-black truncate leading-tight">Syphra User</p>
+          <p id="create-post-author-name" class="text-sm font-black truncate leading-tight"></p>
           <div class="relative inline-block">
             <button id="create-post-visibility-btn" type="button" onclick="toggleCreatePostPrivacyMenu()" class="px-2.5 py-1 rounded-full bg-[var(--sy-surface)] border border-[var(--sy-border)] text-[11px] font-bold text-[var(--sy-text-secondary)] inline-flex items-center gap-1.5 hover:border-blue-500 transition">
               <i id="create-post-visibility-icon" class="fas fa-globe-americas text-sky-500 text-[10px]"></i>
@@ -1822,13 +2191,12 @@ export function renderAppShellHtml(): string {
         </div>
       </div>
 
-      <!-- Dynamic Tool Builder Panel (Emoji / Feeling / Location / Poll) -->
       <div id="create-post-tool-panel" class="hidden"></div>
     </div>
 
     <!-- Keyboard-Aware Sticky Bottom Toolbar (Icon-Only Chrome, Zero Emojis) -->
     <div id="create-post-bottom-toolbar" class="shrink-0 px-3 py-2.5 pb-safe border-t border-[var(--sy-border)] bg-[var(--sy-surface)]">
-      <div class="max-w-lg mx-auto grid grid-cols-4 gap-1.5">
+      <div class="max-w-lg mx-auto grid grid-cols-3 gap-1.5">
         <button type="button" data-post-tool="emoji" onclick="toggleCreatePostTool('emoji')" aria-label="Add emoji" class="py-2 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] hover:border-blue-500/50 flex items-center justify-center gap-1.5 text-[11px] font-bold transition">
           <i class="far fa-smile text-amber-500 text-sm"></i><span>Emoji</span>
         </button>
@@ -1838,10 +2206,19 @@ export function renderAppShellHtml(): string {
         <button type="button" data-post-tool="location" onclick="toggleCreatePostTool('location')" aria-label="Add location" class="py-2 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] hover:border-blue-500/50 flex items-center justify-center gap-1.5 text-[11px] font-bold transition">
           <i class="fas fa-map-marker-alt text-rose-500 text-xs"></i><span>Location</span>
         </button>
-        <button type="button" data-post-tool="poll" onclick="toggleCreatePostTool('poll')" aria-label="Create poll" class="py-2 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] hover:border-blue-500/50 flex items-center justify-center gap-1.5 text-[11px] font-bold transition">
-          <i class="fas fa-poll text-blue-500 text-xs"></i><span>Poll</span>
-        </button>
       </div>
+    </div>
+  </div>
+
+  <!-- CREATE POST TOOL BOTTOM SHEET (Emoji / Feeling / Location) -->
+  <div id="sheet-create-post-tool" data-bottom-sheet class="fixed inset-0 z-[130] bg-black/65 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-md bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-4 pb-safe max-h-[75vh] overflow-y-auto space-y-3">
+      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab"></div>
+      <div class="flex items-center justify-between gap-2">
+        <h3 id="create-post-tool-sheet-title" class="text-xs font-black uppercase tracking-wider text-[var(--sy-text)]">Add to Post</h3>
+        <div id="create-post-tool-sheet-action" class="flex items-center gap-2"></div>
+      </div>
+      <div id="create-post-tool-sheet-body"></div>
     </div>
   </div>
 
@@ -2062,15 +2439,15 @@ export function renderAppShellHtml(): string {
     </div>
   </div>
 
-  <!-- APP MEDIA PREVIEW / FULL VIEWER MODAL -->
-  <div id="modal-chat-media-fullview" class="fixed inset-0 z-[300] bg-black/95 flex flex-col items-center justify-center p-4 hidden">
-    <div class="absolute top-0 inset-x-0 px-5 pt-safe pb-3 flex items-center justify-between z-50 bg-gradient-to-b from-black/75 to-transparent">
-      <span id="app-media-modal-title" class="text-xs font-extrabold uppercase tracking-wider text-white/90">Preview</span>
-      <button type="button" onclick="closeModal('modal-chat-media-fullview')" aria-label="Close preview" class="w-9 h-9 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center text-base transition">
+  <!-- APP MEDIA PREVIEW / FULLSCREEN EDGE-TO-EDGE VIEWER MODAL -->
+  <div id="modal-chat-media-fullview" class="fixed inset-0 z-[300] bg-black flex flex-col items-center justify-center hidden overflow-hidden">
+    <div id="app-media-modal-header" class="absolute top-0 inset-x-0 px-4 pt-safe py-3 flex items-center justify-between z-50 pointer-events-none">
+      <span id="app-media-modal-title" class="text-xs font-bold tracking-wide text-white/90 drop-shadow"></span>
+      <button type="button" onclick="closeModal('modal-chat-media-fullview')" aria-label="Close preview" class="pointer-events-auto w-9 h-9 rounded-full bg-black/45 hover:bg-black/70 backdrop-blur-md border border-white/15 text-white flex items-center justify-center text-base transition">
         <i class="fas fa-times"></i>
       </button>
     </div>
-    <div id="chat-media-fullview-content" class="w-full max-w-4xl h-full max-h-[82vh] flex items-center justify-center"></div>
+    <div id="chat-media-fullview-content" class="w-full h-full flex items-center justify-center bg-black"></div>
   </div>
 
   <!-- EDIT PROFILE INFO SHEET -->
@@ -2740,124 +3117,124 @@ export function renderAppShellHtml(): string {
     </div>
   </div>
 
-  <!-- REELS OPTIONS BOTTOM SHEET (Dark Grouped Card Design) -->
-  <div id="sheet-reel-options" data-bottom-sheet class="fixed inset-0 z-[130] bg-black/75 hidden flex items-end justify-center">
-    <div class="sy-sheet-panel w-full max-w-md bg-[#1f1f22] text-white rounded-t-3xl border-t border-white/10 px-3.5 pt-2.5 pb-6 max-h-[86vh] flex flex-col">
-      <div data-sheet-handle class="w-10 h-1 rounded-full bg-white/30 mx-auto mb-3 cursor-grab shrink-0"></div>
+  <!-- REELS OPTIONS BOTTOM SHEET (Light & Dark Theme Aware) -->
+  <div id="sheet-reel-options" data-bottom-sheet class="fixed inset-0 z-[130] bg-black/60 backdrop-blur-[2px] hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-md bg-[var(--sy-surface-elevated)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] px-3.5 pt-2.5 pb-6 max-h-[86vh] flex flex-col">
+      <div data-sheet-handle class="w-10 h-1 rounded-full bg-[var(--sy-border)] mx-auto mb-3 cursor-grab shrink-0"></div>
       <div class="overflow-y-auto hide-scrollbar space-y-3 pb-2">
         <!-- Card Group 1: Interested / Not interested -->
-        <div class="bg-[#2b2b2f] rounded-2xl overflow-hidden divide-y divide-white/[0.06]">
-          <button type="button" onclick="handleReelOptionAction('interested')" class="w-full px-4 py-3.5 flex items-center gap-3.5 text-left hover:bg-white/[0.05] active:bg-white/[0.08] transition">
-            <span class="w-7 h-7 flex items-center justify-center text-white text-[19px] shrink-0"><i class="far fa-plus-square"></i></span>
+        <div class="bg-[var(--sy-surface)] border border-[var(--sy-border)] rounded-2xl overflow-hidden divide-y divide-[var(--sy-border)]">
+          <button type="button" onclick="handleReelOptionAction('interested')" class="w-full px-4 py-3.5 flex items-center gap-3.5 text-left hover:bg-[var(--sy-surface-muted)] transition">
+            <span class="w-7 h-7 flex items-center justify-center text-[var(--sy-text)] text-[19px] shrink-0"><i class="far fa-plus-square"></i></span>
             <div class="min-w-0 flex-1">
-              <p class="text-[14px] font-semibold text-white leading-tight">Interested</p>
-              <p class="text-[12px] text-zinc-400 leading-snug mt-0.5">More of your reels will be like this.</p>
+              <p class="text-[14px] font-semibold text-[var(--sy-text)] leading-tight">Interested</p>
+              <p class="text-[12px] text-[var(--sy-text-muted)] leading-snug mt-0.5">More of your reels will be like this.</p>
             </div>
           </button>
-          <button type="button" onclick="handleReelOptionAction('not-interested')" class="w-full px-4 py-3.5 flex items-center gap-3.5 text-left hover:bg-white/[0.05] active:bg-white/[0.08] transition">
-            <span class="w-7 h-7 flex items-center justify-center text-white text-[19px] shrink-0"><i class="far fa-minus-square"></i></span>
+          <button type="button" onclick="handleReelOptionAction('not-interested')" class="w-full px-4 py-3.5 flex items-center gap-3.5 text-left hover:bg-[var(--sy-surface-muted)] transition">
+            <span class="w-7 h-7 flex items-center justify-center text-[var(--sy-text)] text-[19px] shrink-0"><i class="far fa-minus-square"></i></span>
             <div class="min-w-0 flex-1">
-              <p class="text-[14px] font-semibold text-white leading-tight">Not interested</p>
-              <p class="text-[12px] text-zinc-400 leading-snug mt-0.5">Fewer of your reels will be like this.</p>
+              <p class="text-[14px] font-semibold text-[var(--sy-text)] leading-tight">Not interested</p>
+              <p class="text-[12px] text-[var(--sy-text-muted)] leading-snug mt-0.5">Fewer of your reels will be like this.</p>
             </div>
           </button>
         </div>
 
         <!-- Card Group 2: Playback, Quality, Captions, Clear mode, Transcript, Audio & language -->
-        <div class="bg-[#2b2b2f] rounded-2xl overflow-hidden divide-y divide-white/[0.06]">
+        <div class="bg-[var(--sy-surface)] border border-[var(--sy-border)] rounded-2xl overflow-hidden divide-y divide-[var(--sy-border)]">
           <div>
-            <button type="button" onclick="toggleReelOptionsSubPanel('speed')" class="w-full px-4 py-3.5 flex items-center gap-3.5 text-left hover:bg-white/[0.05] active:bg-white/[0.08] transition">
-              <span class="w-7 h-7 flex items-center justify-center text-white text-[17px] shrink-0"><i class="fas fa-running"></i></span>
-              <span class="text-[14px] font-semibold text-white flex-1">Playback speed</span>
-              <span id="reel-opt-speed-val" class="text-[12px] font-semibold text-zinc-400">1x</span>
+            <button type="button" onclick="toggleReelOptionsSubPanel('speed')" class="w-full px-4 py-3.5 flex items-center gap-3.5 text-left hover:bg-[var(--sy-surface-muted)] transition">
+              <span class="w-7 h-7 flex items-center justify-center text-[var(--sy-text)] text-[17px] shrink-0"><i class="fas fa-running"></i></span>
+              <span class="text-[14px] font-semibold text-[var(--sy-text)] flex-1">Playback speed</span>
+              <span id="reel-opt-speed-val" class="text-[12px] font-semibold text-[var(--sy-text-muted)]">1x</span>
             </button>
             <div id="reel-opt-sub-speed" class="hidden px-4 pb-3 pt-0.5 flex items-center gap-2">
-              <button type="button" data-reel-speed="0.5" onclick="setReelPlaybackSpeed(0.5)" class="flex-1 py-1.5 rounded-xl bg-white/[0.07] text-xs font-bold text-zinc-200 transition">0.5x</button>
+              <button type="button" data-reel-speed="0.5" onclick="setReelPlaybackSpeed(0.5)" class="flex-1 py-1.5 rounded-xl bg-[var(--sy-surface-muted)] text-xs font-bold text-[var(--sy-text)] transition">0.5x</button>
               <button type="button" data-reel-speed="1" onclick="setReelPlaybackSpeed(1)" class="flex-1 py-1.5 rounded-xl bg-blue-600 text-xs font-bold text-white transition">1x</button>
-              <button type="button" data-reel-speed="1.5" onclick="setReelPlaybackSpeed(1.5)" class="flex-1 py-1.5 rounded-xl bg-white/[0.07] text-xs font-bold text-zinc-200 transition">1.5x</button>
-              <button type="button" data-reel-speed="2" onclick="setReelPlaybackSpeed(2)" class="flex-1 py-1.5 rounded-xl bg-white/[0.07] text-xs font-bold text-zinc-200 transition">2x</button>
+              <button type="button" data-reel-speed="1.5" onclick="setReelPlaybackSpeed(1.5)" class="flex-1 py-1.5 rounded-xl bg-[var(--sy-surface-muted)] text-xs font-bold text-[var(--sy-text)] transition">1.5x</button>
+              <button type="button" data-reel-speed="2" onclick="setReelPlaybackSpeed(2)" class="flex-1 py-1.5 rounded-xl bg-[var(--sy-surface-muted)] text-xs font-bold text-[var(--sy-text)] transition">2x</button>
             </div>
           </div>
 
           <div>
-            <button type="button" onclick="toggleReelOptionsSubPanel('quality')" class="w-full px-4 py-3.5 flex items-center gap-3.5 text-left hover:bg-white/[0.05] active:bg-white/[0.08] transition">
-              <span class="w-7 h-7 flex items-center justify-center text-white shrink-0"><span class="px-1 py-0.5 rounded border-[1.5px] border-white text-[9px] font-black leading-none tracking-tight">HD</span></span>
-              <span class="text-[14px] font-semibold text-white flex-1">Quality settings</span>
-              <span id="reel-opt-quality-val" class="text-[12px] font-semibold text-zinc-400">Auto</span>
+            <button type="button" onclick="toggleReelOptionsSubPanel('quality')" class="w-full px-4 py-3.5 flex items-center gap-3.5 text-left hover:bg-[var(--sy-surface-muted)] transition">
+              <span class="w-7 h-7 flex items-center justify-center text-[var(--sy-text)] shrink-0"><span class="px-1 py-0.5 rounded border-[1.5px] border-current text-[9px] font-black leading-none tracking-tight">HD</span></span>
+              <span class="text-[14px] font-semibold text-[var(--sy-text)] flex-1">Quality settings</span>
+              <span id="reel-opt-quality-val" class="text-[12px] font-semibold text-[var(--sy-text-muted)]">Auto</span>
             </button>
             <div id="reel-opt-sub-quality" class="hidden px-4 pb-3 pt-0.5 flex items-center gap-2">
               <button type="button" data-reel-quality="auto" onclick="setReelQuality('auto')" class="flex-1 py-1.5 rounded-xl bg-blue-600 text-xs font-bold text-white transition">Auto</button>
-              <button type="button" data-reel-quality="hd" onclick="setReelQuality('hd')" class="flex-1 py-1.5 rounded-xl bg-white/[0.07] text-xs font-bold text-zinc-200 transition">HD</button>
-              <button type="button" data-reel-quality="data-saver" onclick="setReelQuality('data-saver')" class="flex-1 py-1.5 rounded-xl bg-white/[0.07] text-xs font-bold text-zinc-200 transition">Data Saver</button>
+              <button type="button" data-reel-quality="hd" onclick="setReelQuality('hd')" class="flex-1 py-1.5 rounded-xl bg-[var(--sy-surface-muted)] text-xs font-bold text-[var(--sy-text)] transition">HD</button>
+              <button type="button" data-reel-quality="data-saver" onclick="setReelQuality('data-saver')" class="flex-1 py-1.5 rounded-xl bg-[var(--sy-surface-muted)] text-xs font-bold text-[var(--sy-text)] transition">Data Saver</button>
             </div>
           </div>
 
-          <button type="button" onclick="handleReelOptionAction('toggle-captions')" class="w-full px-4 py-3.5 flex items-center gap-3.5 text-left hover:bg-white/[0.05] active:bg-white/[0.08] transition">
-            <span class="w-7 h-7 flex items-center justify-center text-white shrink-0"><span class="px-1 py-0.5 rounded border-[1.5px] border-white text-[9px] font-black leading-none tracking-tight">CC</span></span>
-            <span class="text-[14px] font-semibold text-white flex-1">Captions</span>
-            <span id="reel-opt-captions-val" class="text-[12px] font-semibold text-zinc-400">On</span>
+          <button type="button" onclick="handleReelOptionAction('toggle-captions')" class="w-full px-4 py-3.5 flex items-center gap-3.5 text-left hover:bg-[var(--sy-surface-muted)] transition">
+            <span class="w-7 h-7 flex items-center justify-center text-[var(--sy-text)] shrink-0"><span class="px-1 py-0.5 rounded border-[1.5px] border-current text-[9px] font-black leading-none tracking-tight">CC</span></span>
+            <span class="text-[14px] font-semibold text-[var(--sy-text)] flex-1">Captions</span>
+            <span id="reel-opt-captions-val" class="text-[12px] font-semibold text-[var(--sy-text-muted)]">On</span>
           </button>
 
-          <button type="button" onclick="handleReelOptionAction('toggle-clear-mode')" class="w-full px-4 py-3.5 flex items-center gap-3.5 text-left hover:bg-white/[0.05] active:bg-white/[0.08] transition">
-            <span class="w-7 h-7 flex items-center justify-center text-white text-[16px] shrink-0"><i class="fas fa-expand-alt"></i></span>
-            <span class="text-[14px] font-semibold text-white flex-1">Clear mode</span>
-            <span id="reel-opt-clearmode-val" class="text-[12px] font-semibold text-zinc-400">Off</span>
+          <button type="button" onclick="handleReelOptionAction('toggle-clear-mode')" class="w-full px-4 py-3.5 flex items-center gap-3.5 text-left hover:bg-[var(--sy-surface-muted)] transition">
+            <span class="w-7 h-7 flex items-center justify-center text-[var(--sy-text)] text-[16px] shrink-0"><i class="fas fa-expand-alt"></i></span>
+            <span class="text-[14px] font-semibold text-[var(--sy-text)] flex-1">Clear mode</span>
+            <span id="reel-opt-clearmode-val" class="text-[12px] font-semibold text-[var(--sy-text-muted)]">Off</span>
           </button>
 
           <div class="w-full px-4 py-3.5 flex items-center gap-3.5 text-left opacity-45 cursor-not-allowed select-none" aria-disabled="true">
-            <span class="w-7 h-7 flex items-center justify-center text-zinc-400 text-[17px] shrink-0"><i class="far fa-file-alt"></i></span>
+            <span class="w-7 h-7 flex items-center justify-center text-[var(--sy-text-muted)] text-[17px] shrink-0"><i class="far fa-file-alt"></i></span>
             <div class="min-w-0 flex-1">
-              <p class="text-[14px] font-semibold text-zinc-300 leading-tight">Transcript</p>
-              <p class="text-[12px] text-zinc-400 leading-snug mt-0.5">The creator hasn't uploaded a transcript for this reel</p>
+              <p class="text-[14px] font-semibold text-[var(--sy-text-muted)] leading-tight">Transcript</p>
+              <p class="text-[12px] text-[var(--sy-text-muted)] leading-snug mt-0.5">The creator hasn't uploaded a transcript for this reel</p>
             </div>
           </div>
 
           <div>
-            <button type="button" onclick="toggleReelOptionsSubPanel('audio')" class="w-full px-4 py-3.5 flex items-center gap-3.5 text-left hover:bg-white/[0.05] active:bg-white/[0.08] transition">
-              <span class="w-7 h-7 flex items-center justify-center text-white text-[17px] shrink-0"><i class="fas fa-language"></i></span>
-              <span class="text-[14px] font-semibold text-white flex-1">Audio and language</span>
-              <span id="reel-opt-audio-val" class="text-[12px] font-semibold text-zinc-400 truncate max-w-[96px]">Original</span>
+            <button type="button" onclick="toggleReelOptionsSubPanel('audio')" class="w-full px-4 py-3.5 flex items-center gap-3.5 text-left hover:bg-[var(--sy-surface-muted)] transition">
+              <span class="w-7 h-7 flex items-center justify-center text-[var(--sy-text)] text-[17px] shrink-0"><i class="fas fa-language"></i></span>
+              <span class="text-[14px] font-semibold text-[var(--sy-text)] flex-1">Audio and language</span>
+              <span id="reel-opt-audio-val" class="text-[12px] font-semibold text-[var(--sy-text-muted)] truncate max-w-[96px]">Original</span>
             </button>
             <div id="reel-opt-sub-audio" class="hidden px-4 pb-3 pt-0.5 space-y-2">
-              <p id="reel-opt-audio-track-label" class="text-[11px] text-zinc-400 truncate">Audio track: Original audio</p>
+              <p id="reel-opt-audio-track-label" class="text-[11px] text-[var(--sy-text-muted)] truncate">Audio track: Original audio</p>
               <div class="flex items-center gap-2">
                 <button type="button" data-reel-lang="original" onclick="setReelAudioLanguage('original')" class="flex-1 py-1.5 rounded-xl bg-blue-600 text-xs font-bold text-white transition">Original</button>
-                <button type="button" data-reel-lang="bn" onclick="setReelAudioLanguage('bn')" class="flex-1 py-1.5 rounded-xl bg-white/[0.07] text-xs font-bold text-zinc-200 transition">Bengali</button>
-                <button type="button" data-reel-lang="en" onclick="setReelAudioLanguage('en')" class="flex-1 py-1.5 rounded-xl bg-white/[0.07] text-xs font-bold text-zinc-200 transition">English</button>
+                <button type="button" data-reel-lang="bn" onclick="setReelAudioLanguage('bn')" class="flex-1 py-1.5 rounded-xl bg-[var(--sy-surface-muted)] text-xs font-bold text-[var(--sy-text)] transition">Bengali</button>
+                <button type="button" data-reel-lang="en" onclick="setReelAudioLanguage('en')" class="flex-1 py-1.5 rounded-xl bg-[var(--sy-surface-muted)] text-xs font-bold text-[var(--sy-text)] transition">English</button>
               </div>
             </div>
           </div>
         </div>
 
         <!-- Card Group 3: Auto-scroll toggle -->
-        <div class="bg-[#2b2b2f] rounded-2xl overflow-hidden">
-          <button type="button" id="reel-opt-autoscroll-toggle" role="switch" aria-checked="false" onclick="handleReelOptionAction('toggle-autoscroll')" class="w-full px-4 py-3.5 flex items-center gap-3.5 text-left hover:bg-white/[0.05] active:bg-white/[0.08] transition">
-            <span class="w-7 h-7 flex items-center justify-center text-white text-[16px] shrink-0"><i class="fas fa-step-forward"></i></span>
-            <span class="text-[14px] font-semibold text-white flex-1">Auto-scroll to next reel</span>
-            <span id="reel-opt-autoscroll-track" class="relative w-12 h-7 rounded-full bg-zinc-600 transition-colors shrink-0 flex items-center px-0.5">
+        <div class="bg-[var(--sy-surface)] border border-[var(--sy-border)] rounded-2xl overflow-hidden">
+          <button type="button" id="reel-opt-autoscroll-toggle" role="switch" aria-checked="false" onclick="handleReelOptionAction('toggle-autoscroll')" class="w-full px-4 py-3.5 flex items-center gap-3.5 text-left hover:bg-[var(--sy-surface-muted)] transition">
+            <span class="w-7 h-7 flex items-center justify-center text-[var(--sy-text)] text-[16px] shrink-0"><i class="fas fa-step-forward"></i></span>
+            <span class="text-[14px] font-semibold text-[var(--sy-text)] flex-1">Auto-scroll to next reel</span>
+            <span id="reel-opt-autoscroll-track" class="relative w-12 h-7 rounded-full bg-zinc-500/70 transition-colors shrink-0 flex items-center px-0.5">
               <span id="reel-opt-autoscroll-thumb" class="w-6 h-6 rounded-full bg-white shadow transition-transform translate-x-0"></span>
             </span>
           </button>
         </div>
 
         <!-- Card Group 4: Save, Copy link, Find support or report -->
-        <div class="bg-[#2b2b2f] rounded-2xl overflow-hidden divide-y divide-white/[0.06]">
-          <button type="button" onclick="handleReelOptionAction('save')" class="w-full px-4 py-3.5 flex items-center gap-3.5 text-left hover:bg-white/[0.05] active:bg-white/[0.08] transition">
-            <span id="reel-opt-save-icon" class="w-7 h-7 flex items-center justify-center text-white text-[18px] shrink-0"><i class="far fa-bookmark"></i></span>
+        <div class="bg-[var(--sy-surface)] border border-[var(--sy-border)] rounded-2xl overflow-hidden divide-y divide-[var(--sy-border)]">
+          <button type="button" onclick="handleReelOptionAction('save')" class="w-full px-4 py-3.5 flex items-center gap-3.5 text-left hover:bg-[var(--sy-surface-muted)] transition">
+            <span id="reel-opt-save-icon" class="w-7 h-7 flex items-center justify-center text-[var(--sy-text)] text-[18px] shrink-0"><i class="far fa-bookmark"></i></span>
             <div class="min-w-0 flex-1">
-              <p id="reel-opt-save-title" class="text-[14px] font-semibold text-white leading-tight">Save reel</p>
-              <p id="reel-opt-save-sub" class="text-[12px] text-zinc-400 leading-snug mt-0.5">Add this to your saved reels.</p>
+              <p id="reel-opt-save-title" class="text-[14px] font-semibold text-[var(--sy-text)] leading-tight">Save reel</p>
+              <p id="reel-opt-save-sub" class="text-[12px] text-[var(--sy-text-muted)] leading-snug mt-0.5">Add this to your saved reels.</p>
             </div>
           </button>
-          <button type="button" onclick="handleReelOptionAction('copy-link')" class="w-full px-4 py-3.5 flex items-center gap-3.5 text-left hover:bg-white/[0.05] active:bg-white/[0.08] transition">
-            <span class="w-7 h-7 flex items-center justify-center text-white text-[18px] shrink-0"><i class="far fa-copy"></i></span>
-            <span class="text-[14px] font-semibold text-white flex-1">Copy link</span>
+          <button type="button" onclick="handleReelOptionAction('copy-link')" class="w-full px-4 py-3.5 flex items-center gap-3.5 text-left hover:bg-[var(--sy-surface-muted)] transition">
+            <span class="w-7 h-7 flex items-center justify-center text-[var(--sy-text)] text-[18px] shrink-0"><i class="far fa-copy"></i></span>
+            <span class="text-[14px] font-semibold text-[var(--sy-text)] flex-1">Copy link</span>
           </button>
-          <button type="button" onclick="handleReelOptionAction('report')" class="w-full px-4 py-3.5 flex items-center gap-3.5 text-left hover:bg-white/[0.05] active:bg-white/[0.08] transition">
-            <span class="w-7 h-7 flex items-center justify-center text-white text-[19px] shrink-0"><i class="fas fa-exclamation-circle"></i></span>
+          <button type="button" onclick="handleReelOptionAction('report')" class="w-full px-4 py-3.5 flex items-center gap-3.5 text-left hover:bg-[var(--sy-surface-muted)] transition">
+            <span class="w-7 h-7 flex items-center justify-center text-[var(--sy-text)] text-[19px] shrink-0"><i class="fas fa-exclamation-circle"></i></span>
             <div class="min-w-0 flex-1">
-              <p class="text-[14px] font-semibold text-white leading-tight">Find support or report reel</p>
-              <p class="text-[12px] text-zinc-400 leading-snug mt-0.5">I'm concerned about this reel.</p>
+              <p class="text-[14px] font-semibold text-[var(--sy-text)] leading-tight">Find support or report reel</p>
+              <p class="text-[12px] text-[var(--sy-text-muted)] leading-snug mt-0.5">I'm concerned about this reel.</p>
             </div>
           </button>
         </div>

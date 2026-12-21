@@ -64,12 +64,10 @@ function writeThemeToDom(mode: ThemeMode): void {
     drawerIcon.className = mode === 'dark' ? 'fas fa-sun text-amber-400 text-sm' : 'fas fa-moon text-blue-600 text-sm';
   }
 
-  const darkCard = document.getElementById('theme-card-dark');
-  const lightCard = document.getElementById('theme-card-light');
-  darkCard?.classList.toggle('border-blue-500', mode === 'dark');
-  darkCard?.classList.toggle('bg-blue-600/10', mode === 'dark');
-  lightCard?.classList.toggle('border-blue-500', mode === 'light');
-  lightCard?.classList.toggle('bg-blue-600/10', mode === 'light');
+  const toggleDark = document.getElementById('toggle-theme-dark') as HTMLInputElement | null;
+  const toggleLight = document.getElementById('toggle-theme-light') as HTMLInputElement | null;
+  if (toggleDark) toggleDark.checked = mode === 'dark';
+  if (toggleLight) toggleLight.checked = mode === 'light';
 }
 
 function prefersReducedMotion(): boolean {
@@ -88,6 +86,17 @@ export function applyAppTheme(mode: ThemeMode = getSavedTheme(), options: ApplyT
     writeThemeToDom(mode);
     return mode;
   }
+
+  // Persist chosen mode & sync switch checkboxes immediately so single-tap never snaps back
+  try {
+    localStorage.setItem(THEME_STORAGE_KEY, mode);
+  } catch {
+    // ignore
+  }
+  const toggleDark = document.getElementById('toggle-theme-dark') as HTMLInputElement | null;
+  const toggleLight = document.getElementById('toggle-theme-light') as HTMLInputElement | null;
+  if (toggleDark) toggleDark.checked = mode === 'dark';
+  if (toggleLight) toggleLight.checked = mode === 'light';
 
   const root = document.documentElement;
   const vw = typeof window !== 'undefined' ? window.innerWidth || 390 : 390;

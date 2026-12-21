@@ -83,6 +83,11 @@ export function closeBottomSheet(id: string): void {
       lastFocusedEl.focus();
     }
     lastFocusedEl = null;
+    setTimeout(() => {
+      if (sheetStack.length === 0) {
+        (window as unknown as { resumeActiveReelIfVisible?: () => void }).resumeActiveReelIfVisible?.();
+      }
+    }, 240);
   }
 }
 

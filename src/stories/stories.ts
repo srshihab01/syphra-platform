@@ -23,6 +23,7 @@ import type {
   StoryTextOverlay,
   UserProfile,
 } from '../types/models';
+import { sanitizeCacheableImageUrl } from '../utils/appCache';
 import { readMediaDurationSec, uploadMediaFile } from '../utils/media';
 import { requireOnline, runLockedAction } from '../utils/network';
 import {
@@ -114,6 +115,7 @@ export const STORY_SWIPE_OPEN_RATIO = 0.6;
 export const STORY_SWIPE_CLOSE_RATIO = 0.4;
 let lastStoriesLoadedAt = 0;
 let storiesLoadToken = 0;
+let inFlightStoriesPromise: Promise<void> | null = null;
 let storySlideToken = 0;
 let storyInsightsToken = 0;
 let activeInsightsTab: 'views' | 'reactions' = 'views';
@@ -348,7 +350,7 @@ function preloadStoryAsset(story?: StoryRecord | null): void {
 }
 
 const STORIES_SNAPSHOT_STORAGE_KEY = 'syphra_stories_cache_v2';
-const STORIES_SNAPSHOT_MAX_AGE_MS = 10 * 60_000;
+const STORIES_SNAPSHOT_MAX_AGE_MS = 24 * 60 * 60_000;
 
 function readStoriesSnapshot(myUid: string): StoryChainUser[] | null {
   try {
@@ -381,7 +383,7 @@ function writeStoriesSnapshot(myUid: string, items: StoryChainUser[]): void {
         phone: '',
         email: '',
         bio: '',
-        pfp: entry.user.pfp && entry.user.pfp.length < 1800 ? entry.user.pfp : '',
+        pfp: sanitizeCacheableImageUrl(entry.user.pfp),
         joined: entry.user.joined,
         isVerified: entry.user.isVerified,
       },
@@ -461,9 +463,9 @@ function renderExpandedStoryBubbles(chain: StoryChainUser[], myUid: string): voi
     : `class="relative w-14 h-14 rounded-full p-0 border-2 border-dashed border-zinc-400/60 dark:border-zinc-600"`;
 
   const myBubbleHtml = `
-    <div class="flex flex-col items-center gap-1 shrink-0 w-16 cursor-pointer" onclick="${myEntry ? 'openMyStoryChain()' : "promptStoragePermission('story')"}">
+    <div data-my-story-bubble="true" class="flex flex-col items-center gap-1 shrink-0 w-16 cursor-pointer" onclick="${myEntry ? 'openMyStoryChain()' : "promptStoragePermission('story')"}">
       <div ${myRingMarkup}>
-        <img src="${escapeHtml(myAvatar)}" alt="" class="w-full h-full rounded-full object-cover border-2 border-[var(--sy-bg)] bg-zinc-900">
+        <img data-my-story-avatar="true" src="${escapeHtml(myAvatar)}" alt="" class="w-full h-full rounded-full object-cover border-2 border-[var(--sy-bg)] bg-zinc-900">
         <span onclick="event.stopPropagation(); promptStoragePermission('story')" class="absolute -bottom-0.5 -right-0.5 w-5 h-5 rounded-full bg-blue-600 text-white text-[10px] flex items-center justify-center border-2 border-[var(--sy-bg)]"><i class="fas fa-plus"></i></span>
       </div>
       <span class="text-[10px] font-bold truncate w-full text-center">My Story</span>
@@ -519,8 +521,21 @@ export function toggleStoriesExpand(expand: boolean): void {
   }
 
   if (expand) {
+    const myUid = appState.myData?.uid;
+    const expandedList = document.getElementById('chats-stories-expanded-list');
+    if (myUid && expandedList && !expandedList.querySelector('[data-my-story-bubble]')) {
+      renderExpandedStoryBubbles(appState.allUsersStoriesChain, myUid);
+    }
     expanded.classList.remove('is-collapsed');
     expanded.classList.add('is-expanded');
+    if (
+      myUid &&
+      rtdb &&
+      (lastStoriesLoadedAt === 0 || Date.now() - lastStoriesLoadedAt > STORY_CACHE_TTL_MS) &&
+      !inFlightStoriesPromise
+    ) {
+      void loadStoriesBar();
+    }
   } else {
     expanded.classList.remove('is-expanded');
     expanded.classList.add('is-collapsed');
@@ -558,7 +573,7 @@ export function setupChatsStorySwipeGesture(): void {
   const applyDragProgress = (progress: number) => {
     const p = Math.max(0, Math.min(1, progress));
     expanded.style.transition = 'none';
-    expanded.style.maxHeight = `${Math.round(p * 104)}px`;
+    expanded.style.maxHeight = `${Math.round(p * 116)}px`;
     expanded.style.opacity = String(p);
     expanded.style.transform = `translateY(${Math.round((p - 1) * 8)}px) scaleY(${0.94 + 0.06 * p})`;
 
@@ -599,6 +614,11 @@ export function setupChatsStorySwipeGesture(): void {
 
     if (draggingDirection === 'down' && dy > 0) {
       if (ev?.cancelable) ev.preventDefault();
+      const myUid = appState.myData?.uid;
+      const expandedList = document.getElementById('chats-stories-expanded-list');
+      if (myUid && expandedList && !expandedList.querySelector('[data-my-story-bubble]')) {
+        renderExpandedStoryBubbles(appState.allUsersStoriesChain, myUid);
+      }
       chatsList.scrollTop = 0;
       applyDragProgress(dy / STORY_SWIPE_TRAVEL_PX);
     } else if (draggingDirection === 'up' && dy < 0) {
@@ -702,23 +722,63 @@ export async function loadStoriesBar(forceRefresh = false): Promise<void> {
     return;
   }
 
-  // Stage 0: Paint cached priority story circles instantly at 0ms while RTDB loads
-  if (!forceRefresh && appState.allUsersStoriesChain.length === 0) {
-    const snapCache = readStoriesSnapshot(myUid);
+  // Stage 0: Always paint My Story + any cached story circles instantly at 0ms while RTDB loads
+  if (appState.allUsersStoriesChain.length > 0) {
+    renderCompactStoryCircles(appState.allUsersStoriesChain, myUid);
+    renderExpandedStoryBubbles(appState.allUsersStoriesChain, myUid);
+  } else {
+    const snapCache = !forceRefresh ? readStoriesSnapshot(myUid) : null;
     if (snapCache && snapCache.length > 0) {
+      appState.allUsersStoriesChain = snapCache;
       renderCompactStoryCircles(snapCache, myUid);
       renderExpandedStoryBubbles(snapCache, myUid);
+    } else {
+      renderExpandedStoryBubbles([], myUid);
     }
+  }
+
+  if (!rtdb) {
+    return;
+  }
+
+  // Share an in-flight load started alongside Home feed so switching tabs never cancels it
+  if (!forceRefresh && inFlightStoriesPromise) {
+    return inFlightStoriesPromise;
   }
 
   const currentToken = ++storiesLoadToken;
 
+  const task = (async () => {
   try {
+    const storiesSnapPromise = new Promise<Awaited<ReturnType<typeof get>> | null>((resolve) => {
+      const timer = setTimeout(() => {
+        console.warn('loadStoriesBar timeout after 8000ms');
+        resolve(null);
+      }, 8000);
+      get(ref(rtdb, 'stories'))
+        .then((res) => {
+          clearTimeout(timer);
+          resolve(res);
+        })
+        .catch((err) => {
+          clearTimeout(timer);
+          console.warn('loadStoriesBar error:', err);
+          resolve(null);
+        });
+    });
     const [snap, access] = await Promise.all([
-      get(ref(rtdb, 'stories')),
-      fetchStoryAccessSets(myUid),
+      storiesSnapPromise,
+      fetchStoryAccessSets(myUid).catch(() => ({
+        contactUidSet: new Set<string>(),
+        followingUidSet: new Set<string>(appState.followingUidSet),
+        blockedUidSet: getMyBlockedUidSet(),
+      })),
     ]);
     if (currentToken !== storiesLoadToken) return;
+    if (!snap) {
+      renderExpandedStoryBubbles(appState.allUsersStoriesChain, myUid);
+      return;
+    }
 
     const rawStories = (snap.exists() ? snap.val() : {}) as Record<
       string,
@@ -744,25 +804,11 @@ export async function loadStoriesBar(forceRefresh = false): Promise<void> {
       candidateUids.push(uid);
     }
 
-    // Check reverse blocks (owner blocked me) only for eligible contact/follow story owners
+    // Reverse-block checks run non-blocking in the background after Phase 1 paint
     const otherCandidateUids = candidateUids.filter((uid) => uid !== myUid);
-    const reverseBlockedSet = new Set<string>();
-    if (otherCandidateUids.length > 0) {
-      const checks = await Promise.allSettled(
-        otherCandidateUids.map((ownerUid) => get(ref(rtdb, `blocks/${ownerUid}/${myUid}`))),
-      );
-      checks.forEach((res, idx) => {
-        if (res.status === 'fulfilled' && res.value.exists()) {
-          reverseBlockedSet.add(otherCandidateUids[idx]);
-        }
-      });
-    }
-    if (currentToken !== storiesLoadToken) return;
-
     const nextRingStateMap = new Map<string, 'unseen' | 'seen'>();
 
     for (const uid of candidateUids) {
-      if (reverseBlockedSet.has(uid)) continue;
       const storiesObj = rawStories[uid];
       if (!storiesObj || typeof storiesObj !== 'object') continue;
       const valid: Array<[string, StoryRecord]> = [];
@@ -838,25 +884,23 @@ export async function loadStoriesBar(forceRefresh = false): Promise<void> {
       if (stories.length === 0) return null;
       const syncHit =
         appState.myData?.uid === uid ? appState.myData : appState.usersCache.get(uid) || null;
-      const resolved = syncHit || (await getCachedUserProfile(uid));
-      const userProfile: UserProfile = resolved || {
-        uid,
-        name: 'Syphra User',
-        username: uid.slice(0, 6),
-        phone: '',
-        email: '',
-        bio: '',
-        pfp: buildAvatarFallback('Syphra User'),
-        joined: now,
-      };
-      return { uid, user: userProfile, stories };
+      const needsFreshAvatar = Boolean(syncHit && !sanitizeCacheableImageUrl(syncHit.pfp));
+      const fetched = !syncHit || needsFreshAvatar ? await getCachedUserProfile(uid) : null;
+      const resolved = fetched
+        ? { ...syncHit, ...fetched, pfp: sanitizeCacheableImageUrl(fetched.pfp) || syncHit?.pfp || '' }
+        : syncHit;
+      const cleanName = (resolved?.name || '').trim();
+      if (!resolved || !cleanName || ['syphra user', 'user', 'none', 'null', 'undefined'].includes(cleanName.toLowerCase())) {
+        return null;
+      }
+      return { uid, user: resolved, stories };
     };
 
     // Phase 1: Load priority first 3 stories concurrently & render immediately + prewarm first slide images
     const priorityEntries = (await Promise.all(priorityUids.map((uid) => resolveChainUser(uid)))).filter(
       (x): x is StoryChainUser => Boolean(x),
     );
-    if (currentToken !== storiesLoadToken) return;
+    if (currentToken !== storiesLoadToken && appState.allUsersStoriesChain.length > 0) return;
 
     appState.allUsersStoriesChain = priorityEntries;
     lastStoriesLoadedAt = Date.now();
@@ -865,6 +909,29 @@ export async function loadStoriesBar(forceRefresh = false): Promise<void> {
     syncStoryAvatarRings();
     writeStoriesSnapshot(myUid, priorityEntries);
     priorityEntries.forEach((entry) => preloadStoryAsset(entry.stories[0]?.[1]));
+
+    // Background reverse-block check: prune any owner who blocked me without delaying initial paint
+    if (otherCandidateUids.length > 0) {
+      void Promise.allSettled(
+        otherCandidateUids.map((ownerUid) => get(ref(rtdb, `blocks/${ownerUid}/${myUid}`))),
+      ).then((checks) => {
+        if (currentToken !== storiesLoadToken) return;
+        const blocked = new Set<string>();
+        checks.forEach((res, idx) => {
+          if (res.status === 'fulfilled' && res.value.exists()) {
+            blocked.add(otherCandidateUids[idx]);
+          }
+        });
+        if (blocked.size === 0) return;
+        const filtered = appState.allUsersStoriesChain.filter((entry) => !blocked.has(entry.uid));
+        if (filtered.length !== appState.allUsersStoriesChain.length) {
+          appState.allUsersStoriesChain = filtered;
+          renderCompactStoryCircles(filtered, myUid);
+          renderExpandedStoryBubbles(filtered, myUid);
+          writeStoriesSnapshot(myUid, filtered);
+        }
+      });
+    }
 
     // Phase 2: Gently hydrate remaining story users in small non-blocking batches
     if (remainingUids.length > 0) {
@@ -900,7 +967,16 @@ export async function loadStoriesBar(forceRefresh = false): Promise<void> {
     }
   } catch (err) {
     console.warn('Failed to load stories bar:', err);
+    renderExpandedStoryBubbles(appState.allUsersStoriesChain, myUid);
+  } finally {
+    if (currentToken === storiesLoadToken) {
+      inFlightStoriesPromise = null;
+    }
   }
+  })();
+
+  inFlightStoriesPromise = task;
+  return task;
 }
 
 export function openMyStoryChain(subIdx = 0): void {
@@ -1038,26 +1114,19 @@ export async function openStoryByTarget(ownerUid: string, storyId?: string): Pro
             appState.myData?.uid === ownerUid
               ? appState.myData
               : appState.usersCache.get(ownerUid) || (await getCachedUserProfile(ownerUid));
-          const userProfile: UserProfile = resolved || {
-            uid: ownerUid,
-            name: 'Syphra User',
-            username: ownerUid.slice(0, 6),
-            phone: '',
-            email: '',
-            bio: '',
-            pfp: buildAvatarFallback('Syphra User'),
-            joined: now,
-          };
-          const nextEntry: StoryChainUser = { uid: ownerUid, user: userProfile, stories: valid };
-          if (chainIdx >= 0) {
-            appState.allUsersStoriesChain[chainIdx] = nextEntry;
-          } else {
-            appState.allUsersStoriesChain.push(nextEntry);
-            chainIdx = appState.allUsersStoriesChain.length - 1;
-          }
-          if (myUid) {
-            updateStoryRingState(ownerUid, computeOwnerRingState(myUid, ownerUid, valid));
-            syncStoryAvatarRings();
+          const cleanName = (resolved?.name || '').trim();
+          if (resolved && cleanName && !['syphra user', 'user', 'none', 'null', 'undefined'].includes(cleanName.toLowerCase())) {
+            const nextEntry: StoryChainUser = { uid: ownerUid, user: resolved, stories: valid };
+            if (chainIdx >= 0) {
+              appState.allUsersStoriesChain[chainIdx] = nextEntry;
+            } else {
+              appState.allUsersStoriesChain.push(nextEntry);
+              chainIdx = appState.allUsersStoriesChain.length - 1;
+            }
+            if (myUid) {
+              updateStoryRingState(ownerUid, computeOwnerRingState(myUid, ownerUid, valid));
+              syncStoryAvatarRings();
+            }
           }
         }
       }
@@ -1463,20 +1532,23 @@ async function renderStoryInsightsList(): Promise<void> {
     listEl.innerHTML = cachedInsightsViewerIds
       .map((uid, idx) => {
         const user = profiles[idx];
-        const name = user?.name || 'Syphra User';
+        const name = (user?.name || '').trim();
+        if (!name || ['syphra user', 'user', 'none', 'null', 'undefined'].includes(name.toLowerCase())) return '';
         const avatar = sanitizeUrl(user?.pfp, buildAvatarFallback(name));
+        const uname = (user?.username || '').trim();
         return `
           <button type="button" onclick="closeBottomSheet('sheet-story-insights'); closeStoryView(); viewUserProfile('${escapeHtml(uid)}')" class="w-full p-2.5 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] flex items-center justify-between gap-2 text-left">
             <div class="flex items-center gap-2.5 min-w-0">
               <img src="${escapeHtml(avatar)}" alt="" class="w-9 h-9 rounded-full object-cover">
               <div class="min-w-0">
                 <p class="text-xs font-bold truncate">${escapeHtml(name)}</p>
-                <p class="text-[10px] text-[var(--sy-text-muted)] truncate">@${escapeHtml(user?.username || uid.slice(0, 6))}</p>
+                ${uname ? `<p class="text-[10px] text-[var(--sy-text-muted)] truncate">@${escapeHtml(uname)}</p>` : ''}
               </div>
             </div>
             <i class="far fa-eye text-xs text-sky-400"></i>
           </button>`;
       })
+      .filter(Boolean)
       .join('');
     return;
   }
@@ -1490,20 +1562,23 @@ async function renderStoryInsightsList(): Promise<void> {
   listEl.innerHTML = cachedInsightsReactions
     .map(([uid, emoji], idx) => {
       const user = profiles[idx];
-      const name = user?.name || 'Syphra User';
+      const name = (user?.name || '').trim();
+      if (!name || ['syphra user', 'user', 'none', 'null', 'undefined'].includes(name.toLowerCase())) return '';
       const avatar = sanitizeUrl(user?.pfp, buildAvatarFallback(name));
+      const uname = (user?.username || '').trim();
       return `
         <button type="button" onclick="closeBottomSheet('sheet-story-insights'); closeStoryView(); viewUserProfile('${escapeHtml(uid)}')" class="w-full p-2.5 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] flex items-center justify-between gap-2 text-left">
           <div class="flex items-center gap-2.5 min-w-0">
             <img src="${escapeHtml(avatar)}" alt="" class="w-9 h-9 rounded-full object-cover">
             <div class="min-w-0">
               <p class="text-xs font-bold truncate">${escapeHtml(name)}</p>
-              <p class="text-[10px] text-[var(--sy-text-muted)] truncate">@${escapeHtml(user?.username || uid.slice(0, 6))}</p>
+              ${uname ? `<p class="text-[10px] text-[var(--sy-text-muted)] truncate">@${escapeHtml(uname)}</p>` : ''}
             </div>
           </div>
           <span class="text-lg">${escapeHtml(emoji)}</span>
         </button>`;
     })
+    .filter(Boolean)
     .join('');
 }
 
@@ -1625,15 +1700,20 @@ export async function reactToStory(emoji: string): Promise<void> {
   toggleStoryReactionTray(false);
 
   if (rtdb) {
-    await set(ref(rtdb, `stories/${ownerUid}/${storyId}/reactions/${myUid}`), emoji);
-    if (ownerUid !== myUid) {
-      void pushAppNotification({
-        recipientUid: ownerUid,
-        type: 'reaction',
-        title: 'Story Reaction',
-        body: `${appState.myData?.name || 'Someone'} reacted ${emoji} to your story.`,
-        targetId: `story:${ownerUid}:${storyId}`,
-      });
+    try {
+      await set(ref(rtdb, `stories/${ownerUid}/${storyId}/reactions/${myUid}`), emoji);
+      if (ownerUid !== myUid) {
+        void pushAppNotification({
+          recipientUid: ownerUid,
+          type: 'reaction',
+          title: 'Story Reaction',
+          body: `${appState.myData?.name || 'Someone'} reacted ${emoji} to your story.`,
+          targetId: `story:${ownerUid}:${storyId}`,
+        });
+      }
+    } catch (err) {
+      console.warn('[RTDB denied] reactToStory:', err);
+      showToast('Unable to react to this story right now.', 'error');
     }
   }
 }
@@ -1677,7 +1757,7 @@ export async function sendStoryPrivateReply(): Promise<void> {
 
       await Promise.all([
         update(ref(rtdb, `user_chats/${myUser.uid}/${ownerUid}`), {
-          name: chainUser?.user.name || 'Syphra User',
+          name: chainUser?.user.name || '',
           pfp: chainUser?.user.pfp || '',
           lastMsg: `Replied to story: ${text}`,
           time: now,
@@ -1769,7 +1849,7 @@ export async function openStoryShareSheet(): Promise<void> {
     listEl.querySelectorAll<HTMLButtonElement>('[data-story-share-target]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const targetId = btn.dataset.storyShareTarget;
-        const targetName = btn.dataset.storyShareName || 'Syphra User';
+        const targetName = btn.dataset.storyShareName || '';
         const targetPfp = btn.dataset.storySharePfp || '';
         if (!targetId || !appState.myData) return;
 
@@ -2813,8 +2893,9 @@ export async function shareStoryFromCreator(): Promise<void> {
   const snapMusicTitle = pendingStoryAudioTitle;
   const caption = snapTextOverlay?.text || '';
 
-  // Close story creator immediately and upload silently in background
+  // Close story creator immediately and show clear lifecycle toast
   closeStoryCreator();
+  showToast('Posting Story...', 'loading', { durationMs: 30_000 });
 
   void runLockedAction('story:publish', async () => {
     const moderationFramesPromise = extractModerationFrames(fileToUpload, kind);
@@ -2873,7 +2954,7 @@ export async function shareStoryFromCreator(): Promise<void> {
       });
 
       invalidateStoriesCache();
-      showToast('Story published!', 'success');
+      showToast('Story posted!', 'success');
       void pushAppNotification({
         recipientUid: uid,
         type: 'system',

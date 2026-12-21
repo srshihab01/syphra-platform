@@ -34,6 +34,8 @@ export interface UserProfile {
   coverPhoto?: string;
   followingVisibility?: ProfileVisibility;
   postsVisibility?: ProfileVisibility;
+  phoneVisibility?: ProfileVisibility;
+  emailVisibility?: ProfileVisibility;
   joined: number;
   usernameChangedAt?: number;
   phoneChangedAt?: number;
@@ -67,17 +69,6 @@ export interface FeatureLimitsConfig {
   story_disabled?: boolean;
 }
 
-export interface PostPollOption {
-  id: string;
-  text: string;
-  votes?: Record<string, boolean>;
-}
-
-export interface PostPollData {
-  question: string;
-  options: PostPollOption[];
-}
-
 export interface PostReelAudio {
   id: string;
   title: string;
@@ -100,7 +91,6 @@ export interface PostRecord {
   visibility?: ProfileVisibility;
   feeling?: string;
   location?: string;
-  poll?: PostPollData | null;
   reelAudio?: PostReelAudio | null;
   authorName?: string;
   authorUsername?: string;
@@ -184,6 +174,10 @@ export interface ChatMessage {
   key?: string;
   sender: string;
   text: string;
+  type?: 'text' | 'call_log';
+  callStatus?: 'missed' | 'ended' | 'declined';
+  callMode?: 'audio' | 'video';
+  callDurationSec?: number;
   mediaUrl?: string | null;
   mediaType?: 'image' | 'video' | 'audio' | null;
   time: number;

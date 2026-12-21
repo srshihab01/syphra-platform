@@ -19,6 +19,23 @@ import {
   togglePasswordVisibility,
 } from '../auth/auth';
 import {
+  bindProfileTabLongPress,
+  closeAccountsSubPage,
+  closeProfileAccountPopover,
+  hideAddAccountForm,
+  openAccountsSubPage,
+  openProfileAccountPopover,
+  promptSwitchAccount,
+  registerCurrentAccountInSwitcher,
+  removeSavedAccount,
+  renderAccountSubPageAccounts,
+  renderSettingsTopAccounts,
+  showAddAccountForm,
+  submitAddOrSwitchAccount,
+  syncSavedAccountsBadge,
+} from '../auth/accounts';
+import {
+  callBackUser,
   cleanupCallState,
   declineCall,
   endCall,
@@ -32,6 +49,13 @@ import {
   toggleCallSpeaker,
   toggleScreenShare,
 } from '../calls/calls';
+import {
+  applyChatBubbleThemeToDocument,
+  closeChatBubbleThemePage,
+  openChatBubbleThemePage,
+  saveSelectedChatBubbleTheme,
+  selectPreviewBubbleTheme,
+} from '../chat/bubbleThemes';
 import {
   clearAllConversations,
   clearMessagesFromChatConversationOptions,
@@ -56,6 +80,8 @@ import {
   openChat,
   openChatConversationOptions,
   openChatMediaFullview,
+  openFullscreenVideoPreview,
+  openPhotoGalleryPreview,
   openChatThemeModal,
   openForwardMessageSheet,
   openInfoFromChatConversationOptions,
@@ -97,6 +123,8 @@ import {
   openGroupMemberListModal,
   openGroupOwnerBlueTickModal,
   openGroupProfile,
+  closeMyGroupsSheet,
+  openMyGroupsSheet,
   openGroupSettingsPage,
   performGroupUserSearch,
   removeGroupMember,
@@ -127,17 +155,17 @@ import {
 } from '../notifications/notifications';
 import { openInfoPage, openReportPage, openSupportPage, submitSupportTicket, submitUserReport } from '../pages/subpages';
 import {
-  addCreatePostPollOption,
   clearCreatePostFeeling,
   clearCreatePostLocation,
   clearCreatePostMedia,
-  clearCreatePostPoll,
   closeCreatePostPage,
   configurePostsHooks,
   copyCurrentShareLink,
   deletePostComment,
   deleteCurrentPost,
   editCurrentPostCaption,
+  hasLoadedFeedSuccessfully,
+  hydratePersistentUsersCache,
   insertPostEmoji,
   loadHomeFeed,
   openPostDetail,
@@ -148,7 +176,6 @@ import {
   openSharePostSheet,
   pauseAllFeedVideos,
   removeCreatePostPhotoAt,
-  removeCreatePostPollOption,
   selectCreatePostFeeling,
   selectCreatePostLocation,
   selectCreatePostPrivacy,
@@ -206,6 +233,7 @@ import {
   loadReelsFeed,
   openReelFromHomeShelf,
   openReelOptionsSheet,
+  resumeActiveReelIfVisible,
   setReelAudioLanguage,
   setReelPlaybackSpeed,
   setReelQuality,
@@ -226,6 +254,7 @@ import {
   openSecurityCenter,
   requireChatUnlock,
   revokeOtherSessions,
+  revokeSingleSession,
   save2FASettings,
   saveSecureSettings,
   submit2FAVerification,
@@ -238,8 +267,11 @@ import {
 import {
   clearLocalAppCache,
   closeSettingsSubPage,
+  cycleStorageAutoDownload,
+  cycleStorageUploadQuality,
   initSettingsCustomSelects,
   openFaqDoc,
+  toggleDataSaverMode,
   openNotificationsFromSettings,
   openPrivacyActions,
   openReportFromSettings,
@@ -251,6 +283,7 @@ import {
   savePrivacyPreference,
   saveProfileVisibilitySetting,
   selectAppearanceTheme,
+  toggleAppearanceThemeSwitch,
   submitVerificationFromSubPage,
   syncTelegramSettingsOverview,
   toggleSelfDestructFromPrivacy,
@@ -430,9 +463,6 @@ function exposeWindowBridge(): void {
     clearCreatePostFeeling,
     selectCreatePostLocation,
     clearCreatePostLocation,
-    addCreatePostPollOption,
-    removeCreatePostPollOption,
-    clearCreatePostPoll,
     selectCreatePostReelAudio,
     submitUnifiedPost,
     openPostDetail,
@@ -455,9 +485,12 @@ function exposeWindowBridge(): void {
     createCollectionFromSettings,
     // Reels & Home Reels Shelf
     hideHomeReelsShelf,
+    loadHomeFeed,
+    loadReelsFeed,
     toggleHomeReelsShelfMenu,
     openReelFromHomeShelf,
     openReelOptionsSheet,
+    resumeActiveReelIfVisible,
     handleReelOptionAction,
     setReelPlaybackSpeed,
     setReelQuality,
@@ -497,6 +530,7 @@ function exposeWindowBridge(): void {
     clearStoryLocationTag,
     shareStoryFromCreator,
     // Chats
+    loadChatList,
     openChat,
     closeChat,
     sendMessage,
@@ -519,6 +553,8 @@ function exposeWindowBridge(): void {
     triggerThemeGallery,
     openAppMediaModal,
     closeAppMediaModal,
+    openFullscreenVideoPreview,
+    openPhotoGalleryPreview,
     openChatMediaFullview,
     toggleLocalChatsSearch,
     filterLocalChats,
@@ -542,6 +578,7 @@ function exposeWindowBridge(): void {
     leaveGroupFromChatConversationOptions,
     // Calls
     initiateCall,
+    callBackUser,
     declineCall,
     endCall,
     toggleCallMute,
@@ -550,6 +587,7 @@ function exposeWindowBridge(): void {
     toggleCallSpeaker,
     toggleScreenShare,
     handleCallScreenTap,
+    pauseAllFeedVideos,
     // Profile
     openMyUserProfile,
     closeUserProfileModal,
@@ -572,6 +610,8 @@ function exposeWindowBridge(): void {
     saveCroppedAvatarPhoto,
     // Groups
     openCreateGroupModal,
+    openMyGroupsSheet,
+    closeMyGroupsSheet,
     submitCreateGroup,
     openGroupProfile,
     closeGroupProfileModal,
@@ -616,10 +656,27 @@ function exposeWindowBridge(): void {
     logoutFrom2FA,
     openSecurityCenter,
     revokeOtherSessions,
+    revokeSingleSession,
     // Telegram Settings & Sub-Pages
     openSettingsSubPage,
     closeSettingsSubPage,
     selectAppearanceTheme,
+    toggleAppearanceThemeSwitch,
+    openChatBubbleThemePage,
+    closeChatBubbleThemePage,
+    selectPreviewBubbleTheme,
+    saveSelectedChatBubbleTheme,
+    openAccountsSubPage,
+    closeAccountsSubPage,
+    openProfileAccountPopover,
+    closeProfileAccountPopover,
+    renderSettingsTopAccounts,
+    renderAccountSubPageAccounts,
+    showAddAccountForm,
+    hideAddAccountForm,
+    promptSwitchAccount,
+    removeSavedAccount,
+    submitAddOrSwitchAccount,
     saveNotificationPreference,
     savePrivacyPreference,
     saveAppearancePreference,
@@ -628,6 +685,9 @@ function exposeWindowBridge(): void {
     toggleSelfDestructFromPrivacy,
     submitVerificationFromSubPage,
     clearLocalAppCache,
+    toggleDataSaverMode,
+    cycleStorageAutoDownload,
+    cycleStorageUploadQuality,
     openNotificationsFromSettings,
     openSupportFromSettings,
     openReportFromSettings,
@@ -727,15 +787,25 @@ function handleInitialDeepLinks(): void {
 
 export async function bootstrapSyphraApp(): Promise<void> {
   applyAppTheme(getSavedTheme());
+  applyChatBubbleThemeToDocument();
 
   const mountTarget = document.getElementById('app');
   if (mountTarget) {
     mountTarget.innerHTML = renderAppShellHtml();
   }
 
+  // Pause background videos/Reels when hidden; auto-resume active Reel when returning
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) pauseAllFeedVideos();
+      else resumeActiveReelIfVisible();
+    });
+  }
+
   exposeWindowBridge();
   initNetworkGuard();
   initBottomSheets();
+  bindProfileTabLongPress();
   initSettingsCustomSelects();
   setupNavigationInteractions();
   setupConnectivityBanner();
@@ -768,6 +838,7 @@ export async function bootstrapSyphraApp(): Promise<void> {
       syncTelegramSettingsOverview();
     },
     onPauseVideos: pauseAllFeedVideos,
+    onResumeReel: resumeActiveReelIfVisible,
     onCloseChat: closeChat,
     onCloseStory: closeStoryView,
     onCloseCreatePost: closeCreatePostPage,
@@ -785,15 +856,22 @@ export async function bootstrapSyphraApp(): Promise<void> {
 
   configureAuthHooks({
     onShowMain: () => {
-      // Stage 1 (Critical Path — instant Home + Stories first, minimum RTDB reads)
+      // Stage 0: Hydrate cached real user profiles synchronously so 0ms renders never show placeholders
+      hydratePersistentUsersCache();
+      if (appState.myData) {
+        registerCurrentAccountInSwitcher(appState.myData);
+      } else {
+        syncSavedAccountsBadge();
+      }
+      // Stage 1 (Critical Path — start Home, Stories, and Chats immediately in parallel)
       subscribeMyFollowsRealtime();
       initIncomingCallsListener();
       handleInitialDeepLinks();
+      loadChatList();
 
       void Promise.all([loadHomeFeed(), loadStoriesBar()]).finally(() => {
-        // Stage 2 (Deferred Idle): Warm Chats unread badges & saved collections without slowing Home/Stories
+        // Stage 2 (Deferred Idle): Warm saved collections & sync own author identity
         const warmSecondary = () => {
-          loadChatList();
           void syncSavedCollectionsFromServer();
           if (appState.myData) {
             void syncAuthorIdentityToOwnPosts(appState.myData);
@@ -810,6 +888,13 @@ export async function bootstrapSyphraApp(): Promise<void> {
         // Stage 3 (Lazy On-Demand): Profile & Reels load when the user actually taps Profile or Reels tab
         // (Reels reuses the cached Home feed snapshot so opening Reels costs zero extra posts reads.)
       });
+    },
+    onConnectionRecovered: () => {
+      if (!hasLoadedFeedSuccessfully()) {
+        void loadHomeFeed(true);
+      }
+      void loadStoriesBar(true);
+      loadChatList();
     },
     onRefreshChatList: () => loadChatList(),
   });
@@ -860,16 +945,17 @@ export async function bootstrapSyphraApp(): Promise<void> {
     onOpenGroupProfile: (gid) => openGroupProfile(gid),
   });
 
-  // Strict 3s initialization watchdog so the app loader never stalls
+  // 10s initialization watchdog so the app never gets stuck loading
   setTimeout(() => {
     if (!appState.hasInitializedSucceeded) {
       document.getElementById('loader-normal-container')?.classList.add('hidden');
       document.getElementById('loader-error-container')?.classList.remove('hidden');
     }
-  }, 3_000);
+  }, 10_000);
 
   try {
     await initFirebaseClient();
+    initNetworkGuard();
   } catch (err) {
     console.error('Failed to initialize Firebase client from /api/firebase-config:', err);
     const errMsgEl = document.getElementById('loader-error-message');

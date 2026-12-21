@@ -7,7 +7,7 @@ import {
   syncAllCustomSelectLabels,
 } from '../components/customSelect';
 import { showToast } from '../components/toast';
-import { rtdb } from '../firebase/client';
+import { auth, rtdb } from '../firebase/client';
 import { openNotificationsPage, pushAppNotification } from '../notifications/notifications';
 import { openInfoPage, openReportPage, openSupportPage } from '../pages/subpages';
 import { isHomeFollowButtonEnabled, syncHomeFollowButtonVisibility } from '../posts/posts';
@@ -18,7 +18,10 @@ import {
   openSecurityCenter,
 } from '../security/security';
 import { applyAppTheme, getElementCenter, getSavedTheme } from '../styles/theme';
-import type { ProfileVisibility } from '../types/models';
+import { syncBubbleThemeSettingsLabel } from '../chat/bubbleThemes';
+import { syncSavedAccountsBadge } from '../auth/accounts';
+import type { ProfileVisibility, ThemeMode } from '../types/models';
+import { clearAllAppCaches, writeMeCache } from '../utils/appCache';
 import { requireOnline, runLockedAction } from '../utils/network';
 
 export type SettingsSubPageId =
@@ -29,6 +32,7 @@ export type SettingsSubPageId =
   | 'screen-settings-appearance'
   | 'screen-settings-storage'
   | 'screen-settings-collections'
+  | 'screen-settings-accounts'
   | 'screen-settings-faq';
 
 export const SETTINGS_SUBPAGE_IDS: SettingsSubPageId[] = [
@@ -39,12 +43,13 @@ export const SETTINGS_SUBPAGE_IDS: SettingsSubPageId[] = [
   'screen-settings-appearance',
   'screen-settings-storage',
   'screen-settings-collections',
+  'screen-settings-accounts',
   'screen-settings-faq',
 ];
 
-export function syncTelegramSettingsOverview(): void {
+export function syncTelegramSettingsOverview(overrideTheme?: ThemeMode): void {
   const user = appState.myData;
-  const theme = getSavedTheme();
+  const theme = overrideTheme ?? getSavedTheme();
   const isInvisible = typeof localStorage !== 'undefined' && localStorage.getItem('statusInvisible') === 'true';
   const notifSounds = typeof localStorage === 'undefined' || localStorage.getItem('syphra_notif_sounds') !== 'false';
   const notifAlerts = typeof localStorage === 'undefined' || localStorage.getItem('syphra_notif_alerts') !== 'false';
@@ -62,8 +67,10 @@ export function syncTelegramSettingsOverview(): void {
     const accBio = document.getElementById('set-acc-bio');
     if (accName) accName.textContent = user.name || 'Not set';
     if (accUsername) accUsername.textContent = user.username ? `@${user.username}` : 'Not set';
-    if (accPhone) accPhone.textContent = user.phone || 'Not set';
-    if (accEmail) accEmail.textContent = user.email || 'Not set';
+    const resolvedPhone = (user.phone || auth?.currentUser?.phoneNumber || '').trim();
+    const resolvedEmail = (user.email || auth?.currentUser?.email || '').trim();
+    if (accPhone) accPhone.textContent = resolvedPhone || 'Not set';
+    if (accEmail) accEmail.textContent = resolvedEmail || 'Not set';
     if (accBio) accBio.textContent = user.bio || 'No bio added yet.';
   }
 
@@ -102,15 +109,21 @@ export function syncTelegramSettingsOverview(): void {
   const postsVisEl = document.getElementById('privacy-posts-visibility') as HTMLInputElement | null;
   if (postsVisEl) postsVisEl.value = user?.postsVisibility || 'public';
 
+  const phoneVisEl = document.getElementById('privacy-phone-visibility') as HTMLInputElement | null;
+  if (phoneVisEl) phoneVisEl.value = user?.phoneVisibility || 'private';
+
+  const emailVisEl = document.getElementById('privacy-email-visibility') as HTMLInputElement | null;
+  if (emailVisEl) emailVisEl.value = user?.emailVisibility || 'private';
+
   syncAllCustomSelectLabels();
 
-  // Highlight active theme card in Appearance sub-page
-  const darkBtn = document.getElementById('theme-card-dark');
-  const lightBtn = document.getElementById('theme-card-light');
-  darkBtn?.classList.toggle('border-blue-500', theme === 'dark');
-  darkBtn?.classList.toggle('bg-blue-600/10', theme === 'dark');
-  lightBtn?.classList.toggle('border-blue-500', theme === 'light');
-  lightBtn?.classList.toggle('bg-blue-600/10', theme === 'light');
+  // Sync mutually-exclusive Dark Mode / Light Mode toggle switches
+  const toggleDark = document.getElementById('toggle-theme-dark') as HTMLInputElement | null;
+  const toggleLight = document.getElementById('toggle-theme-light') as HTMLInputElement | null;
+  if (toggleDark) toggleDark.checked = theme === 'dark';
+  if (toggleLight) toggleLight.checked = theme === 'light';
+  syncBubbleThemeSettingsLabel();
+  syncSavedAccountsBadge();
 }
 
 export function initSettingsCustomSelects(): void {
@@ -119,6 +132,12 @@ export function initSettingsCustomSelects(): void {
   });
   registerCustomSelectHandler('privacy-posts-visibility', (value) => {
     void saveProfileVisibilitySetting('postsVisibility', value);
+  });
+  registerCustomSelectHandler('privacy-phone-visibility', (value) => {
+    void saveProfileVisibilitySetting('phoneVisibility', value);
+  });
+  registerCustomSelectHandler('privacy-email-visibility', (value) => {
+    void saveProfileVisibilitySetting('emailVisibility', value);
   });
 }
 
@@ -136,6 +155,36 @@ export function openSettingsSubPage(id: SettingsSubPageId): void {
     void refreshVerificationSubPageStatus();
   } else if (id === 'screen-settings-storage') {
     refreshStorageStats();
+  } else if (id === 'screen-settings-account') {
+    const user = appState.myData;
+    if (user?.uid && rtdb) {
+      void get(ref(rtdb, `users/${user.uid}`))
+        .then((snap) => {
+          if (!snap.exists()) return;
+          const raw = snap.val() as Record<string, unknown>;
+          const pick = (...vals: unknown[]) => {
+            for (const v of vals) {
+              if (typeof v === 'string' && v.trim()) return v.trim();
+            }
+            return '';
+          };
+          const phone = pick(raw.phone, raw.phoneNumber, raw.mobile, auth?.currentUser?.phoneNumber, user.phone);
+          const email = pick(raw.email, raw.userEmail, auth?.currentUser?.email, user.email);
+          const bio = pick(raw.bio, user.bio);
+          const name = pick(raw.name, user.name);
+          const username = pick(raw.username, user.username);
+          appState.myData = {
+            ...user,
+            name: name || user.name,
+            username: username || user.username,
+            bio,
+            phone,
+            email,
+          };
+          syncTelegramSettingsOverview();
+        })
+        .catch(() => undefined);
+    }
   }
 }
 
@@ -146,13 +195,20 @@ export function closeSettingsSubPage(id: SettingsSubPageId): void {
 
 export function selectAppearanceTheme(mode: 'dark' | 'light', ev?: Event): void {
   const target = ev?.currentTarget as HTMLElement | null;
-  const fallbackEl = document.getElementById(mode === 'dark' ? 'theme-card-dark' : 'theme-card-light');
+  const fallbackEl = document.getElementById(mode === 'dark' ? 'row-theme-dark' : 'row-theme-light');
   const origin =
     ev && 'clientX' in ev && typeof (ev as MouseEvent).clientX === 'number' && (ev as MouseEvent).clientX > 0
       ? { x: (ev as MouseEvent).clientX, y: (ev as MouseEvent).clientY }
       : getElementCenter(target || fallbackEl);
-  applyAppTheme(mode, { animate: true, origin });
-  syncTelegramSettingsOverview();
+  const applied = applyAppTheme(mode, { animate: true, origin });
+  syncTelegramSettingsOverview(applied);
+}
+
+export function toggleAppearanceThemeSwitch(mode: 'dark' | 'light', ev?: Event): void {
+  const checkbox = document.getElementById(mode === 'dark' ? 'toggle-theme-dark' : 'toggle-theme-light') as HTMLInputElement | null;
+  // Mutually exclusive: turning OFF the active mode switches straight to the opposite mode
+  const targetMode: 'dark' | 'light' = checkbox && !checkbox.checked ? (mode === 'dark' ? 'light' : 'dark') : mode;
+  selectAppearanceTheme(targetMode, ev);
 }
 
 export function saveNotificationPreference(key: 'syphra_notif_sounds' | 'syphra_notif_alerts', checkboxId: string): void {
@@ -206,13 +262,31 @@ export function savePrivacyPreference(
 }
 
 export async function saveProfileVisibilitySetting(
-  field: 'followingVisibility' | 'postsVisibility',
+  field: 'followingVisibility' | 'postsVisibility' | 'phoneVisibility' | 'emailVisibility',
   rawValue: string,
 ): Promise<void> {
   const user = appState.myData;
   if (!user) return;
-  const controlId = field === 'followingVisibility' ? 'privacy-following-visibility' : 'privacy-posts-visibility';
-  const prevValue: ProfileVisibility = user[field] || 'public';
+  const controlIdMap: Record<typeof field, string> = {
+    followingVisibility: 'privacy-following-visibility',
+    postsVisibility: 'privacy-posts-visibility',
+    phoneVisibility: 'privacy-phone-visibility',
+    emailVisibility: 'privacy-email-visibility',
+  };
+  const labelMap: Record<typeof field, string> = {
+    followingVisibility: 'Following list',
+    postsVisibility: 'Profile posts',
+    phoneVisibility: 'Mobile number',
+    emailVisibility: 'Email',
+  };
+  const defaultMap: Record<typeof field, ProfileVisibility> = {
+    followingVisibility: 'public',
+    postsVisibility: 'public',
+    phoneVisibility: 'private',
+    emailVisibility: 'private',
+  };
+  const controlId = controlIdMap[field];
+  const prevValue: ProfileVisibility = user[field] || defaultMap[field];
   const value: ProfileVisibility =
     rawValue === 'contacts' || rawValue === 'private' ? rawValue : 'public';
 
@@ -223,16 +297,14 @@ export async function saveProfileVisibilitySetting(
   if (prevValue === value) return;
 
   user[field] = value;
+  writeMeCache(user);
   try {
     await update(ref(rtdb, `users/${user.uid}`), { [field]: value });
-    showToast(
-      field === 'followingVisibility'
-        ? `Following list set to ${value}`
-        : `Profile posts set to ${value}`,
-      'success',
-    );
+    const displayVal = value === 'private' ? 'hidden' : value;
+    showToast(`${labelMap[field]} set to ${displayVal}`, 'success');
   } catch {
     user[field] = prevValue;
+    writeMeCache(user);
     setCustomSelectValue(controlId, prevValue);
     showToast('Failed to update privacy setting.', 'error');
   }
@@ -287,56 +359,143 @@ export async function submitVerificationFromSubPage(): Promise<void> {
   }
 
   await runLockedAction('settings:verify', async () => {
-    await push(ref(rtdb, 'blue_tick_requests'), {
-      uid: user.uid,
-      name: user.name,
-      username: user.username,
-      pfp: user.pfp,
-      reason,
-      status: 'pending',
-      time: Date.now(),
-    });
+    try {
+      await push(ref(rtdb, 'blue_tick_requests'), {
+        uid: user.uid,
+        name: user.name,
+        username: user.username,
+        pfp: user.pfp,
+        reason,
+        status: 'pending',
+        time: Date.now(),
+      });
 
-    if (input) input.value = '';
-    showToast('Blue Tick request submitted!', 'success');
-    void pushAppNotification({
-      recipientUid: user.uid,
-      type: 'verification',
-      title: 'Verification Request Submitted',
-      body: 'Your Blue Tick verification request is now under review.',
-      targetId: user.uid,
-    });
-    await refreshVerificationSubPageStatus();
+      if (input) input.value = '';
+      showToast('Blue Tick request submitted!', 'success');
+      void pushAppNotification({
+        recipientUid: user.uid,
+        type: 'verification',
+        title: 'Verification Request Submitted',
+        body: 'Your Blue Tick verification request is now under review.',
+        targetId: user.uid,
+      });
+      await refreshVerificationSubPageStatus();
+    } catch (err) {
+      console.warn('[RTDB denied] submitVerificationFromSubPage:', err);
+      showToast('Unable to submit verification request right now.', 'error');
+    }
   });
 }
 
+const STORAGE_AUTO_DOWNLOAD_KEY = 'syphra_auto_download_rule';
+const STORAGE_UPLOAD_QUALITY_KEY = 'syphra_upload_quality';
+
+const AUTO_DOWNLOAD_RULES = ['Wi-Fi Only', 'Always', 'Never'] as const;
+const UPLOAD_QUALITY_MODES = ['HD Quality', 'Standard', 'Data Saver'] as const;
+
+export function syncStorageControlsUi(): void {
+  const dataSaver = typeof localStorage !== 'undefined' && localStorage.getItem('syphra_data_saver') === 'true';
+  const toggleEl = document.getElementById('storage-data-saver-toggle') as HTMLInputElement | null;
+  if (toggleEl) toggleEl.checked = dataSaver;
+
+  const autoRule = (typeof localStorage !== 'undefined' && localStorage.getItem(STORAGE_AUTO_DOWNLOAD_KEY)) || 'Wi-Fi Only';
+  const autoEl = document.getElementById('storage-auto-download-label');
+  if (autoEl) autoEl.textContent = autoRule;
+
+  const quality = (typeof localStorage !== 'undefined' && localStorage.getItem(STORAGE_UPLOAD_QUALITY_KEY)) || 'HD Quality';
+  const qualityEl = document.getElementById('storage-upload-quality-label');
+  if (qualityEl) qualityEl.textContent = quality;
+}
+
+export function toggleDataSaverMode(): void {
+  const el = document.getElementById('storage-data-saver-toggle') as HTMLInputElement | null;
+  const enabled = Boolean(el?.checked);
+  if (typeof localStorage !== 'undefined') {
+    localStorage.setItem('syphra_data_saver', enabled ? 'true' : 'false');
+  }
+  const privacyToggle = document.getElementById('toggle-data-saver') as HTMLInputElement | null;
+  if (privacyToggle) privacyToggle.checked = enabled;
+  showToast(enabled ? 'Data Saver Mode enabled' : 'Data Saver Mode disabled', 'success');
+}
+
+export function cycleStorageAutoDownload(): void {
+  const current = (typeof localStorage !== 'undefined' && localStorage.getItem(STORAGE_AUTO_DOWNLOAD_KEY)) || 'Wi-Fi Only';
+  const idx = AUTO_DOWNLOAD_RULES.indexOf(current as (typeof AUTO_DOWNLOAD_RULES)[number]);
+  const next = AUTO_DOWNLOAD_RULES[(idx + 1) % AUTO_DOWNLOAD_RULES.length];
+  if (typeof localStorage !== 'undefined') {
+    localStorage.setItem(STORAGE_AUTO_DOWNLOAD_KEY, next);
+  }
+  syncStorageControlsUi();
+  showToast(`Auto-download set to ${next}`, 'info');
+}
+
+export function cycleStorageUploadQuality(): void {
+  const current = (typeof localStorage !== 'undefined' && localStorage.getItem(STORAGE_UPLOAD_QUALITY_KEY)) || 'HD Quality';
+  const idx = UPLOAD_QUALITY_MODES.indexOf(current as (typeof UPLOAD_QUALITY_MODES)[number]);
+  const next = UPLOAD_QUALITY_MODES[(idx + 1) % UPLOAD_QUALITY_MODES.length];
+  if (typeof localStorage !== 'undefined') {
+    localStorage.setItem(STORAGE_UPLOAD_QUALITY_KEY, next);
+  }
+  syncStorageControlsUi();
+  showToast(`Upload quality set to ${next}`, 'info');
+}
+
 function refreshStorageStats(): void {
-  const cacheEl = document.getElementById('storage-cache-summary');
-  if (!cacheEl) return;
+  syncStorageControlsUi();
+  const totalEl = document.getElementById('storage-total-kb');
+  const entriesEl = document.getElementById('storage-profile-entries');
+  const photosKbEl = document.getElementById('storage-photos-kb');
+  const chatKbEl = document.getElementById('storage-chat-kb');
+  const barPhotos = document.getElementById('storage-bar-photos');
+  const barChat = document.getElementById('storage-bar-chat');
+  const legacySummaryEl = document.getElementById('storage-cache-summary');
+
   try {
-    let bytes = 0;
+    let mediaBytes = 0;
+    let otherBytes = 0;
     for (let i = 0; i < localStorage.length; i += 1) {
       const k = localStorage.key(i) || '';
       const v = localStorage.getItem(k) || '';
-      bytes += k.length + v.length;
+      const size = (k.length + v.length) * 2;
+      if (k.includes('home_cache') || k.includes('reels_cache') || k.includes('stories_cache')) {
+        mediaBytes += size;
+      } else {
+        otherBytes += size;
+      }
     }
-    const kb = Math.max(1, Math.round((bytes * 2) / 1024));
-    cacheEl.textContent = `${kb} KB cached locally (${appState.usersCache.size} profile entries in memory)`;
+    const totalKb = Math.max(1, Math.round((mediaBytes + otherBytes) / 1024));
+    const photosKb = Math.max(mediaBytes > 0 ? 1 : 0, Math.round(mediaBytes / 1024));
+    const chatKb = Math.max(0, totalKb - photosKb);
+    const ratio = totalKb > 0 ? Math.min(92, Math.max(12, Math.round((photosKb / totalKb) * 100))) : 60;
+
+    if (totalEl) totalEl.textContent = `${totalKb} KB`;
+    if (entriesEl) entriesEl.textContent = `(${appState.usersCache.size} profile entries)`;
+    if (photosKbEl) photosKbEl.textContent = `${photosKb} KB`;
+    if (chatKbEl) chatKbEl.textContent = `${chatKb} KB`;
+    if (barPhotos) barPhotos.style.width = `${ratio}%`;
+    if (barChat) barChat.style.width = `${100 - ratio}%`;
+    if (legacySummaryEl) {
+      legacySummaryEl.textContent = `${totalKb} KB cached locally (${appState.usersCache.size} profile entries in memory)`;
+    }
   } catch {
-    cacheEl.textContent = `${appState.usersCache.size} profile entries in memory`;
+    if (entriesEl) entriesEl.textContent = `(${appState.usersCache.size} profile entries)`;
+    if (legacySummaryEl) {
+      legacySummaryEl.textContent = `${appState.usersCache.size} profile entries in memory`;
+    }
   }
 }
 
 export async function clearLocalAppCache(): Promise<void> {
   const ok = await openConfirmSheet({
     title: 'Clear Local Cache?',
-    message: 'Clears cached profiles and local UI preferences without signing you out.',
+    message: 'Clears cached profiles, feed snapshots, and media cache without signing you out.',
     confirmLabel: 'Clear Cache',
   });
   if (!ok) return;
 
   appState.usersCache.clear();
   appState.postsRegistry = {};
+  clearAllAppCaches();
   refreshStorageStats();
   showToast('Local cache cleared', 'success');
 }

@@ -8,14 +8,22 @@ import { syncDrawerProfileCard, switchTab } from '../navigation/navigation';
 import { syncGroupAvatarEverywhere } from '../groups/groups';
 import { pushAppNotification } from '../notifications/notifications';
 import { openReportPage } from '../pages/subpages';
+import { openFullscreenVideoPreview, openPhotoGalleryPreview } from '../chat/chat';
 import {
+  appendFeedCards,
   canViewerAccessPostVisibility,
   fetchActiveContactUidSet,
   getCachedUserProfile,
+  getEffectivePostViewCount,
+  isReelPost,
   openPostDetail,
+  pauseAllFeedVideos,
+  recordPostView,
   syncAuthorIdentityToOwnPosts,
   syncFollowStateAcrossUI,
+  type EnrichedFeedPost,
 } from '../posts/posts';
+import { deriveVideoThumbnailUrl, openReelFromHomeShelf } from '../reels/reels';
 import { syncTelegramSettingsOverview } from '../settings/settings';
 import { applyStoryRingToElement } from '../stories/storyRing';
 import type { PostRecord, ProfileVisibility, UserProfile } from '../types/models';
@@ -30,7 +38,14 @@ import {
   uploadMediaFile,
 } from '../utils/media';
 import { requireOnline, runLockedAction } from '../utils/network';
-import { buildAvatarFallback, escapeHtml, getVerifiedBadgeMarkup, linkifyText, sanitizeUrl } from '../utils/sanitize';
+import {
+  buildAvatarFallback,
+  escapeHtml,
+  getVerifiedBadgeMarkup,
+  linkifyText,
+  sanitizeUrl,
+} from '../utils/sanitize';
+import { writeMeCache } from '../utils/appCache';
 
 let profileViewToken = 0;
 let followsModalToken = 0;
@@ -64,30 +79,88 @@ export function loadMyProfile(): void {
   }
   if (usernameEl) usernameEl.textContent = `@${user.username}`;
   if (bioEl) bioEl.innerHTML = user.bio ? linkifyText(user.bio) : 'No bio added yet.';
-  if (phoneEl) phoneEl.textContent = user.phone || 'Not set';
-  if (emailEl) emailEl.textContent = user.email || 'Not set';
+  const phoneVis: ProfileVisibility = user.phoneVisibility || 'private';
+  const emailVis: ProfileVisibility = user.emailVisibility || 'private';
+  if (phoneEl) {
+    phoneEl.textContent = !user.phone
+      ? 'Not set'
+      : phoneVis === 'private'
+        ? 'Hidden'
+        : `${user.phone}${phoneVis === 'contacts' ? ' (Contacts)' : ''}`;
+  }
+  if (emailEl) {
+    emailEl.textContent = !user.email
+      ? 'Not set'
+      : emailVis === 'private'
+        ? 'Hidden'
+        : `${user.email}${emailVis === 'contacts' ? ' (Contacts)' : ''}`;
+  }
   if (imgEl) imgEl.src = safePfp;
   applyStoryRingToElement(document.getElementById('prof-img-ring'), user.uid, 'profile');
   const safeCover = sanitizeUrl(user.coverPhoto);
   applyCoverPhotoLayout('prof', safeCover);
   syncTelegramSettingsOverview();
 
+  // Self-heal missing profile avatar in case initial cache dropped an oversized/alias photo
+  if (!sanitizeUrl(user.pfp) && rtdb) {
+    void get(ref(rtdb, `users/${user.uid}`))
+      .then((snap) => {
+        if (!snap.exists()) return;
+        const raw = snap.val() as Record<string, unknown>;
+        const candidates = [
+          raw.pfp,
+          raw.photoURL,
+          raw.photoUrl,
+          raw.photo,
+          raw.avatar,
+          raw.avatarUrl,
+          raw.profilePic,
+          raw.profile_pic,
+          raw.profilePhoto,
+          raw.image,
+          raw.picture,
+        ];
+        const found = candidates.find((v): v is string => typeof v === 'string' && Boolean(sanitizeUrl(v)));
+        if (!found) return;
+        const clean = sanitizeUrl(found);
+        user.pfp = clean;
+        writeMeCache(user);
+        ['prof-img', 'home-small-pfp', 'nav-profile-img', 'drawer-profile-img'].forEach((elId) => {
+          const el = document.getElementById(elId) as HTMLImageElement | null;
+          if (el) el.src = clean;
+        });
+        document.querySelectorAll<HTMLImageElement>('img[data-my-story-avatar]').forEach((img) => {
+          img.src = clean;
+        });
+        syncTelegramSettingsOverview();
+      })
+      .catch(() => undefined);
+  }
+
   // Live followers / following counts
-  const unsubFollowing = onValue(ref(rtdb, `follows/${user.uid}`), (snap) => {
-    const count = snap.exists() ? Object.keys(snap.val() || {}).length : 0;
-    const el = document.getElementById('prof-following-count');
-    if (el) el.textContent = String(count);
-  });
+  const unsubFollowing = onValue(
+    ref(rtdb, `follows/${user.uid}`),
+    (snap) => {
+      const count = snap.exists() ? Object.keys(snap.val() || {}).length : 0;
+      const el = document.getElementById('prof-following-count');
+      if (el) el.textContent = String(count);
+    },
+    () => undefined,
+  );
   appState.listeners.register('profile:my-following', unsubFollowing);
 
-  const unsubFollowers = onValue(ref(rtdb, `followers/${user.uid}`), (snap) => {
-    const count = snap.exists() ? Object.keys(snap.val() || {}).length : 0;
-    const el = document.getElementById('prof-followers-count');
-    if (el) el.textContent = String(count);
-  });
+  const unsubFollowers = onValue(
+    ref(rtdb, `followers/${user.uid}`),
+    (snap) => {
+      const count = snap.exists() ? Object.keys(snap.val() || {}).length : 0;
+      const el = document.getElementById('prof-followers-count');
+      if (el) el.textContent = String(count);
+    },
+    () => undefined,
+  );
   appState.listeners.register('profile:my-followers', unsubFollowers);
 
-  void loadProfilePosts(user.uid, 'my-posts-grid', 'my-videos-grid', 'prof-posts-count', user);
+  void loadProfilePosts(user.uid, 'my', 'prof-posts-count', user);
 }
 
 export function canViewerAccessVisibility(params: {
@@ -115,16 +188,95 @@ async function checkIsProfileContact(myUid: string | undefined, ownerUid: string
   }
 }
 
+function formatProfileCompactCount(value: number): string {
+  const count = Math.max(0, Math.round(value || 0));
+  if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
+  if (count >= 1_000) return `${(count / 1_000).toFixed(1).replace(/\.0$/, '')}K`;
+  return String(count);
+}
+
+function formatProfileVideoDuration(secRaw: unknown): string {
+  const sec = Number(secRaw);
+  if (!Number.isFinite(sec) || sec <= 0) return '';
+  const total = Math.round(sec);
+  const mins = Math.floor(total / 60);
+  const rem = total % 60;
+  return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+}
+
+function hydrateProfileMediaCounts(
+  authorUid: string,
+  reelIds: string[],
+  videoIds: string[],
+): void {
+  if (!rtdb || !authorUid) return;
+  const viewIds = Array.from(new Set([...reelIds, ...videoIds]));
+  if (viewIds.length > 0) {
+    void Promise.allSettled(
+      viewIds.map(async (id) => {
+        const key = `${authorUid}_${id}`;
+        const snap = await get(ref(rtdb, `post_views/${key}`));
+        const serverCount = snap.exists() ? Object.keys(snap.val() || {}).length : 0;
+        const count = getEffectivePostViewCount(key, serverCount);
+        const formatted = formatProfileCompactCount(count);
+        document.querySelectorAll<HTMLElement>(`[data-prof-views="${key}"]`).forEach((el) => {
+          el.textContent = formatted;
+        });
+      }),
+    );
+  }
+  if (videoIds.length > 0) {
+    void Promise.allSettled(
+      Array.from(new Set(videoIds)).map(async (id) => {
+        const key = `${authorUid}_${id}`;
+        const snap = await get(ref(rtdb, `post_reactions/${key}`));
+        const count = snap.exists() ? Object.keys(snap.val() || {}).length : 0;
+        const formatted = formatProfileCompactCount(count);
+        document.querySelectorAll<HTMLElement>(`[data-prof-likes="${key}"]`).forEach((el) => {
+          el.textContent = formatted;
+        });
+      }),
+    );
+  }
+}
+
+let profileVideoObserver: IntersectionObserver | null = null;
+
+function observeProfileFeedVideos(container: HTMLElement): void {
+  if (typeof IntersectionObserver === 'undefined') return;
+  if (!profileVideoObserver) {
+    profileVideoObserver = new IntersectionObserver(
+      (entries) => {
+        entries.forEach((entry) => {
+          const video = entry.target as HTMLVideoElement;
+          if (entry.isIntersecting && entry.intersectionRatio >= 0.6) {
+            void video.play().catch(() => undefined);
+          } else {
+            video.pause();
+          }
+        });
+      },
+      { threshold: [0.3, 0.6] },
+    );
+  }
+  container.querySelectorAll<HTMLVideoElement>('video.sy-feed-video').forEach((vid) => {
+    profileVideoObserver?.observe(vid);
+  });
+}
+
 async function loadProfilePosts(
   uid: string,
-  photosGridId: string,
-  videosGridId: string,
+  prefix: 'my' | 'up',
   postsCountId: string,
   ownerProfile?: UserProfile | null,
   expectedViewToken?: number,
 ): Promise<void> {
-  const photosGrid = document.getElementById(photosGridId);
-  const videosGrid = document.getElementById(videosGridId);
+  const allFeedEl = document.getElementById(`${prefix}-all-posts-feed`);
+  const photosGrid = document.getElementById(`${prefix === 'my' ? 'my' : 'up'}-posts-grid`);
+  const reelsGrid = document.getElementById(`${prefix}-reels-grid`);
+  const reelsCountLabel = document.getElementById(`${prefix}-reels-count-label`);
+  const videosGrid = document.getElementById(`${prefix}-videos-grid`);
+  const videosCountLabel = document.getElementById(`${prefix}-videos-count-label`);
   const postsCountEl = document.getElementById(postsCountId);
   if (!photosGrid || !videosGrid) return;
 
@@ -155,12 +307,16 @@ async function loadProfilePosts(
         if (postsCountEl) postsCountEl.textContent = String(entries.length);
         const lockedMsg = postsVis === 'private' ? 'Posts are private.' : 'Posts are visible to contacts only.';
         const lockedMarkup = `
-          <div class="col-span-3 text-center text-slate-400 py-10 space-y-2">
+          <div class="col-span-3 text-center text-[var(--sy-text-muted)] py-10 space-y-2">
             <i class="fas fa-lock text-lg"></i>
             <p class="text-xs font-bold">${escapeHtml(lockedMsg)}</p>
           </div>`;
+        if (allFeedEl) allFeedEl.innerHTML = lockedMarkup;
         photosGrid.innerHTML = lockedMarkup;
+        if (reelsGrid) reelsGrid.innerHTML = lockedMarkup;
         videosGrid.innerHTML = lockedMarkup;
+        if (reelsCountLabel) reelsCountLabel.textContent = '0 reels';
+        if (videosCountLabel) videosCountLabel.textContent = '0 videos';
         return;
       }
     }
@@ -181,85 +337,232 @@ async function loadProfilePosts(
     if (postsCountEl) postsCountEl.textContent = String(visibleEntries.length);
 
     if (visibleEntries.length === 0) {
-      photosGrid.innerHTML = `<p class="col-span-3 text-center text-slate-400 text-xs py-8 font-semibold">No photos yet.</p>`;
-      videosGrid.innerHTML = `<p class="col-span-3 text-center text-slate-400 text-xs py-8 font-semibold">No videos yet.</p>`;
+      if (allFeedEl) {
+        allFeedEl.innerHTML = `<p class="text-center text-[var(--sy-text-muted)] text-xs py-10 font-semibold">No posts yet.</p>`;
+      }
+      photosGrid.innerHTML = `<p class="col-span-3 text-center text-[var(--sy-text-muted)] text-xs py-8 font-semibold">No photos yet.</p>`;
+      if (reelsGrid) {
+        reelsGrid.innerHTML = `<p class="col-span-3 text-center text-[var(--sy-text-muted)] text-xs py-8 font-semibold">No reels yet.</p>`;
+      }
+      if (reelsCountLabel) reelsCountLabel.textContent = '0 reels';
+      videosGrid.innerHTML = `<p class="text-center text-[var(--sy-text-muted)] text-xs py-8 font-semibold">No videos yet.</p>`;
+      if (videosCountLabel) videosCountLabel.textContent = '0 videos';
       return;
     }
 
-    const photos: Array<[string, Partial<PostRecord>]> = [];
+    const resolvedAuthor: UserProfile =
+      ownerProfile && ownerProfile.name
+        ? ownerProfile
+        : {
+            uid,
+            name: (appState.usersCache.get(uid)?.name || visibleEntries[0]?.[1]?.authorName || visibleEntries[0]?.[1]?.authorUsername || '').trim(),
+            username: (appState.usersCache.get(uid)?.username || visibleEntries[0]?.[1]?.authorUsername || uid.slice(0, 6)).trim(),
+            phone: '',
+            email: '',
+            bio: '',
+            pfp: (appState.usersCache.get(uid)?.pfp || visibleEntries[0]?.[1]?.authorPfp || '').trim(),
+            joined: Date.now(),
+            isVerified: Boolean(appState.usersCache.get(uid)?.isVerified || visibleEntries[0]?.[1]?.authorVerified),
+          };
+
+    // 1. ALL TAB (Home-feed style cards)
+    if (allFeedEl) {
+      allFeedEl.innerHTML = '';
+      const enrichedPosts: EnrichedFeedPost[] = visibleEntries
+        .filter(([, p]) => !isReelPost({ isReel: p.isReel, type: (p.type || 'text') as PostRecord['type'] }))
+        .map(([id, p]) => ({
+          postId: id,
+          authorUid: uid,
+          type: (p.type || 'text') as PostRecord['type'],
+          url: p.url || '',
+          mediaUrls: p.mediaUrls,
+          thumbnail: p.thumbnail,
+          caption: p.caption || '',
+          time: Number(p.time || 0),
+          visibility: p.visibility,
+          isReel: Boolean(p.isReel || p.type === 'reel'),
+          feeling: p.feeling,
+          location: p.location,
+          reelAudio: p.reelAudio,
+          author: resolvedAuthor,
+          likesCount: Number(p.likesCount || 0),
+          commentsCount: Number(p.commentsCount || 0),
+        }));
+
+      if (enrichedPosts.length > 0) {
+        appendFeedCards(allFeedEl, enrichedPosts, myUid || '', { includeReels: false });
+        observeProfileFeedVideos(allFeedEl);
+      } else {
+        allFeedEl.innerHTML = `<p class="text-center text-[var(--sy-text-muted)] text-xs py-10 font-semibold">No posts yet.</p>`;
+      }
+    }
+
+    // Separate Photos (flattened incl. dual/multi photos), Reels, and Long Videos
+    const photoItems: Array<{ postId: string; url: string }> = [];
+    const reels: Array<[string, Partial<PostRecord>]> = [];
     const videos: Array<[string, Partial<PostRecord>]> = [];
 
     visibleEntries.forEach(([id, p]) => {
-      const url = sanitizeUrl(p.url);
-      if (!url) return;
-      if (p.type === 'video' || p.type === 'reel') videos.push([id, p]);
-      else photos.push([id, p]);
+      const postType = (p.type || 'text') as PostRecord['type'];
+      const isReel = isReelPost({ isReel: p.isReel, type: postType });
+      const cleanUrl = sanitizeUrl(p.url);
+      if (isReel && cleanUrl) {
+        reels.push([id, p]);
+      } else if (postType === 'video' && cleanUrl) {
+        videos.push([id, p]);
+      } else if (postType === 'image') {
+        const multi = (p.mediaUrls || []).map((u) => sanitizeUrl(u)).filter((u): u is string => Boolean(u));
+        if (multi.length > 0) {
+          multi.forEach((u) => photoItems.push({ postId: id, url: u }));
+        } else if (cleanUrl) {
+          photoItems.push({ postId: id, url: cleanUrl });
+        }
+      }
     });
 
-    photosGrid.innerHTML = photos.length
-      ? photos
+    // 2. PHOTOS TAB (Pic 5 Bento Mosaic: first photo 2x2 hero, next 2 stacked right, rest 3-col square)
+    const allPhotoUrls = photoItems.map((item) => item.url);
+    photosGrid.innerHTML = photoItems.length
+      ? photoItems
           .map(
-            ([id, p]) => `
-            <button type="button" onclick="openPostDetail('${escapeHtml(id)}','${escapeHtml(uid)}')" class="aspect-square bg-zinc-950 overflow-hidden rounded-lg">
-              <img src="${escapeHtml(sanitizeUrl(p.url))}" alt="" loading="lazy" class="w-full h-full object-cover">
+            (item, idx) => `
+            <button type="button" data-prof-photo-idx="${idx}" class="${idx === 0 ? 'sy-bento-hero' : 'aspect-square'} bg-[var(--sy-surface-muted)] overflow-hidden rounded-2xl block w-full h-full active:scale-[0.98] transition">
+              <img src="${escapeHtml(item.url)}" alt="" loading="lazy" class="w-full h-full object-cover">
             </button>`,
           )
           .join('')
-      : `<p class="col-span-3 text-center text-slate-400 text-xs py-8 font-semibold">No photos yet.</p>`;
+      : `<p class="col-span-3 text-center text-[var(--sy-text-muted)] text-xs py-8 font-semibold">No photos yet.</p>`;
 
+    photosGrid.querySelectorAll<HTMLButtonElement>('[data-prof-photo-idx]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Math.max(0, Number(btn.dataset.profPhotoIdx || 0));
+        openPhotoGalleryPreview(allPhotoUrls, idx);
+      });
+    });
+
+    // 3. REELS TAB (Facebook-style 3-column 9:16 tiles with bright white play icon + real view count)
+    if (reelsCountLabel) {
+      reelsCountLabel.textContent = `${reels.length} ${reels.length === 1 ? 'reel' : 'reels'}`;
+    }
+    if (reelsGrid) {
+      reelsGrid.innerHTML = reels.length
+        ? reels
+            .map(([id, p]) => {
+              const videoUrl = sanitizeUrl(p.url);
+              const thumb = sanitizeUrl(p.thumbnail) || deriveVideoThumbnailUrl(videoUrl);
+              const compositeKey = `${uid}_${id}`;
+              const initialViews = getEffectivePostViewCount(
+                compositeKey,
+                Number((p as { viewsCount?: number }).viewsCount || 0),
+              );
+              return `
+                <button type="button" data-prof-reel-id="${escapeHtml(id)}" class="aspect-[9/16] bg-zinc-950 overflow-hidden rounded-xl relative block w-full active:scale-[0.98] transition">
+                  ${
+                    thumb
+                      ? `<img src="${escapeHtml(thumb)}" alt="" loading="lazy" class="w-full h-full object-cover">`
+                      : `<video src="${escapeHtml(videoUrl)}" class="w-full h-full object-cover" muted preload="metadata" playsinline></video>`
+                  }
+                  <div class="absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-black/90 via-black/45 to-transparent pointer-events-none"></div>
+                  <span class="sy-keep-white absolute bottom-2 left-2 flex items-center gap-1.5 text-white text-[12px] font-bold tracking-tight tabular-nums pointer-events-none" style="text-shadow:0 1px 4px rgba(0,0,0,0.9)">
+                    <i class="sy-keep-white fas fa-play text-[10px] text-white"></i>
+                    <span class="sy-keep-white" data-prof-views="${escapeHtml(compositeKey)}">${escapeHtml(formatProfileCompactCount(initialViews))}</span>
+                  </span>
+                </button>`;
+            })
+            .join('')
+        : `<p class="col-span-3 text-center text-[var(--sy-text-muted)] text-xs py-8 font-semibold">No reels yet.</p>`;
+
+      reelsGrid.querySelectorAll<HTMLButtonElement>('[data-prof-reel-id]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const id = btn.dataset.profReelId;
+          if (id) void openReelFromHomeShelf(id, uid);
+        });
+      });
+    }
+
+    // 4. VIDEOS TAB (Clean edge-rounded video overlay: caption, reactions beside views, duration — no footer card or timestamp)
+    if (videosCountLabel) {
+      videosCountLabel.textContent = `${videos.length} ${videos.length === 1 ? 'video' : 'videos'}`;
+    }
     videosGrid.innerHTML = videos.length
       ? videos
           .map(([id, p]) => {
-            const thumb = sanitizeUrl(p.thumbnail);
+            const videoUrl = sanitizeUrl(p.url);
+            const thumb = sanitizeUrl(p.thumbnail) || deriveVideoThumbnailUrl(videoUrl);
+            const rawDuration = (p as { durationSec?: number; duration?: number }).durationSec ?? (p as { duration?: number }).duration;
+            const durationText = formatProfileVideoDuration(rawDuration) || 'HD';
+            const captionText = (p.caption || '').trim();
+            const compositeKey = `${uid}_${id}`;
+            const initialLikes = Number(p.likesCount || 0);
+            const initialViews = Number((p as { viewsCount?: number }).viewsCount || 0);
             return `
-              <button type="button" onclick="openPostDetail('${escapeHtml(id)}','${escapeHtml(uid)}')" class="aspect-square bg-zinc-950 overflow-hidden rounded-lg relative flex items-center justify-center">
-                ${thumb ? `<img src="${escapeHtml(thumb)}" alt="" class="w-full h-full object-cover">` : `<video src="${escapeHtml(sanitizeUrl(p.url))}" class="w-full h-full object-cover" muted preload="metadata"></video>`}
-                <span class="absolute top-1.5 right-1.5 text-white drop-shadow text-xs"><i class="fas fa-play"></i></span>
+              <button type="button" data-prof-video-id="${escapeHtml(id)}" data-prof-video-url="${escapeHtml(videoUrl)}" data-prof-video-thumb="${escapeHtml(thumb)}" class="relative aspect-video w-full text-left rounded-2xl overflow-hidden bg-zinc-950 block active:scale-[0.99] transition">
+                ${
+                  thumb
+                    ? `<img src="${escapeHtml(thumb)}" alt="" loading="lazy" class="w-full h-full object-cover">`
+                    : `<video src="${escapeHtml(videoUrl)}" class="w-full h-full object-cover" muted preload="metadata" playsinline></video>`
+                }
+                <span class="sy-keep-white absolute top-2.5 right-2.5 px-2 py-0.5 rounded-md bg-black/70 backdrop-blur-sm text-white text-[11px] font-bold tracking-wide tabular-nums pointer-events-none">${escapeHtml(durationText)}</span>
+                <div class="absolute inset-x-0 bottom-0 h-24 bg-gradient-to-t from-black/90 via-black/45 to-transparent pointer-events-none"></div>
+                <div class="sy-keep-white absolute inset-x-0 bottom-0 px-3 pb-2.5 pt-4 flex items-end justify-between gap-2.5 pointer-events-none" style="text-shadow:0 1px 4px rgba(0,0,0,0.9)">
+                  <p class="sy-keep-white text-[13px] font-bold text-white line-clamp-1 flex-1 min-w-0">${escapeHtml(captionText)}</p>
+                  <div class="sy-keep-white flex items-center gap-2.5 shrink-0 text-[11.5px] font-bold text-white tabular-nums">
+                    <span class="sy-keep-white inline-flex items-center gap-1"><i class="fas fa-heart text-[10px] text-rose-400"></i><span class="sy-keep-white" data-prof-likes="${escapeHtml(compositeKey)}">${escapeHtml(formatProfileCompactCount(initialLikes))}</span></span>
+                    <span class="sy-keep-white inline-flex items-center gap-1"><i class="sy-keep-white fas fa-eye text-[10px] text-white"></i><span class="sy-keep-white" data-prof-views="${escapeHtml(compositeKey)}">${escapeHtml(formatProfileCompactCount(initialViews))}</span></span>
+                  </div>
+                </div>
               </button>`;
           })
           .join('')
-      : `<p class="col-span-3 text-center text-slate-400 text-xs py-8 font-semibold">No videos yet.</p>`;
+      : `<p class="text-center text-[var(--sy-text-muted)] text-xs py-8 font-semibold">No videos yet.</p>`;
+
+    videosGrid.querySelectorAll<HTMLButtonElement>('[data-prof-video-id]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.profVideoId || '';
+        const videoUrl = btn.dataset.profVideoUrl || '';
+        const thumb = btn.dataset.profVideoThumb || '';
+        pauseAllFeedVideos();
+        if (id) recordPostView(id, uid);
+        if (videoUrl) {
+          openFullscreenVideoPreview(videoUrl, thumb);
+        } else if (id) {
+          void openPostDetail(id, uid);
+        }
+      });
+    });
+
+    hydrateProfileMediaCounts(
+      uid,
+      reels.map(([id]) => id),
+      videos.map(([id]) => id),
+    );
   } catch (err) {
     console.warn('Error loading profile posts:', err);
   }
 }
 
-export function switchProfileSubTab(tab: 'photos' | 'videos' | 'details'): void {
-  const photosBtn = document.getElementById('prof-tab-photos-btn');
-  const videosBtn = document.getElementById('prof-tab-videos-btn');
-  const detailsBtn = document.getElementById('prof-tab-details-btn');
+type ProfileSubTab = 'all' | 'photos' | 'reels' | 'videos' | 'details';
 
-  [photosBtn, videosBtn, detailsBtn].forEach((b) => {
-    b?.classList.remove('border-b-2', 'border-blue-500', 'text-white');
-    b?.classList.add('text-slate-400');
+function applyProfilePillTabUi(prefix: 'prof' | 'up', tab: ProfileSubTab): void {
+  const tabs: ProfileSubTab[] = ['all', 'photos', 'reels', 'videos', 'details'];
+  tabs.forEach((key) => {
+    const btn = document.getElementById(`${prefix}-tab-${key}-btn`);
+    const isActive = key === tab;
+    btn?.classList.toggle('bg-blue-600', isActive);
+    btn?.classList.toggle('text-white', isActive);
+    btn?.classList.toggle('shadow-sm', isActive);
+    btn?.classList.toggle('bg-[var(--sy-surface-muted)]', !isActive);
+    btn?.classList.toggle('text-[var(--sy-text-secondary)]', !isActive);
+    document.getElementById(`${prefix}-${key}-section`)?.classList.toggle('hidden', !isActive);
   });
-
-  const activeBtn = tab === 'photos' ? photosBtn : tab === 'videos' ? videosBtn : detailsBtn;
-  activeBtn?.classList.add('border-b-2', 'border-blue-500', 'text-white');
-  activeBtn?.classList.remove('text-slate-400');
-
-  document.getElementById('prof-photos-section')?.classList.toggle('hidden', tab !== 'photos');
-  document.getElementById('prof-videos-section')?.classList.toggle('hidden', tab !== 'videos');
-  document.getElementById('prof-details-section')?.classList.toggle('hidden', tab !== 'details');
 }
 
-export function switchUpProfileSubTab(tab: 'photos' | 'videos' | 'details'): void {
-  const photosBtn = document.getElementById('up-tab-photos-btn');
-  const videosBtn = document.getElementById('up-tab-videos-btn');
-  const detailsBtn = document.getElementById('up-tab-details-btn');
+export function switchProfileSubTab(tab: ProfileSubTab): void {
+  applyProfilePillTabUi('prof', tab);
+}
 
-  [photosBtn, videosBtn, detailsBtn].forEach((b) => {
-    b?.classList.remove('border-b-2', 'border-blue-500');
-    b?.classList.add('text-slate-400');
-  });
-
-  const activeBtn = tab === 'photos' ? photosBtn : tab === 'videos' ? videosBtn : detailsBtn;
-  activeBtn?.classList.add('border-b-2', 'border-blue-500');
-  activeBtn?.classList.remove('text-slate-400');
-
-  document.getElementById('up-photos-section')?.classList.toggle('hidden', tab !== 'photos');
-  document.getElementById('up-videos-section')?.classList.toggle('hidden', tab !== 'videos');
-  document.getElementById('up-details-section')?.classList.toggle('hidden', tab !== 'details');
+export function switchUpProfileSubTab(tab: ProfileSubTab): void {
+  applyProfilePillTabUi('up', tab);
 }
 
 export function openMyUserProfile(): void {
@@ -275,13 +578,21 @@ export function closeUserProfileModal(): void {
   appState.viewingProfileUid = null;
   appState.viewingProfileUserObj = null;
   applyStoryRingToElement(document.getElementById('up-img-ring'), '', 'profile');
+  const allFeed = document.getElementById('up-all-posts-feed');
   const photosGrid = document.getElementById('up-posts-grid');
+  const reelsGrid = document.getElementById('up-reels-grid');
   const videosGrid = document.getElementById('up-videos-grid');
+  if (allFeed) allFeed.innerHTML = '';
   if (photosGrid) photosGrid.innerHTML = '';
+  if (reelsGrid) reelsGrid.innerHTML = '';
   if (videosGrid) videosGrid.innerHTML = '';
+  if (appState.currentTab === 'reels') {
+    (window as unknown as { resumeActiveReelIfVisible?: () => void }).resumeActiveReelIfVisible?.();
+  }
 }
 
 export async function viewUserProfile(targetUid: string): Promise<void> {
+  pauseAllFeedVideos();
   const myUid = appState.myData?.uid;
   if (!targetUid || targetUid === myUid) {
     openMyUserProfile();
@@ -309,25 +620,38 @@ export async function viewUserProfile(targetUid: string): Promise<void> {
   const followingCountEl = document.getElementById('up-following-count');
   const followersCountEl = document.getElementById('up-followers-count');
   const postsCountEl = document.getElementById('up-posts-count');
+  const allFeed = document.getElementById('up-all-posts-feed');
   const photosGrid = document.getElementById('up-posts-grid');
+  const reelsGrid = document.getElementById('up-reels-grid');
   const videosGrid = document.getElementById('up-videos-grid');
 
-  // Clear previous user's UI immediately to prevent stale-data flash
-  if (nameEl) nameEl.textContent = 'Loading...';
-  if (userEl) userEl.textContent = '@...';
-  if (bioEl) bioEl.textContent = '';
-  if (imgEl) imgEl.src = buildAvatarFallback('User');
+  // Paint immediately from memory cache if available so there is zero flash
+  const cachedProfile = appState.usersCache.get(targetUid);
+  if (cachedProfile && cachedProfile.name) {
+    if (nameEl) nameEl.innerHTML = `${escapeHtml(cachedProfile.name)}${cachedProfile.isVerified ? getVerifiedBadgeMarkup(18) : ''}`;
+    if (userEl) userEl.textContent = `@${cachedProfile.username}`;
+    if (bioEl) bioEl.innerHTML = cachedProfile.bio ? linkifyText(cachedProfile.bio) : '';
+    if (imgEl) imgEl.src = sanitizeUrl(cachedProfile.pfp, buildAvatarFallback(cachedProfile.name));
+    applyCoverPhotoLayout('up', sanitizeUrl(cachedProfile.coverPhoto));
+  } else {
+    if (nameEl) nameEl.textContent = '';
+    if (userEl) userEl.textContent = '';
+    if (bioEl) bioEl.textContent = '';
+    if (imgEl) imgEl.src = buildAvatarFallback('');
+    applyCoverPhotoLayout('up', '');
+  }
   applyStoryRingToElement(document.getElementById('up-img-ring'), '', 'profile');
-  applyCoverPhotoLayout('up', '');
-  if (phoneEl) phoneEl.textContent = '...';
-  if (emailEl) emailEl.textContent = '...';
+  if (phoneEl) phoneEl.textContent = 'Hidden';
+  if (emailEl) emailEl.textContent = 'Hidden';
   if (followingCountEl) followingCountEl.textContent = '0';
   if (followersCountEl) followersCountEl.textContent = '0';
   if (postsCountEl) postsCountEl.textContent = '0';
   channelBtn?.classList.add('hidden');
-  if (photosGrid) photosGrid.innerHTML = `<p class="col-span-3 text-center text-slate-400 text-xs py-8 font-semibold">Loading...</p>`;
-  if (videosGrid) videosGrid.innerHTML = `<p class="col-span-3 text-center text-slate-400 text-xs py-8 font-semibold">Loading...</p>`;
-  switchUpProfileSubTab('photos');
+  if (allFeed) allFeed.innerHTML = `<div class="py-10 flex justify-center"><span class="w-5 h-5 border-2 border-blue-500 border-t-transparent rounded-full animate-spin"></span></div>`;
+  if (photosGrid) photosGrid.innerHTML = '';
+  if (reelsGrid) reelsGrid.innerHTML = '';
+  if (videosGrid) videosGrid.innerHTML = '';
+  switchUpProfileSubTab('all');
 
   modal.classList.remove('hidden');
 
@@ -342,12 +666,14 @@ export async function viewUserProfile(targetUid: string): Promise<void> {
       pfp: cfg.pfp || BRAND_FALLBACK_ICON,
       phone: cfg.phone,
       email: cfg.email,
+      phoneVisibility: 'public',
+      emailVisibility: 'public',
       isVerified: cfg.isVerified,
       channelLink: cfg.channelLink,
       joined: Date.now(),
     };
   } else {
-    userObj = await getCachedUserProfile(targetUid);
+    userObj = await getCachedUserProfile(targetUid, { forceRefresh: true });
   }
 
   if (token !== profileViewToken) return;
@@ -369,8 +695,22 @@ export async function viewUserProfile(targetUid: string): Promise<void> {
   applyStoryRingToElement(document.getElementById('up-img-ring'), userObj.uid, 'profile');
   const safeCover = sanitizeUrl(userObj.coverPhoto);
   applyCoverPhotoLayout('up', safeCover);
-  if (phoneEl) phoneEl.textContent = userObj.phone || 'Hidden';
-  if (emailEl) emailEl.textContent = userObj.email || 'Not set';
+
+  const isOwner = Boolean(myUid && myUid === userObj.uid);
+  const phoneVis: ProfileVisibility = userObj.phoneVisibility || 'private';
+  const emailVis: ProfileVisibility = userObj.emailVisibility || 'private';
+  const needsContactCheck = !isOwner && (phoneVis === 'contacts' || emailVis === 'contacts');
+  const isContact = needsContactCheck ? await checkIsProfileContact(myUid, userObj.uid) : false;
+  if (token !== profileViewToken) return;
+
+  const canSeePhone = canViewerAccessVisibility({ visibility: phoneVis, isOwner, isContact });
+  const canSeeEmail = canViewerAccessVisibility({ visibility: emailVis, isOwner, isContact });
+  if (phoneEl) {
+    phoneEl.textContent = canSeePhone ? userObj.phone || 'Not set' : 'Hidden';
+  }
+  if (emailEl) {
+    emailEl.textContent = canSeeEmail ? userObj.email || 'Not set' : 'Hidden';
+  }
 
   if (channelBtn) {
     const link = sanitizeUrl(userObj.channelLink);
@@ -411,7 +751,7 @@ export async function viewUserProfile(targetUid: string): Promise<void> {
     appState.listeners.register('profile:am-following', unsubAmFollowing);
   }
 
-  void loadProfilePosts(realUid, 'up-posts-grid', 'up-videos-grid', 'up-posts-count', userObj, token);
+  void loadProfilePosts(realUid, 'up', 'up-posts-count', userObj, token);
 }
 
 export async function toggleFollowUser(): Promise<void> {
@@ -534,7 +874,13 @@ export async function saveEditedInfo(): Promise<void> {
     updates[`users/${user.uid}/emailChangedAt`] = now;
   }
 
-  await update(ref(rtdb), updates);
+  try {
+    await update(ref(rtdb), updates);
+  } catch (err) {
+    console.warn('[RTDB denied] saveEditedInfo:', err);
+    showToast('Unable to save profile changes right now.', 'error');
+    return;
+  }
 
   user.name = name;
   user.username = username;
@@ -616,17 +962,20 @@ export async function openMyFollowsModal(mode: 'following' | 'followers', target
     listEl.innerHTML = uids
       .map((id, i) => {
         const u = profiles[i];
-        const name = u?.name || 'Syphra User';
-        const avatar = sanitizeUrl(u?.pfp, buildAvatarFallback(name));
+        const resolvedName = (u?.name || u?.username || '').trim();
+        if (!resolvedName || resolvedName.toLowerCase() === 'syphra user') return '';
+        const avatar = sanitizeUrl(u?.pfp, buildAvatarFallback(resolvedName));
+        const uname = (u?.username || '').trim();
         return `
           <button type="button" onclick="closeBottomSheet('sheet-my-follows'); viewUserProfile('${escapeHtml(id)}')" class="w-full p-2.5 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] flex items-center gap-3 text-left">
             <img src="${escapeHtml(avatar)}" alt="" class="w-9 h-9 rounded-full object-cover">
             <div class="min-w-0">
-              <p class="text-xs font-bold truncate">${escapeHtml(name)}</p>
-              <p class="text-[10px] text-[var(--sy-text-muted)] truncate">@${escapeHtml(u?.username || id.slice(0, 6))}</p>
+              <p class="text-xs font-bold truncate">${escapeHtml(resolvedName)}</p>
+              ${uname ? `<p class="text-[10px] text-[var(--sy-text-muted)] truncate">@${escapeHtml(uname)}</p>` : ''}
             </div>
           </button>`;
       })
+      .filter(Boolean)
       .join('');
   });
 
@@ -890,6 +1239,7 @@ export async function saveCroppedAvatarPhoto(): Promise<void> {
         });
         await update(ref(rtdb, `users/${user.uid}`), { pfp: uploaded.url });
         user.pfp = uploaded.url;
+        writeMeCache(user);
 
         let createdStoryKey = '';
         if (postToStory) {
@@ -1180,6 +1530,7 @@ export async function saveCroppedCoverPhoto(): Promise<void> {
       });
       await update(ref(rtdb, `users/${user.uid}`), { coverPhoto: uploaded.url });
       user.coverPhoto = uploaded.url;
+      writeMeCache(user);
       const sampledFrames = await sampledFramesPromise;
       closeCoverCropModal();
       loadMyProfile();

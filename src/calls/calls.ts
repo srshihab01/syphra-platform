@@ -43,6 +43,76 @@ let pendingRemoteCandidates: RTCIceCandidateInit[] = [];
 let seenRemoteCandidateKeys = new Set<string>();
 let outgoingRingTimeout: ReturnType<typeof setTimeout> | null = null;
 let suppressNextAcceptClick = false;
+const loggedCallIds = new Set<string>();
+
+export function formatCallDuration(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const hrs = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = safe % 60;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
+}
+
+async function sendCallLogMessage(params: {
+  callId: string | null;
+  partnerId: string | null;
+  callMode: 'audio' | 'video';
+  callStatus: 'missed' | 'ended' | 'declined';
+  durationSec: number;
+}): Promise<void> {
+  const myUid = appState.myData?.uid;
+  const { callId, partnerId, callMode, callStatus, durationSec } = params;
+  if (!myUid || !partnerId || !rtdb) return;
+  if (partnerId.startsWith('-') || partnerId === 'nexgen_broadcast') return;
+  const dedupeKey = callId ? `${callId}:${callStatus === 'ended' ? 'ended' : 'missed'}` : '';
+  if (dedupeKey && loggedCallIds.has(dedupeKey)) return;
+  if (dedupeKey) loggedCallIds.add(dedupeKey);
+
+  const roomId = getSortedChatRoomId(myUid, partnerId);
+  const modeLabel = callMode === 'video' ? 'Video call' : 'Audio call';
+  const durationLabel = durationSec > 0 ? formatCallDuration(durationSec) : '00:00';
+  const text =
+    callStatus === 'missed'
+      ? `Missed ${modeLabel.toLowerCase()}`
+      : callStatus === 'declined'
+        ? `Declined ${modeLabel.toLowerCase()}`
+        : `${modeLabel} • ${durationLabel}`;
+
+  const nowTs = Date.now();
+  await push(ref(rtdb, `chats/${roomId}/messages`), {
+    sender: myUid,
+    text,
+    type: 'call_log',
+    callStatus,
+    callMode,
+    callDurationSec: Math.max(0, Math.floor(durationSec)),
+    time: nowTs,
+    status: 'sent',
+  }).catch(() => undefined);
+
+  await Promise.all([
+    update(ref(rtdb, `user_chats/${myUid}/${partnerId}`), {
+      lastMsg: text,
+      time: nowTs,
+      unread: false,
+    }),
+    update(ref(rtdb, `user_chats/${partnerId}/${myUid}`), {
+      lastMsg: text,
+      time: nowTs,
+      unread: true,
+    }),
+  ]).catch(() => undefined);
+}
+
+export async function callBackUser(partnerUid: string, mode: 'audio' | 'video'): Promise<void> {
+  if (!partnerUid || partnerUid.startsWith('-') || partnerUid === 'nexgen_broadcast') return;
+  appState.currentChatWithId = partnerUid;
+  const cached = appState.usersCache.get(partnerUid);
+  if (cached?.name) appState.currentChatWithName = cached.name;
+  if (cached?.pfp) appState.currentChatWithPfp = cached.pfp;
+  await initiateCall(mode);
+}
 
 function clearOutgoingRingTimeout(): void {
   if (outgoingRingTimeout) {
@@ -222,6 +292,45 @@ function applyPipPositionStyles(el: HTMLElement | null): void {
   }
 }
 
+function enterVideoCallFullscreen(): void {
+  if (typeof document === 'undefined') return;
+  document.documentElement.classList.add('sy-video-call-fullscreen');
+  document.body.classList.add('sy-video-call-fullscreen');
+  const metaTheme = document.getElementById('meta-theme-color');
+  if (metaTheme) metaTheme.setAttribute('content', '#000000');
+
+  try {
+    const el = document.documentElement as HTMLElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+    };
+    if (!document.fullscreenElement) {
+      if (typeof el.requestFullscreen === 'function') {
+        void Promise.resolve(el.requestFullscreen({ navigationUI: 'hide' } as FullscreenOptions)).catch(() => undefined);
+      } else if (typeof el.webkitRequestFullscreen === 'function') {
+        void Promise.resolve(el.webkitRequestFullscreen()).catch(() => undefined);
+      }
+    }
+  } catch {
+    // Browser may restrict fullscreen outside a direct gesture
+  }
+}
+
+function exitVideoCallFullscreen(): void {
+  if (typeof document === 'undefined') return;
+  document.documentElement.classList.remove('sy-video-call-fullscreen');
+  document.body.classList.remove('sy-video-call-fullscreen');
+  try {
+    const doc = document as Document & { webkitExitFullscreen?: () => Promise<void> | void };
+    if (document.fullscreenElement && typeof document.exitFullscreen === 'function') {
+      void Promise.resolve(document.exitFullscreen()).catch(() => undefined);
+    } else if (typeof doc.webkitExitFullscreen === 'function') {
+      void Promise.resolve(doc.webkitExitFullscreen()).catch(() => undefined);
+    }
+  } catch {
+    // ignore fullscreen exit failures
+  }
+}
+
 export function applyVideoCallLayout(): void {
   const videoContainer = document.getElementById('call-video-container');
   const remoteLayer = document.getElementById('call-layer-remote');
@@ -237,6 +346,7 @@ export function applyVideoCallLayout(): void {
   screenShareBtn?.classList.toggle('hidden', !(isVideo && isCallConnected));
 
   if (!isVideo) {
+    exitVideoCallFullscreen();
     remoteLayer?.classList.add('hidden');
     localLayer?.classList.add('hidden');
     clearCallAutoHideTimer();
@@ -349,35 +459,37 @@ export function initIncomingCallsListener(): void {
     });
   }
 
-  const unsub = onValue(ref(rtdb, `incoming_calls/${myUid}`), async (snap) => {
-    if (!snap.exists() || currentCallId) return;
-    const data = snap.val() as {
-      callId?: string;
-      callerId?: string;
-      callerName?: string;
-      callerPfp?: string;
-      type?: 'audio' | 'video';
-    };
-    if (!data?.callId || !data.callerId) return;
+  const unsub = onValue(
+    ref(rtdb, `incoming_calls/${myUid}`),
+    async (snap) => {
+      if (!snap.exists() || currentCallId) return;
+      const data = snap.val() as {
+        callId?: string;
+        callerId?: string;
+        callerName?: string;
+        callerPfp?: string;
+        type?: 'audio' | 'video';
+      };
+      if (!data?.callId || !data.callerId) return;
 
-    currentCallId = data.callId;
-    activeCallPartnerId = data.callerId;
-    activeCallType = data.type === 'video' ? 'video' : 'audio';
-    isCallerRole = false;
-    isCallConnected = false;
-    isLocalFullScreen = false;
-    isVideoEnabled = activeCallType === 'video';
-    isScreenSharing = false;
-    pipPosition = null;
-    pendingRemoteCandidates = [];
-    seenRemoteCandidateKeys.clear();
-    pauseAllFeedVideos();
-    stopAllVoiceNotePlayback();
+      currentCallId = data.callId;
+      activeCallPartnerId = data.callerId;
+      activeCallType = data.type === 'video' ? 'video' : 'audio';
+      isCallerRole = false;
+      isCallConnected = false;
+      isLocalFullScreen = false;
+      isVideoEnabled = activeCallType === 'video';
+      isScreenSharing = false;
+      pipPosition = null;
+      pendingRemoteCandidates = [];
+      seenRemoteCandidateKeys.clear();
+      pauseAllFeedVideos();
+      stopAllVoiceNotePlayback();
 
-    await update(ref(rtdb, `calls/${currentCallId}`), { status: 'ringing' });
-    updateCallUiForState('Incoming Call', activeCallType, data.callerName || 'Syphra User', data.callerPfp || '');
-    startRingtone();
-    watchActiveCallState(currentCallId);
+      await update(ref(rtdb, `calls/${currentCallId}`), { status: 'ringing' }).catch(() => undefined);
+      updateCallUiForState('Incoming Call', activeCallType, data.callerName || '', data.callerPfp || '');
+      startRingtone();
+      watchActiveCallState(currentCallId);
 
     // Auto-open receiver's camera immediately in full screen for incoming video calls
     if (activeCallType === 'video' && typeof navigator.mediaDevices?.getUserMedia === 'function') {
@@ -394,7 +506,11 @@ export function initIncomingCallsListener(): void {
         // Fallback: acceptIncomingCall will retry on user gesture if autoplay camera permission was deferred
       }
     }
-  });
+    },
+    (err) => {
+      console.warn('[RTDB denied] initIncomingCallsListener:', err);
+    },
+  );
 
   appState.listeners.register('call:incoming', unsub);
 }
@@ -448,6 +564,7 @@ export async function initiateCall(type: 'audio' | 'video'): Promise<void> {
   }
 
   await runLockedAction('call:initiate', async () => {
+    if (type === 'video') enterVideoCallFullscreen();
     pauseAllFeedVideos();
     stopAllVoiceNotePlayback();
     pendingRemoteCandidates = [];
@@ -494,7 +611,7 @@ export async function initiateCall(type: 'audio' | 'video'): Promise<void> {
       peerConnection.ontrack = addUniqueRemoteTrack;
       peerConnection.onicecandidate = (event) => {
         if (event.candidate && currentCallId === callId) {
-          void push(ref(rtdb, `calls/${callId}/callerCandidates`), event.candidate.toJSON());
+          void push(ref(rtdb, `calls/${callId}/callerCandidates`), event.candidate.toJSON()).catch(() => undefined);
         }
       };
       attachPeerConnectionGuards(peerConnection, callId);
@@ -564,6 +681,7 @@ export async function acceptIncomingCall(): Promise<void> {
   if (!currentCallId || !myUid) return;
 
   await runLockedAction('call:accept', async () => {
+    if (activeCallType === 'video') enterVideoCallFullscreen();
     stopRingtone();
     pauseAllFeedVideos();
     stopAllVoiceNotePlayback();
@@ -633,7 +751,7 @@ export async function acceptIncomingCall(): Promise<void> {
       peerConnection.ontrack = addUniqueRemoteTrack;
       peerConnection.onicecandidate = (event) => {
         if (event.candidate && currentCallId === callId) {
-          void push(ref(rtdb, `calls/${callId}/receiverCandidates`), event.candidate.toJSON());
+          void push(ref(rtdb, `calls/${callId}/receiverCandidates`), event.candidate.toJSON()).catch(() => undefined);
         }
       };
       attachPeerConnectionGuards(peerConnection, callId);
@@ -671,12 +789,24 @@ export async function acceptIncomingCall(): Promise<void> {
 
 export async function declineCall(): Promise<void> {
   const myUid = appState.myData?.uid;
+  const callId = currentCallId;
+  const partnerId = activeCallPartnerId;
+  const mode = activeCallType;
   stopRingtone();
-  if (currentCallId) {
-    await update(ref(rtdb, `calls/${currentCallId}`), { status: 'declined' }).catch(() => undefined);
+  if (callId) {
+    await update(ref(rtdb, `calls/${callId}`), { status: 'declined' }).catch(() => undefined);
   }
   if (myUid) {
     await remove(ref(rtdb, `incoming_calls/${myUid}`)).catch(() => undefined);
+  }
+  if (partnerId) {
+    await sendCallLogMessage({
+      callId,
+      partnerId,
+      callMode: mode,
+      callStatus: 'missed',
+      durationSec: 0,
+    });
   }
   cleanupCallState();
 }
@@ -686,6 +816,9 @@ export async function endCall(): Promise<void> {
   const callId = currentCallId;
   const partnerId = activeCallPartnerId;
   const duration = callDurationSeconds;
+  const mode = activeCallType;
+  const wasConnected = isCallConnected;
+  const wasCaller = isCallerRole;
 
   stopRingtone();
   if (callId) {
@@ -694,16 +827,26 @@ export async function endCall(): Promise<void> {
   if (myUid) await remove(ref(rtdb, `incoming_calls/${myUid}`)).catch(() => undefined);
   if (partnerId) await remove(ref(rtdb, `incoming_calls/${partnerId}`)).catch(() => undefined);
 
-  if (myUid && partnerId && isCallerRole && duration > 0) {
-    const roomId = getSortedChatRoomId(myUid, partnerId);
-    const mins = Math.floor(duration / 60);
-    const secs = duration % 60;
-    await push(ref(rtdb, `chats/${roomId}/messages`), {
-      sender: myUid,
-      text: `${activeCallType === 'video' ? 'Video' : 'Audio'} call (${mins}m ${secs}s)`,
-      time: Date.now(),
-      status: 'sent',
-    }).catch(() => undefined);
+  if (myUid && partnerId) {
+    if (wasConnected || duration > 0) {
+      if (wasCaller || duration > 0) {
+        await sendCallLogMessage({
+          callId,
+          partnerId,
+          callMode: mode,
+          callStatus: 'ended',
+          durationSec: duration,
+        });
+      }
+    } else if (wasCaller) {
+      await sendCallLogMessage({
+        callId,
+        partnerId,
+        callMode: mode,
+        callStatus: 'missed',
+        durationSec: 0,
+      });
+    }
   }
 
   cleanupCallState();
@@ -734,6 +877,7 @@ function attachRemoteStreams(): void {
 }
 
 export function cleanupCallState(): void {
+  exitVideoCallFullscreen();
   stopRingtone();
   clearOutgoingRingTimeout();
   clearCallAutoHideTimer();

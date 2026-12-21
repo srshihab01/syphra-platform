@@ -4,9 +4,15 @@ import { closeBottomSheet, openBottomSheet, registerSheetCloseHandler } from '..
 import { openConfirmSheet } from '../components/confirmModal';
 import { showToast } from '../components/toast';
 import { clearSyphraVideoContainer, mountSyphraVideoPlayer } from '../components/videoPlayer';
-import { rtdb } from '../firebase/client';
+import { auth, rtdb } from '../firebase/client';
 import { getCachedUserProfile, seedContactsCache } from '../posts/posts';
 import type { ChatMessage, ChatSummary, GroupRecord, MessageReplyPreview } from '../types/models';
+import {
+  readCachedChatMessages,
+  removeCachedChatMessages,
+  sanitizeCacheableImageUrl,
+  writeCachedChatMessages,
+} from '../utils/appCache';
 import { uploadMediaFile } from '../utils/media';
 import { requireOnline, runLockedAction } from '../utils/network';
 import {
@@ -19,6 +25,7 @@ import {
   sanitizeUrl,
 } from '../utils/sanitize';
 import { attachAutoGrowTextarea, autoGrowTextarea } from '../utils/textarea';
+import { getBubbleThemeCornerSvg, getSavedChatBubbleThemeId } from './bubbleThemes';
 
 export interface ChatHooks {
   onOpenUserProfile?: (uid: string) => void;
@@ -113,8 +120,12 @@ export interface ResolvedShareChat {
 }
 
 function isPlaceholderChatName(name?: string): boolean {
-  const trimmed = (name || '').trim();
-  return !trimmed || trimmed === 'Syphra User' || trimmed === 'Syphra Chat';
+  const trimmed = (name || '').trim().toLowerCase();
+  if (!trimmed) return true;
+  if (['syphra user', 'syphra chat', 'user', 'none', 'null', 'undefined', 'loading', 'loading...'].includes(trimmed)) {
+    return true;
+  }
+  return /^@/.test(trimmed);
 }
 
 export function isActiveChatRecord(partnerId: string, val?: Partial<ChatSummary> & { unread?: boolean } | null): boolean {
@@ -303,6 +314,231 @@ function bindChatListLongPress(listEl: HTMLElement): void {
   );
 }
 
+const CHATS_DISPLAY_CACHE_KEY = 'syphra_chats_cache_v1';
+let chatTokenRetryUid: string | null = null;
+
+type CachedChatEntry = {
+  id: string;
+  name?: string;
+  pfp?: string;
+  lastMsg?: string;
+  time?: number;
+  pinned?: boolean;
+  muted?: boolean;
+  unread?: boolean;
+};
+
+function readChatsDisplayCache(myUid: string): CachedChatEntry[] {
+  try {
+    const raw = localStorage.getItem(CHATS_DISPLAY_CACHE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as { uid?: string; items?: CachedChatEntry[] };
+    if (!parsed || parsed.uid !== myUid || !Array.isArray(parsed.items)) return [];
+    return parsed.items.filter((entry) => entry && typeof entry.id === 'string');
+  } catch {
+    return [];
+  }
+}
+
+function writeChatsDisplayCache(
+  myUid: string,
+  items: Array<[string, Partial<ChatSummary> & { unread?: boolean; pinned?: boolean; muted?: boolean }]>,
+): void {
+  try {
+    const slim: CachedChatEntry[] = items.slice(0, 40).map(([id, val]) => ({
+      id,
+      name: typeof val.name === 'string' ? val.name : '',
+      pfp: sanitizeCacheableImageUrl(val.pfp),
+      lastMsg: typeof val.lastMsg === 'string' ? val.lastMsg.slice(0, 120) : '',
+      time: Number(val.time || 0),
+      pinned: Boolean(val.pinned),
+      muted: Boolean(val.muted),
+      unread: Boolean(val.unread),
+    }));
+    localStorage.setItem(CHATS_DISPLAY_CACHE_KEY, JSON.stringify({ uid: myUid, items: slim }));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function renderChatListSnapshot(
+  listEl: HTMLElement,
+  myUid: string,
+  raw: Record<string, Partial<ChatSummary> & { unread?: boolean; pinned?: boolean; muted?: boolean }>,
+  options?: { persistCache?: boolean },
+): void {
+  const items = Object.entries(raw)
+    .filter(([partnerId, val]) => isActiveChatRecord(partnerId, val))
+    .sort((a, b) => {
+      if (a[0] === 'nexgen_broadcast') return -1;
+      if (b[0] === 'nexgen_broadcast') return 1;
+      const pinDiff = Number(Boolean(b[1].pinned)) - Number(Boolean(a[1].pinned));
+      if (pinDiff !== 0) return pinDiff;
+      return Number(b[1].time || 0) - Number(a[1].time || 0);
+    });
+
+  if (options?.persistCache) {
+    writeChatsDisplayCache(myUid, items);
+  }
+
+  const activeContacts = new Set<string>();
+  items.forEach(([partnerId]) => {
+    if (partnerId && !partnerId.startsWith('-')) activeContacts.add(partnerId);
+  });
+  seedContactsCache(myUid, activeContacts);
+
+  chatListMetaMap.clear();
+
+  let unreadCount = 0;
+  items.forEach(([, v]) => {
+    if (v.unread) unreadCount += 1;
+  });
+  const badgeEl = document.getElementById('chats-global-badge');
+  if (badgeEl) {
+    if (unreadCount > 0) {
+      badgeEl.textContent = unreadCount > 9 ? '9+' : String(unreadCount);
+      badgeEl.classList.remove('hidden');
+    } else {
+      badgeEl.textContent = '';
+      badgeEl.classList.add('hidden');
+    }
+  }
+
+  if (items.length === 0) {
+    listEl.innerHTML = `
+      <div class="py-16 px-6 text-center space-y-2">
+        <p class="text-sm font-black">No Conversations Yet</p>
+        <p class="text-xs text-[var(--sy-text-secondary)]">Tap Search to find people and start messaging.</p>
+      </div>`;
+    return;
+  }
+
+  const token = ++chatListRenderToken;
+  const needsMetaResolution: Array<[string, Partial<ChatSummary> & { unread?: boolean; pinned?: boolean; muted?: boolean }]> = [];
+
+  const buildChatRowHtml = (
+    partnerId: string,
+    item: Partial<ChatSummary> & { unread?: boolean; pinned?: boolean; muted?: boolean },
+    rawName: string,
+    pfp: string,
+  ): string => {
+    const isBroadcast = partnerId === 'nexgen_broadcast';
+    const isPinned = Boolean(item.pinned);
+    const isMuted = Boolean(item.muted);
+    const isUnread = Boolean(item.unread);
+
+    chatListMetaMap.set(partnerId, {
+      partnerId,
+      name: rawName,
+      pfp,
+      pinned: isPinned,
+      muted: isMuted,
+      unread: isUnread,
+    });
+
+    const badge = isBroadcast && appState.broadcastConfig.isVerified ? getVerifiedBadgeMarkup(14) : '';
+    const pinIcon = isPinned
+      ? `<i class="fas fa-thumbtack text-[10px] text-blue-500 rotate-45 shrink-0" aria-label="Pinned"></i>`
+      : '';
+    const muteIcon = isMuted
+      ? `<i class="fas fa-bell-slash text-[10px] text-[var(--sy-text-muted)] shrink-0" aria-label="Muted"></i>`
+      : '';
+    const unreadDot = isUnread ? `<span class="w-2.5 h-2.5 rounded-full bg-blue-600 shrink-0"></span>` : '';
+    const timeLabel = Number(item.time || 0) > 0 ? getRelativeTimeString(item.time) : '';
+
+    return `
+      <button
+        type="button"
+        data-chat-partner-id="${escapeHtml(partnerId)}"
+        data-chat-row-name="${escapeHtml(rawName.toLowerCase())}"
+        data-chat-unread="${isUnread ? '1' : '0'}"
+        data-chat-pinned="${isPinned ? '1' : '0'}"
+        data-chat-muted="${isMuted ? '1' : '0'}"
+        onclick="openChat('${escapeHtml(partnerId)}', '${escapeHtml(rawName)}', '${escapeHtml(pfp)}')"
+        class="sy-chat-list-row w-full px-4 py-3 flex items-center gap-3 hover:bg-[var(--sy-surface-muted)] text-left transition"
+      >
+        <img data-chat-row-img src="${escapeHtml(pfp)}" alt="" class="w-12 h-12 rounded-full object-cover border border-[var(--sy-border)] shrink-0" loading="lazy">
+        <div class="flex-1 min-w-0">
+          <div class="flex items-center justify-between gap-2">
+            <span data-chat-row-title class="text-sm font-black truncate flex items-center gap-1">${escapeHtml(rawName)}${badge}</span>
+            <span class="flex items-center gap-1.5 text-[10px] text-[var(--sy-text-muted)] shrink-0">${pinIcon}${muteIcon}${escapeHtml(timeLabel)}</span>
+          </div>
+          <div class="flex items-center justify-between gap-2 mt-0.5">
+            <p class="text-xs ${isUnread ? 'font-bold text-[var(--sy-text)]' : 'text-[var(--sy-text-secondary)]'} truncate">${escapeHtml(item.lastMsg || '')}</p>
+            ${unreadDot}
+          </div>
+        </div>
+      </button>`;
+  };
+
+  const renderedRows: string[] = [];
+  for (const [partnerId, item] of items) {
+    const isBroadcast = partnerId === 'nexgen_broadcast';
+    if (isBroadcast) {
+      const rawName = appState.broadcastConfig.name;
+      const pfp = sanitizeUrl(appState.broadcastConfig.pfp, BRAND_FALLBACK_ICON);
+      renderedRows.push(buildChatRowHtml(partnerId, item, rawName, pfp));
+      continue;
+    }
+
+    const cachedPartner = !partnerId.startsWith('-') ? appState.usersCache.get(partnerId) : undefined;
+    const rawName = !isPlaceholderChatName(item.name)
+      ? (item.name || '').trim()
+      : cachedPartner && !isPlaceholderChatName(cachedPartner.name)
+        ? cachedPartner.name.trim()
+        : '';
+
+    if (!rawName) {
+      needsMetaResolution.push([partnerId, item]);
+      continue;
+    }
+
+    const preferredPfp = (item.pfp || cachedPartner?.pfp || '').trim();
+    if (!preferredPfp) {
+      needsMetaResolution.push([partnerId, { ...item, name: rawName }]);
+    }
+    const pfp = sanitizeUrl(preferredPfp, buildAvatarFallback(rawName));
+    renderedRows.push(buildChatRowHtml(partnerId, item, rawName, pfp));
+  }
+
+  listEl.innerHTML = renderedRows.join('');
+  filterLocalChats();
+
+  if (needsMetaResolution.length > 0) {
+    void Promise.all(
+      needsMetaResolution.map(async ([partnerId, item]) => {
+        const meta = await resolveChatPartnerMeta(partnerId, item);
+        if (token !== chatListRenderToken || isPlaceholderChatName(meta.name)) return;
+        const safePfp = sanitizeUrl(meta.pfp, buildAvatarFallback(meta.name));
+        const existingRow = Array.from(listEl.querySelectorAll<HTMLButtonElement>('[data-chat-partner-id]')).find(
+          (el) => el.dataset.chatPartnerId === partnerId,
+        );
+        if (existingRow) {
+          existingRow.dataset.chatRowName = meta.name.toLowerCase();
+          existingRow.onclick = () => void openChat(partnerId, meta.name, safePfp);
+          const cached = chatListMetaMap.get(partnerId);
+          if (cached) {
+            cached.name = meta.name;
+            cached.pfp = safePfp;
+          }
+          const titleEl = existingRow.querySelector<HTMLElement>('[data-chat-row-title]');
+          const imgEl = existingRow.querySelector<HTMLImageElement>('[data-chat-row-img]');
+          if (titleEl) titleEl.textContent = meta.name;
+          if (imgEl) imgEl.src = safePfp;
+        } else {
+          const temp = document.createElement('div');
+          temp.innerHTML = buildChatRowHtml(partnerId, item, meta.name, safePfp);
+          const newRow = temp.firstElementChild;
+          if (newRow) {
+            listEl.appendChild(newRow);
+            filterLocalChats();
+          }
+        }
+      }),
+    );
+  }
+}
+
 export function loadChatList(): void {
   const myUid = appState.myData?.uid;
   const listEl = document.getElementById('chats-list');
@@ -310,155 +546,113 @@ export function loadChatList(): void {
 
   bindChatListLongPress(listEl);
 
-  if (rtdb) {
-    const unsubBlocks = onValue(ref(rtdb, `blocks/${myUid}`), (bSnap) => {
+  const hasVisibleRows = Boolean(listEl.querySelector('.sy-chat-list-row'));
+  if (!hasVisibleRows) {
+    const cachedItems = readChatsDisplayCache(myUid);
+    if (cachedItems.length > 0) {
+      const cachedMap: Record<string, Partial<ChatSummary> & { unread?: boolean; pinned?: boolean; muted?: boolean }> =
+        {};
+      cachedItems.forEach((entry) => {
+        cachedMap[entry.id] = entry;
+      });
+      renderChatListSnapshot(listEl, myUid, cachedMap, { persistCache: false });
+    } else {
+      listEl.innerHTML = `<div class="py-12 text-center text-xs font-bold text-[var(--sy-text-muted)]"><i class="fas fa-spinner fa-spin mr-1.5"></i> Loading chats...</div>`;
+    }
+  }
+
+  if (!rtdb) return;
+
+  const unsubBlocks = onValue(
+    ref(rtdb, `blocks/${myUid}`),
+    (bSnap) => {
       myBlockedUidSet.clear();
       if (bSnap.exists()) {
         Object.keys(bSnap.val() || {}).forEach((uid) => {
           myBlockedUidSet.add(uid);
         });
       }
-    });
-    appState.listeners.register('chat:my-blocks', unsubBlocks);
-  }
+    },
+    () => undefined,
+  );
+  appState.listeners.register('chat:my-blocks', unsubBlocks);
 
-  const unsub = onValue(ref(rtdb, `user_chats/${myUid}`), (snap) => {
-    const raw = (snap.exists() ? snap.val() : {}) as Record<
-      string,
-      Partial<ChatSummary> & { unread?: boolean; pinned?: boolean; muted?: boolean }
-    >;
-    const items = Object.entries(raw)
-      .filter(([partnerId, val]) => isActiveChatRecord(partnerId, val))
-      .sort((a, b) => {
-        if (a[0] === 'nexgen_broadcast') return -1;
-        if (b[0] === 'nexgen_broadcast') return 1;
-        const pinDiff = Number(Boolean(b[1].pinned)) - Number(Boolean(a[1].pinned));
-        if (pinDiff !== 0) return pinDiff;
-        return Number(b[1].time || 0) - Number(a[1].time || 0);
-      });
+  let receivedLiveUpdate = false;
 
-    const activeContacts = new Set<string>();
-    items.forEach(([partnerId]) => {
-      if (partnerId && !partnerId.startsWith('-')) activeContacts.add(partnerId);
-    });
-    seedContactsCache(myUid, activeContacts);
-
-    chatListMetaMap.clear();
-
-    let unreadCount = 0;
-    items.forEach(([, v]) => {
-      if (v.unread) unreadCount += 1;
-    });
-    const badgeEl = document.getElementById('chats-global-badge');
-    if (badgeEl) {
-      if (unreadCount > 0) {
-        badgeEl.textContent = unreadCount > 9 ? '9+' : String(unreadCount);
-        badgeEl.classList.remove('hidden');
-      } else {
-        badgeEl.textContent = '';
-        badgeEl.classList.add('hidden');
-      }
-    }
-
-    if (items.length === 0) {
-      listEl.innerHTML = `
-        <div class="py-16 px-6 text-center space-y-2">
-          <p class="text-sm font-black">No Conversations Yet</p>
-          <p class="text-xs text-[var(--sy-text-secondary)]">Tap Search to find people and start messaging.</p>
-        </div>`;
+  const showChatLoadError = (err: unknown) => {
+    console.warn('loadChatList error:', err);
+    const rawMsg = err instanceof Error ? err.message : String(err || '');
+    const isPerm = /permission/i.test(rawMsg);
+    if (isPerm && chatTokenRetryUid !== myUid && auth?.currentUser) {
+      chatTokenRetryUid = myUid;
+      void auth.currentUser
+        .getIdToken(true)
+        .then(() => {
+          loadChatList();
+        })
+        .catch(() => {
+          if (!receivedLiveUpdate && !listEl.querySelector('.sy-chat-list-row')) {
+            listEl.innerHTML = `
+              <div class="py-16 px-6 text-center space-y-3">
+                <i class="fas fa-exclamation-circle text-2xl text-red-500"></i>
+                <p class="text-sm font-black">Unable to load chats</p>
+                <p class="text-xs text-[var(--sy-text-secondary)]">Please sign out and sign in again to refresh access.</p>
+                <button type="button" onclick="loadChatList()" class="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold transition active:scale-95">
+                  <i class="fas fa-sync-alt mr-1.5"></i> Retry
+                </button>
+              </div>`;
+          }
+        });
       return;
     }
 
-    const token = ++chatListRenderToken;
-    const needsMetaResolution: Array<[string, Partial<ChatSummary> & { unread?: boolean }]> = [];
-
-    listEl.innerHTML = items
-      .map(([partnerId, item]) => {
-        const isBroadcast = partnerId === 'nexgen_broadcast';
-        const rawName = isBroadcast ? appState.broadcastConfig.name : item.name || 'Syphra User';
-        if (!isBroadcast && (isPlaceholderChatName(item.name) || !item.pfp)) {
-          needsMetaResolution.push([partnerId, item]);
-        }
-        const pfp = isBroadcast
-          ? sanitizeUrl(appState.broadcastConfig.pfp, BRAND_FALLBACK_ICON)
-          : sanitizeUrl(item.pfp, buildAvatarFallback(rawName));
-
-        const isPinned = Boolean(item.pinned);
-        const isMuted = Boolean(item.muted);
-        const isUnread = Boolean(item.unread);
-
-        chatListMetaMap.set(partnerId, {
-          partnerId,
-          name: rawName,
-          pfp,
-          pinned: isPinned,
-          muted: isMuted,
-          unread: isUnread,
-        });
-
-        const badge = isBroadcast && appState.broadcastConfig.isVerified ? getVerifiedBadgeMarkup(14) : '';
-        const pinIcon = isPinned
-          ? `<i class="fas fa-thumbtack text-[10px] text-blue-500 rotate-45 shrink-0" aria-label="Pinned"></i>`
-          : '';
-        const muteIcon = isMuted
-          ? `<i class="fas fa-bell-slash text-[10px] text-[var(--sy-text-muted)] shrink-0" aria-label="Muted"></i>`
-          : '';
-        const unreadDot = isUnread ? `<span class="w-2.5 h-2.5 rounded-full bg-blue-600 shrink-0"></span>` : '';
-        const timeLabel = Number(item.time || 0) > 0 ? getRelativeTimeString(item.time) : '';
-
-        return `
-          <button
-            type="button"
-            data-chat-partner-id="${escapeHtml(partnerId)}"
-            data-chat-row-name="${escapeHtml(rawName.toLowerCase())}"
-            data-chat-unread="${isUnread ? '1' : '0'}"
-            data-chat-pinned="${isPinned ? '1' : '0'}"
-            data-chat-muted="${isMuted ? '1' : '0'}"
-            onclick="openChat('${escapeHtml(partnerId)}', '${escapeHtml(rawName)}', '${escapeHtml(pfp)}')"
-            class="sy-chat-list-row w-full px-4 py-3 flex items-center gap-3 hover:bg-[var(--sy-surface-muted)] text-left transition"
-          >
-            <img data-chat-row-img src="${escapeHtml(pfp)}" alt="" class="w-12 h-12 rounded-full object-cover border border-[var(--sy-border)] shrink-0" loading="lazy">
-            <div class="flex-1 min-w-0">
-              <div class="flex items-center justify-between gap-2">
-                <span data-chat-row-title class="text-sm font-black truncate flex items-center gap-1">${escapeHtml(rawName)}${badge}</span>
-                <span class="flex items-center gap-1.5 text-[10px] text-[var(--sy-text-muted)] shrink-0">${pinIcon}${muteIcon}${escapeHtml(timeLabel)}</span>
-              </div>
-              <div class="flex items-center justify-between gap-2 mt-0.5">
-                <p class="text-xs ${isUnread ? 'font-bold text-[var(--sy-text)]' : 'text-[var(--sy-text-secondary)]'} truncate">${escapeHtml(item.lastMsg || '')}</p>
-                ${unreadDot}
-              </div>
-            </div>
-          </button>`;
-      })
-      .join('');
-
-    filterLocalChats();
-
-    if (needsMetaResolution.length > 0) {
-      void Promise.all(
-        needsMetaResolution.map(async ([partnerId, item]) => {
-          const meta = await resolveChatPartnerMeta(partnerId, item);
-          if (token !== chatListRenderToken || isPlaceholderChatName(meta.name)) return;
-          const row = Array.from(listEl.querySelectorAll<HTMLButtonElement>('[data-chat-partner-id]')).find(
-            (el) => el.dataset.chatPartnerId === partnerId,
-          );
-          if (!row) return;
-          const safePfp = sanitizeUrl(meta.pfp, buildAvatarFallback(meta.name));
-          row.dataset.chatRowName = meta.name.toLowerCase();
-          row.onclick = () => void openChat(partnerId, meta.name, safePfp);
-          const cached = chatListMetaMap.get(partnerId);
-          if (cached) {
-            cached.name = meta.name;
-            cached.pfp = safePfp;
-          }
-          const titleEl = row.querySelector<HTMLElement>('[data-chat-row-title]');
-          const imgEl = row.querySelector<HTMLImageElement>('[data-chat-row-img]');
-          if (titleEl) titleEl.textContent = meta.name;
-          if (imgEl) imgEl.src = safePfp;
-        }),
-      );
+    if (!receivedLiveUpdate && !listEl.querySelector('.sy-chat-list-row')) {
+      const detail = isPerm
+        ? 'Please sign out and sign in again to refresh access.'
+        : 'Check your connection and tap Retry.';
+      listEl.innerHTML = `
+        <div class="py-16 px-6 text-center space-y-3">
+          <i class="fas fa-exclamation-circle text-2xl text-red-500"></i>
+          <p class="text-sm font-black">Unable to load chats</p>
+          <p class="text-xs text-[var(--sy-text-secondary)]">${escapeHtml(detail)}</p>
+          <button type="button" onclick="loadChatList()" class="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold transition active:scale-95">
+            <i class="fas fa-sync-alt mr-1.5"></i> Retry
+          </button>
+        </div>`;
     }
-  });
+  };
+
+  // Parallel safety read so chats paint promptly even if the realtime listener stalls on cold sockets
+  void get(ref(rtdb, `user_chats/${myUid}`))
+    .then((snap) => {
+      if (receivedLiveUpdate) return;
+      receivedLiveUpdate = true;
+      const raw = (snap.exists() ? snap.val() : {}) as Record<
+        string,
+        Partial<ChatSummary> & { unread?: boolean; pinned?: boolean; muted?: boolean }
+      >;
+      renderChatListSnapshot(listEl, myUid, raw, { persistCache: true });
+    })
+    .catch((err) => {
+      if (!receivedLiveUpdate) {
+        showChatLoadError(err);
+      }
+    });
+
+  const unsub = onValue(
+    ref(rtdb, `user_chats/${myUid}`),
+    (snap) => {
+      receivedLiveUpdate = true;
+      const raw = (snap.exists() ? snap.val() : {}) as Record<
+        string,
+        Partial<ChatSummary> & { unread?: boolean; pinned?: boolean; muted?: boolean }
+      >;
+      renderChatListSnapshot(listEl, myUid, raw, { persistCache: true });
+    },
+    (err) => {
+      showChatLoadError(err);
+    },
+  );
 
   appState.listeners.register('chats:list', unsub);
 }
@@ -557,7 +751,9 @@ export async function markAllChatsAsRead(event?: Event): Promise<void> {
     Object.keys(snap.val() || {}).forEach((k) => {
       updates[`user_chats/${myUid}/${k}/unread`] = false;
     });
-    await update(ref(rtdb), updates);
+    if (Object.keys(updates).length > 0) {
+      await update(ref(rtdb), updates);
+    }
     showToast('All chats marked as read', 'success');
   });
 }
@@ -576,8 +772,13 @@ export async function clearAllConversations(event?: Event): Promise<void> {
   });
   if (!ok || !requireOnline()) return;
 
-  await remove(ref(rtdb, `user_chats/${myUid}`));
-  showToast('Chat list cleared', 'info');
+  try {
+    await remove(ref(rtdb, `user_chats/${myUid}`));
+    showToast('Chat list cleared', 'info');
+  } catch (err) {
+    console.warn('[RTDB denied] clearAllConversations:', err);
+    showToast('Unable to clear chat list right now.', 'error');
+  }
 }
 
 export async function openChat(partnerUid: string, partnerName: string, partnerPfp: string): Promise<void> {
@@ -589,6 +790,9 @@ export async function openChat(partnerUid: string, partnerName: string, partnerP
   appState.listeners.unregister('chat:active-meta');
   appState.listeners.unregister('chat:block-me');
   appState.listeners.unregister('chat:block-them');
+  appState.listeners.unregister('chat:typing');
+  clearMyTypingStatus();
+  setPartnerTypingUi(false);
 
   activeChatMessagesLimit = 45;
   lastLoadedChatEntries = [];
@@ -619,9 +823,15 @@ export async function openChat(partnerUid: string, partnerName: string, partnerP
   const blockedNotice = document.getElementById('chat-blocked-notice');
   const msgContainer = document.getElementById('messages-container');
 
-  // Clear previous conversation DOM immediately so stale messages never flash
+  // Paint cached messages in 0ms so opening a chat feels instant; fall back to spinner only on cold rooms
+  const cachedEntries = readCachedChatMessages(appState.activeChatId);
   if (msgContainer) {
-    msgContainer.innerHTML = `<p class="text-center text-xs text-[var(--sy-text-muted)] py-12 font-semibold"><i class="fas fa-spinner fa-spin mr-1.5"></i>Loading messages...</p>`;
+    if (cachedEntries.length > 0) {
+      lastLoadedChatEntries = cachedEntries;
+      renderChatMessageEntries(msgContainer, cachedEntries, myUid);
+    } else {
+      msgContainer.innerHTML = `<p class="text-center text-xs text-[var(--sy-text-muted)] py-12 font-semibold"><i class="fas fa-spinner fa-spin mr-1.5"></i>Loading messages...</p>`;
+    }
   }
   if (statusEl) {
     statusEl.textContent = isBroadcast ? 'official announcement channel' : 'connecting...';
@@ -658,7 +868,7 @@ export async function openChat(partnerUid: string, partnerName: string, partnerP
     void get(chatRef).then((chatSnap) => {
       if (sessionToken !== activeChatSessionToken) return;
       if (chatSnap.exists() && (chatSnap.val() as { unread?: boolean })?.unread) {
-        void update(chatRef, { unread: false });
+        void update(chatRef, { unread: false }).catch(() => undefined);
       }
     }).catch(() => undefined);
   }
@@ -721,38 +931,60 @@ export async function openChat(partnerUid: string, partnerName: string, partnerP
           ? 'Group Secure Mode is active. Only admins can send messages.'
           : 'You are currently restricted from sending messages in this group.';
       }
-    });
+    }, () => undefined);
     appState.listeners.register('chat:active-meta', unsubGroup);
   } else if (rtdb) {
     // 1:1 status + bidirectional block check
-    const unsubStatus = onValue(ref(rtdb, `status/${partnerUid}`), (sSnap) => {
-      if (sessionToken !== activeChatSessionToken) return;
-      if (statusEl) statusEl.textContent = formatLastSeenString(sSnap.val());
-    });
+    const unsubStatus = onValue(
+      ref(rtdb, `status/${partnerUid}`),
+      (sSnap) => {
+        if (sessionToken !== activeChatSessionToken) return;
+        if (statusEl) statusEl.textContent = formatLastSeenString(sSnap.val());
+      },
+      () => undefined,
+    );
     appState.listeners.register('chat:active-meta', unsubStatus);
 
     const refreshBlocks = async () => {
-      const [myBlock, theirBlock] = await Promise.all([
-        get(ref(rtdb, `blocks/${myUid}/${partnerUid}`)),
-        get(ref(rtdb, `blocks/${partnerUid}/${myUid}`)),
-      ]);
-      if (sessionToken !== activeChatSessionToken) return;
-      const iBlocked = myBlock.exists();
-      if (iBlocked) myBlockedUidSet.add(partnerUid);
-      else myBlockedUidSet.delete(partnerUid);
-      const blocked = iBlocked || theirBlock.exists();
-      inputRow?.classList.toggle('hidden', blocked);
-      blockedNotice?.classList.toggle('hidden', !blocked);
-      if (blockBtn) {
-        blockBtn.innerHTML = iBlocked
-          ? '<i class="fas fa-unlock w-4 text-center"></i> Unblock'
-          : '<i class="fas fa-ban w-4 text-center"></i> Block';
+      try {
+        const [myBlock, theirBlock] = await Promise.all([
+          get(ref(rtdb, `blocks/${myUid}/${partnerUid}`)),
+          get(ref(rtdb, `blocks/${partnerUid}/${myUid}`)),
+        ]);
+        if (sessionToken !== activeChatSessionToken) return;
+        const iBlocked = myBlock.exists();
+        if (iBlocked) myBlockedUidSet.add(partnerUid);
+        else myBlockedUidSet.delete(partnerUid);
+        const blocked = iBlocked || theirBlock.exists();
+        inputRow?.classList.toggle('hidden', blocked);
+        blockedNotice?.classList.toggle('hidden', !blocked);
+        if (blockBtn) {
+          blockBtn.innerHTML = iBlocked
+            ? '<i class="fas fa-unlock w-4 text-center"></i> Unblock'
+            : '<i class="fas fa-ban w-4 text-center"></i> Block';
+        }
+      } catch {
+        // ignore transient read errors
       }
     };
-    const unsubMyBlock = onValue(ref(rtdb, `blocks/${myUid}/${partnerUid}`), () => void refreshBlocks());
-    const unsubTheirBlock = onValue(ref(rtdb, `blocks/${partnerUid}/${myUid}`), () => void refreshBlocks());
+    const unsubMyBlock = onValue(ref(rtdb, `blocks/${myUid}/${partnerUid}`), () => void refreshBlocks(), () => undefined);
+    const unsubTheirBlock = onValue(ref(rtdb, `blocks/${partnerUid}/${myUid}`), () => void refreshBlocks(), () => undefined);
     appState.listeners.register('chat:block-me', unsubMyBlock);
     appState.listeners.register('chat:block-them', unsubTheirBlock);
+
+    // Live typing indicator listener for 1:1 DM room
+    const typingRoomId = appState.activeChatId;
+    if (typingRoomId) {
+      const unsubTyping = onValue(
+        ref(rtdb, `chats/${typingRoomId}/typing/${partnerUid}`),
+        (tSnap) => {
+          if (sessionToken !== activeChatSessionToken) return;
+          setPartnerTypingUi(Boolean(tSnap.val()));
+        },
+        () => undefined,
+      );
+      appState.listeners.register('chat:typing', unsubTyping);
+    }
   }
 
   loadMessages(sessionToken);
@@ -769,12 +1001,38 @@ export function closeChat(): void {
   appState.listeners.unregister('chat:active-meta');
   appState.listeners.unregister('chat:block-me');
   appState.listeners.unregister('chat:block-them');
+  appState.listeners.unregister('chat:typing');
+  clearMyTypingStatus();
+  setPartnerTypingUi(false);
   appState.activeChatId = null;
   appState.currentChatWithId = null;
   lastLoadedChatEntries = [];
   const msgContainer = document.getElementById('messages-container');
   if (msgContainer) msgContainer.innerHTML = '';
   clearReplyPreview();
+}
+
+function renderChatMessageEntries(
+  container: HTMLElement,
+  entries: Array<[string, ChatMessage]>,
+  myUid: string,
+): void {
+  if (entries.length === 0) {
+    container.innerHTML = `<p class="text-center text-xs text-[var(--sy-text-muted)] py-12 font-semibold">No messages yet. Say hello!</p>`;
+    return;
+  }
+
+  const loadOlderBtn =
+    entries.length >= activeChatMessagesLimit
+      ? `<div class="text-center pb-2"><button type="button" onclick="loadOlderChatMessages()" class="px-3 py-1 rounded-full bg-[var(--sy-surface)] border border-[var(--sy-border)] text-[10px] font-bold text-blue-500">Load older messages</button></div>`
+      : '';
+
+  stopAllVoiceNotePlayback();
+  container.innerHTML = loadOlderBtn + entries.map(([key, msg]) => renderMessageBubble(key, msg, myUid)).join('');
+  bindChatVoicePlayers(container);
+  bindChatMessageLongPress(container);
+  filterActiveChatMessages();
+  container.scrollTop = container.scrollHeight;
 }
 
 export function loadMessages(expectedToken = activeChatSessionToken): void {
@@ -786,10 +1044,13 @@ export function loadMessages(expectedToken = activeChatSessionToken): void {
   const isGroup = activeId.startsWith('-');
   const msgPath = isGroup ? `group_messages/${activeId}` : `chats/${activeId}/messages`;
   const q = rtdbQuery(ref(rtdb, msgPath), limitToLast(activeChatMessagesLimit));
+  let liveResolved = false;
 
-  const unsub = onValue(q, (snap) => {
+  const applySnapshot = (raw: Record<string, ChatMessage>, fromLive: boolean) => {
     if (expectedToken !== activeChatSessionToken || appState.activeChatId !== activeId) return;
-    const raw = (snap.exists() ? snap.val() : {}) as Record<string, ChatMessage>;
+    if (!fromLive && liveResolved) return;
+    if (fromLive) liveResolved = true;
+
     const now = Date.now();
     const entries = Object.entries(raw).filter(([, m]) => {
       if (!m) return false;
@@ -799,24 +1060,32 @@ export function loadMessages(expectedToken = activeChatSessionToken): void {
     });
 
     lastLoadedChatEntries = entries;
+    writeCachedChatMessages(activeId, entries);
+    renderChatMessageEntries(container, entries, myUid);
+  };
 
-    if (entries.length === 0) {
-      container.innerHTML = `<p class="text-center text-xs text-[var(--sy-text-muted)] py-12 font-semibold">No messages yet. Say hello!</p>`;
-      return;
-    }
+  // Fire a parallel one-shot get() for fastest first paint alongside the real-time listener
+  void get(q)
+    .then((snap) => {
+      const raw = (snap.exists() ? snap.val() : {}) as Record<string, ChatMessage>;
+      applySnapshot(raw, false);
+    })
+    .catch(() => undefined);
 
-    const loadOlderBtn =
-      entries.length >= activeChatMessagesLimit
-        ? `<div class="text-center pb-2"><button type="button" onclick="loadOlderChatMessages()" class="px-3 py-1 rounded-full bg-[var(--sy-surface)] border border-[var(--sy-border)] text-[10px] font-bold text-blue-500">Load older messages</button></div>`
-        : '';
-
-    stopAllVoiceNotePlayback();
-    container.innerHTML = loadOlderBtn + entries.map(([key, msg]) => renderMessageBubble(key, msg, myUid)).join('');
-    bindChatVoicePlayers(container);
-    bindChatMessageLongPress(container);
-    filterActiveChatMessages();
-    container.scrollTop = container.scrollHeight;
-  });
+  const unsub = onValue(
+    q,
+    (snap) => {
+      const raw = (snap.exists() ? snap.val() : {}) as Record<string, ChatMessage>;
+      applySnapshot(raw, true);
+    },
+    (err) => {
+      if (expectedToken !== activeChatSessionToken || appState.activeChatId !== activeId) return;
+      console.warn('[RTDB denied] loadMessages:', err);
+      if (lastLoadedChatEntries.length === 0) {
+        container.innerHTML = `<p class="text-center text-xs text-red-500 py-12 font-semibold">Unable to load messages.</p>`;
+      }
+    },
+  );
 
   appState.listeners.register('chat:messages', unsub);
 }
@@ -984,28 +1253,37 @@ export async function executeSingleChatClear(mode: 'messages' | 'conversation'):
         : `chats/${activeId}/messages`;
 
     if (rtdb) {
-      const snap = await get(ref(rtdb, msgPath));
-      if (snap.exists()) {
-        const updates: Record<string, boolean> = {};
-        Object.keys(snap.val() || {}).forEach((msgKey) => {
-          updates[`${msgPath}/${msgKey}/deletedFor/${myUid}`] = true;
-        });
-        if (Object.keys(updates).length > 0) {
-          await update(ref(rtdb), updates);
+      try {
+        if (!isBroadcast) {
+          const snap = await get(ref(rtdb, msgPath));
+          if (snap.exists()) {
+            const updates: Record<string, boolean> = {};
+            Object.keys(snap.val() || {}).forEach((msgKey) => {
+              updates[`${msgPath}/${msgKey}/deletedFor/${myUid}`] = true;
+            });
+            if (Object.keys(updates).length > 0) {
+              await update(ref(rtdb), updates);
+            }
+          }
         }
-      }
 
-      if (isDelete) {
-        await remove(ref(rtdb, `user_chats/${myUid}/${partnerId}`));
-      } else if (!isBroadcast) {
-        await update(ref(rtdb, `user_chats/${myUid}/${partnerId}`), {
-          lastMsg: 'Chat cleared',
-          unread: false,
-        });
+        if (isDelete && !isBroadcast) {
+          await remove(ref(rtdb, `user_chats/${myUid}/${partnerId}`));
+        } else if (!isBroadcast) {
+          await update(ref(rtdb, `user_chats/${myUid}/${partnerId}`), {
+            lastMsg: 'Chat cleared',
+            unread: false,
+          });
+        }
+      } catch (err) {
+        console.warn('[RTDB denied] executeSingleChatClear:', err);
+        showToast('Unable to update this chat right now.', 'error');
+        return;
       }
     }
 
     lastLoadedChatEntries = [];
+    removeCachedChatMessages(activeId);
     const container = document.getElementById('messages-container');
     if (container) {
       container.innerHTML = `<p class="text-center text-xs text-[var(--sy-text-muted)] py-12 font-semibold">No messages yet. Say hello!</p>`;
@@ -1017,11 +1295,111 @@ export async function executeSingleChatClear(mode: 'messages' | 'conversation'):
   });
 }
 
+let myTypingTimeout: ReturnType<typeof setTimeout> | null = null;
+let lastTypingState = false;
+let lastPartnerStatusText = '';
+
+function setPartnerTypingUi(isTyping: boolean): void {
+  const indicator = document.getElementById('chat-typing-indicator');
+  const statusEl = document.getElementById('chat-status');
+  if (indicator) {
+    indicator.classList.toggle('hidden', !isTyping);
+  }
+  if (statusEl) {
+    if (isTyping) {
+      if (statusEl.textContent && statusEl.textContent !== 'typing...') {
+        lastPartnerStatusText = statusEl.textContent;
+      }
+      statusEl.textContent = 'typing...';
+      statusEl.classList.add('text-blue-500');
+    } else {
+      statusEl.classList.remove('text-blue-500');
+      if (statusEl.textContent === 'typing...' && lastPartnerStatusText) {
+        statusEl.textContent = lastPartnerStatusText;
+      }
+    }
+  }
+}
+
+function clearMyTypingStatus(): void {
+  if (myTypingTimeout) {
+    clearTimeout(myTypingTimeout);
+    myTypingTimeout = null;
+  }
+  if (!lastTypingState) return;
+  lastTypingState = false;
+  const activeId = appState.activeChatId;
+  const partnerId = appState.currentChatWithId;
+  const myUid = appState.myData?.uid;
+  if (!activeId || !partnerId || !myUid || !rtdb) return;
+  if (partnerId.startsWith('-') || partnerId === 'nexgen_broadcast') return;
+  void set(ref(rtdb, `chats/${activeId}/typing/${myUid}`), null).catch(() => undefined);
+}
+
+function emitMyTypingActivity(): void {
+  const activeId = appState.activeChatId;
+  const partnerId = appState.currentChatWithId;
+  const myUid = appState.myData?.uid;
+  if (!activeId || !partnerId || !myUid || !rtdb) return;
+  if (partnerId.startsWith('-') || partnerId === 'nexgen_broadcast') return;
+  const input = document.getElementById('msg-input') as HTMLTextAreaElement | null;
+  const hasContent = Boolean(input?.value.trim());
+  if (!hasContent) {
+    clearMyTypingStatus();
+    return;
+  }
+  if (!lastTypingState) {
+    lastTypingState = true;
+    void set(ref(rtdb, `chats/${activeId}/typing/${myUid}`), true).catch(() => undefined);
+  }
+  if (myTypingTimeout) clearTimeout(myTypingTimeout);
+  myTypingTimeout = setTimeout(() => {
+    clearMyTypingStatus();
+  }, 2400);
+}
+
+function formatCallLogDuration(sec?: number): string {
+  const safe = Math.max(0, Math.floor(sec || 0));
+  const mins = Math.floor(safe / 60);
+  const rem = safe % 60;
+  return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+}
+
 function renderMessageBubble(key: string, msg: ChatMessage, myUid: string): string {
   const isMe = msg.sender === myUid;
-  const bubbleClass = isMe ? 'chat-bubble-me' : 'chat-bubble-them';
+  const bubbleClass = isMe ? 'chat-bubble-me sy-chat-bubble-out' : 'chat-bubble-them sy-chat-bubble-in';
   const alignClass = isMe ? 'items-end' : 'items-start';
   const safeUrl = sanitizeUrl(msg.mediaUrl);
+  const timeStr = new Date(msg.time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+  // Structured Call Log card (Missed call / Ended call duration + Call Back button)
+  if (msg.type === 'call_log' && !msg.isDeleted) {
+    const mode = msg.callMode === 'video' ? 'video' : 'audio';
+    const isMissed = msg.callStatus === 'missed' || msg.callStatus === 'declined';
+    const targetPartner = appState.currentChatWithId || (isMe ? '' : msg.sender);
+    const title = isMissed
+      ? `Missed ${mode} call`
+      : `${mode === 'video' ? 'Video' : 'Audio'} call • ${formatCallLogDuration(msg.callDurationSec)}`;
+    const iconCls = mode === 'video' ? 'fa-video' : 'fa-phone-alt';
+    const iconTone = isMissed ? 'bg-rose-500/15 text-rose-500' : 'bg-blue-500/15 text-blue-500';
+    return `
+      <div id="chat-msg-${escapeHtml(key)}" class="flex flex-col ${alignClass} sy-msg-enter">
+        <div class="max-w-[82%] min-w-[210px] px-3.5 py-2.5 rounded-2xl bg-[var(--sy-surface)] border border-[var(--sy-border)] text-[var(--sy-text)] shadow-xs flex items-center gap-3">
+          <span class="w-9 h-9 rounded-full ${iconTone} flex items-center justify-center shrink-0">
+            <i class="fas ${iconCls} text-xs"></i>
+          </span>
+          <div class="min-w-0 flex-1">
+            <p class="text-[12.5px] font-extrabold leading-tight truncate">${escapeHtml(title)}</p>
+            <p class="text-[10px] text-[var(--sy-text-muted)] font-semibold mt-0.5">${escapeHtml(timeStr)}</p>
+          </div>
+          ${
+            targetPartner && !targetPartner.startsWith('-') && targetPartner !== 'nexgen_broadcast'
+              ? `<button type="button" onclick="event.stopPropagation(); callBackUser('${escapeHtml(targetPartner)}', '${mode}')" class="px-2.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-[10.5px] font-extrabold shrink-0 active:scale-95 transition">Call Back</button>`
+              : ''
+          }
+        </div>
+      </div>`;
+  }
 
   const replyHtml = msg.replyTo
     ? `
@@ -1107,18 +1485,21 @@ function renderMessageBubble(key: string, msg: ChatMessage, myUid: string): stri
       ? `<button type="button" onclick="openReactionDetailsModal('${escapeHtml(key)}')" class="mt-0.5 px-2 py-0.5 rounded-full bg-[var(--sy-surface)] border border-[var(--sy-border)] text-[10px] font-bold shadow-sm">${escapeHtml(Array.from(new Set(reactionValues)).slice(0, 3).join(' '))} ${reactionValues.length}</button>`
       : '';
 
-  const timeStr = new Date(msg.time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const activeBubbleTheme = getSavedChatBubbleThemeId();
+  const mascotSide: 'out' | 'in' = isMe ? 'out' : 'in';
+  const mascotSvg = getBubbleThemeCornerSvg(activeBubbleTheme, mascotSide);
 
   return `
-    <div id="chat-msg-${escapeHtml(key)}" class="flex flex-col ${alignClass} group">
+    <div id="chat-msg-${escapeHtml(key)}" data-bubble-theme-row="1" class="flex flex-col ${alignClass} group sy-msg-enter">
       <div
         data-chat-msg-bubble
         data-chat-msg-key="${escapeHtml(key)}"
         data-chat-msg-sender="${escapeHtml(msg.sender)}"
         onclick="openMessageReactionPanel('${escapeHtml(key)}', '${escapeHtml(msg.sender)}')"
         ondblclick="quickHeartMessage('${escapeHtml(key)}')"
-        class="max-w-[78%] px-3.5 py-2 ${bubbleClass} shadow-sm cursor-pointer transition active:scale-[0.99]"
+        class="relative max-w-[78%] px-3.5 py-2 ${bubbleClass} shadow-sm cursor-pointer transition active:scale-[0.99]"
       >
+        <span data-chat-bubble-mascot-slot="${mascotSide}" class="pointer-events-none">${mascotSvg}</span>
         ${forwardedHtml}
         ${replyHtml}
         ${mediaHtml}
@@ -1218,7 +1599,12 @@ export async function quickHeartMessage(msgKey: string): Promise<void> {
   if (!activeId || !myUid || !rtdb) return;
   const isGroup = activeId.startsWith('-');
   const basePath = isGroup ? `group_messages/${activeId}` : `chats/${activeId}/messages`;
-  await set(ref(rtdb, `${basePath}/${msgKey}/reactions/${myUid}`), '❤️');
+  try {
+    await set(ref(rtdb, `${basePath}/${msgKey}/reactions/${myUid}`), '❤️');
+  } catch (err) {
+    console.warn('[RTDB denied] quickHeartMessage:', err);
+    showToast('Unable to react to this message right now.', 'error');
+  }
 }
 
 export function openMessageReactionPanel(msgKey: string, senderUid: string): void {
@@ -1238,8 +1624,13 @@ export async function submitMessageReaction(emoji: string): Promise<void> {
 
   const isGroup = activeId.startsWith('-');
   const basePath = isGroup ? `group_messages/${activeId}` : `chats/${activeId}/messages`;
-  await set(ref(rtdb, `${basePath}/${msgKey}/reactions/${myUid}`), emoji);
-  closeBottomSheet('sheet-msg-actions');
+  try {
+    await set(ref(rtdb, `${basePath}/${msgKey}/reactions/${myUid}`), emoji);
+    closeBottomSheet('sheet-msg-actions');
+  } catch (err) {
+    console.warn('[RTDB denied] submitMessageReaction:', err);
+    showToast('Unable to react to this message right now.', 'error');
+  }
 }
 
 export async function replyToSelectedMessage(): Promise<void> {
@@ -1251,7 +1642,7 @@ export async function replyToSelectedMessage(): Promise<void> {
   const preview: MessageReplyPreview = {
     key,
     senderUid: msg.sender,
-    senderName: senderProfile?.name || 'Syphra User',
+    senderName: senderProfile?.name || '',
     text: msg.text || '',
     mediaType: msg.mediaType || undefined,
   };
@@ -1259,7 +1650,7 @@ export async function replyToSelectedMessage(): Promise<void> {
   const bar = document.getElementById('chat-reply-preview');
   const senderEl = document.getElementById('chat-reply-sender');
   const textEl = document.getElementById('chat-reply-text');
-  if (senderEl) senderEl.textContent = `Replying to ${preview.senderName}`;
+  if (senderEl) senderEl.textContent = preview.senderName ? `Replying to ${preview.senderName}` : 'Replying';
   if (textEl) textEl.textContent = preview.text || (preview.mediaType ? `[${preview.mediaType}]` : 'Message');
   bar?.classList.remove('hidden');
   closeBottomSheet('sheet-msg-actions');
@@ -1307,30 +1698,35 @@ export async function openForwardMessageSheet(): Promise<void> {
   listEl.querySelectorAll<HTMLButtonElement>('[data-fwd-id]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const targetId = btn.dataset.fwdId;
-      const targetName = btn.dataset.fwdName || 'Syphra User';
+      const targetName = btn.dataset.fwdName || '';
       const targetPfp = btn.dataset.fwdPfp || '';
       if (!targetId || !appState.myData) return;
 
       await runLockedAction(`chat:fwd:${targetId}`, async () => {
-        const isGroup = targetId.startsWith('-');
-        const path = isGroup ? `group_messages/${targetId}` : `chats/${getSortedChatRoomId(myUid, targetId)}/messages`;
-        await push(ref(rtdb, path), {
-          sender: myUid,
-          text: originalMsg.text || '',
-          mediaUrl: originalMsg.mediaUrl || null,
-          mediaType: originalMsg.mediaType || null,
-          time: Date.now(),
-          status: 'sent',
-          forwarded: true,
-        });
-        await update(ref(rtdb, `user_chats/${myUid}/${targetId}`), {
-          name: targetName,
-          pfp: targetPfp,
-          lastMsg: originalMsg.text || 'Forwarded message',
-          time: Date.now(),
-        });
-        closeBottomSheet('sheet-forward-msg');
-        showToast('Message forwarded!', 'success');
+        try {
+          const isGroup = targetId.startsWith('-');
+          const path = isGroup ? `group_messages/${targetId}` : `chats/${getSortedChatRoomId(myUid, targetId)}/messages`;
+          await push(ref(rtdb, path), {
+            sender: myUid,
+            text: originalMsg.text || '',
+            mediaUrl: originalMsg.mediaUrl || null,
+            mediaType: originalMsg.mediaType || null,
+            time: Date.now(),
+            status: 'sent',
+            forwarded: true,
+          });
+          await update(ref(rtdb, `user_chats/${myUid}/${targetId}`), {
+            name: targetName,
+            pfp: targetPfp,
+            lastMsg: originalMsg.text || 'Forwarded message',
+            time: Date.now(),
+          });
+          closeBottomSheet('sheet-forward-msg');
+          showToast('Message forwarded!', 'success');
+        } catch (err) {
+          console.warn('[RTDB denied] forwardMessage:', err);
+          showToast('Unable to forward message right now.', 'error');
+        }
       });
     });
   });
@@ -1357,15 +1753,21 @@ export async function deleteSelectedMessage(mode: 'me' | 'everyone'): Promise<vo
   const basePath = isGroup ? `group_messages/${activeId}` : `chats/${activeId}/messages`;
 
   if (rtdb) {
-    if (isEveryone) {
-      await update(ref(rtdb, `${basePath}/${msgKey}`), {
-        text: '',
-        mediaUrl: null,
-        mediaType: null,
-        isDeleted: true,
-      });
-    } else {
-      await set(ref(rtdb, `${basePath}/${msgKey}/deletedFor/${myUid}`), true);
+    try {
+      if (isEveryone) {
+        await update(ref(rtdb, `${basePath}/${msgKey}`), {
+          text: '',
+          mediaUrl: null,
+          mediaType: null,
+          isDeleted: true,
+        });
+      } else {
+        await set(ref(rtdb, `${basePath}/${msgKey}/deletedFor/${myUid}`), true);
+      }
+    } catch (err) {
+      console.warn('[RTDB denied] deleteSelectedMessage:', err);
+      showToast('Unable to delete message right now.', 'error');
+      return;
     }
   }
   closeBottomSheet('sheet-msg-actions');
@@ -1393,7 +1795,8 @@ export async function openReactionDetailsModal(msgKey: string): Promise<void> {
 
   listEl.innerHTML = resolved
     .map(({ emoji, user }) => {
-      const name = user?.name || 'Syphra User';
+      const name = (user?.name || '').trim();
+      if (isPlaceholderChatName(name)) return '';
       const avatar = sanitizeUrl(user?.pfp, buildAvatarFallback(name));
       return `
         <div class="flex items-center justify-between gap-2 p-2 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)]">
@@ -1404,6 +1807,7 @@ export async function openReactionDetailsModal(msgKey: string): Promise<void> {
           <span class="text-lg">${escapeHtml(emoji)}</span>
         </div>`;
     })
+    .filter(Boolean)
     .join('');
 }
 
@@ -1439,63 +1843,74 @@ export async function sendMessage(overrideMedia?: { url: string; type: 'image' |
       ...(selfDestruct ? { expiresAt: Date.now() + 24 * 60 * 60 * 1000 } : {}),
     };
 
-    await push(ref(rtdb, msgPath), payload);
+    try {
+      await push(ref(rtdb, msgPath), payload);
 
-    const previewSummary =
-      text ||
-      (overrideMedia?.type === 'image'
-        ? 'Photo'
-        : overrideMedia?.type === 'video'
-          ? 'Video'
-          : overrideMedia?.type === 'audio'
-            ? 'Voice note'
-            : 'Message');
+      const previewSummary =
+        text ||
+        (overrideMedia?.type === 'image'
+          ? 'Photo'
+          : overrideMedia?.type === 'video'
+            ? 'Video'
+            : overrideMedia?.type === 'audio'
+              ? 'Voice note'
+              : 'Message');
 
-    if (!isBroadcast && !isGroup) {
-      await Promise.all([
-        update(ref(rtdb, `user_chats/${myData.uid}/${partnerId}`), {
-          name: appState.currentChatWithName,
-          pfp: appState.currentChatWithPfp,
-          lastMsg: previewSummary,
-          time: Date.now(),
-          unread: false,
-        }),
-        update(ref(rtdb, `user_chats/${partnerId}/${myData.uid}`), {
-          name: myData.name,
-          pfp: myData.pfp,
-          lastMsg: previewSummary,
-          time: Date.now(),
-          unread: true,
-        }),
-      ]);
-    } else if (isGroup) {
-      const grpSnap = await get(ref(rtdb, `groups/${partnerId}`));
-      if (grpSnap.exists()) {
-        const grp = grpSnap.val() as GroupRecord;
-        const members = Object.keys(grp.members || {});
-        const updates: Record<string, unknown> = {
-          [`groups/${partnerId}/lastMsg`]: previewSummary,
-          [`groups/${partnerId}/time`]: Date.now(),
-        };
-        members.forEach((mUid) => {
-          updates[`user_chats/${mUid}/${partnerId}`] = {
-            name: grp.name,
-            pfp: grp.pfp,
+      if (!isBroadcast && !isGroup) {
+        await Promise.all([
+          update(ref(rtdb, `user_chats/${myData.uid}/${partnerId}`), {
+            name: appState.currentChatWithName,
+            pfp: appState.currentChatWithPfp,
             lastMsg: previewSummary,
             time: Date.now(),
-            unread: mUid !== myData.uid,
-          };
-        });
-        await update(ref(rtdb), updates);
+            unread: false,
+          }),
+          update(ref(rtdb, `user_chats/${partnerId}/${myData.uid}`), {
+            name: myData.name,
+            pfp: myData.pfp,
+            lastMsg: previewSummary,
+            time: Date.now(),
+            unread: true,
+          }),
+        ]);
+      } else if (isGroup) {
+        const grpSnap = await get(ref(rtdb, `groups/${partnerId}`));
+        if (grpSnap.exists()) {
+          const grp = grpSnap.val() as GroupRecord;
+          const members = Object.keys(grp.members || {});
+          const nowTs = Date.now();
+          const isGroupAdmin = grp.owner === myData.uid || Boolean(grp.admins?.[myData.uid]);
+          const updates: Record<string, unknown> = {};
+          if (isGroupAdmin) {
+            updates[`groups/${partnerId}/lastMsg`] = previewSummary;
+            updates[`groups/${partnerId}/time`] = nowTs;
+          }
+          members.forEach((mUid) => {
+            updates[`user_chats/${mUid}/${partnerId}`] = {
+              name: grp.name,
+              pfp: grp.pfp,
+              lastMsg: previewSummary,
+              time: nowTs,
+              unread: mUid !== myData.uid,
+            };
+          });
+          if (Object.keys(updates).length > 0) {
+            await update(ref(rtdb), updates);
+          }
+        }
       }
-    }
 
-    if (input && !overrideMedia) {
-      input.value = '';
-      autoGrowTextarea(input, 110);
-      updateChatComposerButtons();
+      clearMyTypingStatus();
+      if (input && !overrideMedia) {
+        input.value = '';
+        autoGrowTextarea(input, 110);
+        updateChatComposerButtons();
+      }
+      clearReplyPreview();
+    } catch (err) {
+      console.warn('[RTDB denied] sendMessage:', err);
+      showToast('Unable to send message right now.', 'error');
     }
-    clearReplyPreview();
   });
 }
 
@@ -1532,17 +1947,22 @@ export async function toggleBlockUser(): Promise<void> {
   if (!myUid || !partnerUid || partnerUid.startsWith('-') || partnerUid === 'nexgen_broadcast') return;
 
   await runLockedAction(`chat:block:${partnerUid}`, async () => {
-    const snap = await get(ref(rtdb, `blocks/${myUid}/${partnerUid}`));
-    if (snap.exists()) {
-      await remove(ref(rtdb, `blocks/${myUid}/${partnerUid}`));
-      myBlockedUidSet.delete(partnerUid);
-      showToast('User unblocked', 'info');
-    } else {
-      await set(ref(rtdb, `blocks/${myUid}/${partnerUid}`), true);
-      myBlockedUidSet.add(partnerUid);
-      showToast('User blocked', 'warning');
+    try {
+      const snap = await get(ref(rtdb, `blocks/${myUid}/${partnerUid}`));
+      if (snap.exists()) {
+        await remove(ref(rtdb, `blocks/${myUid}/${partnerUid}`));
+        myBlockedUidSet.delete(partnerUid);
+        showToast('User unblocked', 'info');
+      } else {
+        await set(ref(rtdb, `blocks/${myUid}/${partnerUid}`), true);
+        myBlockedUidSet.add(partnerUid);
+        showToast('User blocked', 'warning');
+      }
+      document.getElementById('chat-dropdown-menu')?.classList.add('hidden');
+    } catch (err) {
+      console.warn('[RTDB denied] toggleBlockUser:', err);
+      showToast('Unable to update block status right now.', 'error');
     }
-    document.getElementById('chat-dropdown-menu')?.classList.add('hidden');
   });
 }
 
@@ -1576,36 +1996,329 @@ export function triggerThemeGallery(): void {
   }
 }
 
-export function openAppMediaModal(type: 'image' | 'video', url: string, title?: string): void {
+let mediaModalCleanup: (() => void) | null = null;
+
+function formatPreviewTime(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
+  const total = Math.floor(seconds);
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+}
+
+export function openFullscreenVideoPreview(url: string, poster?: string): void {
   const container = document.getElementById('chat-media-fullview-content');
   const modal = document.getElementById('modal-chat-media-fullview');
+  const headerBar = document.getElementById('app-media-modal-header');
   const titleEl = document.getElementById('app-media-modal-title');
   if (!container || !modal) return;
 
   const safe = sanitizeUrl(url);
   if (!safe) return;
-  if (titleEl) titleEl.textContent = title || (type === 'video' ? 'Video' : 'Photo');
+  const safePoster = sanitizeUrl(poster);
+
+  mediaModalCleanup?.();
+  mediaModalCleanup = null;
   clearSyphraVideoContainer(container);
 
-  if (type === 'video') {
-    mountSyphraVideoPlayer(container, {
-      src: safe,
-      videoClass: 'block w-auto max-w-full max-h-[80vh] rounded-2xl object-contain',
-      wrapperClass: 'w-fit max-w-full mx-auto rounded-2xl',
-      autoplay: true,
-      muted: false,
-      preload: 'auto',
+  // Pure minimal video preview: NO title/caption clutter, edge-to-edge width, sound ON, scrub bar at bottom
+  if (titleEl) titleEl.textContent = '';
+  headerBar?.classList.add('sy-preview-minimal');
+
+  container.className = 'relative w-full h-full flex items-center justify-center bg-black overflow-hidden';
+  container.innerHTML = `
+    <div id="fs-video-stage" class="relative w-full h-full flex items-center justify-center select-none bg-black">
+      <video id="fs-preview-video" src="${escapeHtml(safe)}" ${safePoster ? `poster="${escapeHtml(safePoster)}"` : ''} class="w-full max-w-full max-h-full object-contain bg-black" playsinline loop autoplay preload="auto"></video>
+      <div id="fs-video-tap-flash" class="pointer-events-none opacity-0 transition-opacity duration-200 absolute inset-0 flex items-center justify-center">
+        <span class="w-16 h-16 rounded-full bg-black/55 backdrop-blur-md border border-white/20 text-white flex items-center justify-center text-2xl shadow-2xl">
+          <i id="fs-video-tap-icon" class="fas fa-pause"></i>
+        </span>
+      </div>
+      <div id="fs-video-controls" class="absolute inset-x-0 bottom-0 px-4 pb-6 pt-10 bg-gradient-to-t from-black/75 via-black/30 to-transparent flex items-center gap-3 z-20">
+        <div id="fs-video-seek-track" class="relative flex-1 h-6 flex items-center cursor-pointer touch-none" role="slider" aria-label="Video progress">
+          <div class="w-full h-1 rounded-full bg-white/30 overflow-hidden">
+            <div id="fs-video-seek-fill" class="h-full bg-blue-500 rounded-full" style="width:0%"></div>
+          </div>
+          <div id="fs-video-seek-thumb" class="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-white shadow pointer-events-none" style="left:0%"></div>
+        </div>
+        <span id="fs-video-time" class="text-[11px] font-bold text-white/90 tabular-nums shrink-0">0:00</span>
+      </div>
+    </div>`;
+
+  const video = document.getElementById('fs-preview-video') as HTMLVideoElement | null;
+  const stage = document.getElementById('fs-video-stage');
+  const flash = document.getElementById('fs-video-tap-flash');
+  const flashIcon = document.getElementById('fs-video-tap-icon');
+  const track = document.getElementById('fs-video-seek-track');
+  const fill = document.getElementById('fs-video-seek-fill');
+  const thumb = document.getElementById('fs-video-seek-thumb');
+  const timeEl = document.getElementById('fs-video-time');
+
+  let flashTimer: ReturnType<typeof setTimeout> | null = null;
+  const triggerFlash = (isPaused: boolean) => {
+    if (flashIcon) flashIcon.className = isPaused ? 'fas fa-play pl-1' : 'fas fa-pause';
+    if (flash) {
+      flash.classList.remove('opacity-0');
+      flash.classList.add('opacity-100');
+    }
+    if (flashTimer) clearTimeout(flashTimer);
+    flashTimer = setTimeout(() => {
+      flash?.classList.remove('opacity-100');
+      flash?.classList.add('opacity-0');
+    }, 850);
+  };
+
+  if (video) {
+    video.muted = false;
+    video.controls = false;
+    void video.play().catch(() => undefined);
+
+    const syncProgress = () => {
+      const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+      const cur = Number.isFinite(video.currentTime) ? video.currentTime : 0;
+      const pct = dur > 0 ? Math.min(100, Math.max(0, (cur / dur) * 100)) : 0;
+      if (fill) fill.style.width = `${pct.toFixed(2)}%`;
+      if (thumb) thumb.style.left = `${pct.toFixed(2)}%`;
+      if (timeEl) timeEl.textContent = dur > 0 ? `${formatPreviewTime(cur)} / ${formatPreviewTime(dur)}` : formatPreviewTime(cur);
+    };
+    video.addEventListener('loadedmetadata', syncProgress);
+    video.addEventListener('timeupdate', syncProgress);
+
+    stage?.addEventListener('click', (ev) => {
+      if ((ev.target as HTMLElement)?.closest('#fs-video-controls')) return;
+      ev.stopPropagation();
+      if (video.paused || video.ended) {
+        video.muted = false;
+        void video.play().catch(() => undefined);
+        triggerFlash(false);
+      } else {
+        video.pause();
+        triggerFlash(true);
+      }
     });
-  } else {
-    container.innerHTML = `<img src="${escapeHtml(safe)}" alt="" class="block w-auto max-w-full max-h-[82vh] rounded-2xl object-contain mx-auto">`;
+
+    if (track) {
+      let scrubbing = false;
+      const seekAt = (clientX: number) => {
+        const rect = track.getBoundingClientRect();
+        const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / Math.max(1, rect.width)));
+        const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+        if (dur > 0) video.currentTime = ratio * dur;
+        if (fill) fill.style.width = `${(ratio * 100).toFixed(2)}%`;
+        if (thumb) thumb.style.left = `${(ratio * 100).toFixed(2)}%`;
+      };
+      track.addEventListener('pointerdown', (e) => {
+        e.stopPropagation();
+        scrubbing = true;
+        try {
+          track.setPointerCapture(e.pointerId);
+        } catch {
+          // ignore
+        }
+        seekAt(e.clientX);
+      });
+      track.addEventListener('pointermove', (e) => {
+        if (!scrubbing) return;
+        e.stopPropagation();
+        seekAt(e.clientX);
+      });
+      const endScrub = (e: Event) => {
+        if (!scrubbing) return;
+        e.stopPropagation();
+        scrubbing = false;
+      };
+      track.addEventListener('pointerup', endScrub);
+      track.addEventListener('pointercancel', endScrub);
+    }
   }
+
+  mediaModalCleanup = () => {
+    if (flashTimer) clearTimeout(flashTimer);
+  };
   modal.classList.remove('hidden');
 }
 
+export function openPhotoGalleryPreview(urls: string[], startIndex = 0): void {
+  const container = document.getElementById('chat-media-fullview-content');
+  const modal = document.getElementById('modal-chat-media-fullview');
+  const headerBar = document.getElementById('app-media-modal-header');
+  const titleEl = document.getElementById('app-media-modal-title');
+  if (!container || !modal) return;
+
+  const safeUrls = urls.map((u) => sanitizeUrl(u)).filter(Boolean);
+  if (safeUrls.length === 0) return;
+
+  let activeIdx = Math.max(0, Math.min(safeUrls.length - 1, startIndex));
+  let scale = 1;
+  let tx = 0;
+  let ty = 0;
+
+  mediaModalCleanup?.();
+  mediaModalCleanup = null;
+  clearSyphraVideoContainer(container);
+
+  if (titleEl) {
+    titleEl.textContent = safeUrls.length > 1 ? `${activeIdx + 1} / ${safeUrls.length}` : '';
+  }
+  headerBar?.classList.add('sy-preview-minimal');
+
+  container.className = 'relative w-full h-full flex items-center justify-center bg-black overflow-hidden touch-none';
+  container.innerHTML = `
+    <div id="fs-photo-stage" class="relative w-full h-full flex items-center justify-center overflow-hidden bg-black touch-none select-none">
+      <img id="fs-photo-img" src="${escapeHtml(safeUrls[activeIdx])}" alt="" class="w-full max-w-full max-h-full object-contain origin-center will-change-transform" draggable="false">
+      ${
+        safeUrls.length > 1
+          ? `<button type="button" id="fs-photo-prev" aria-label="Previous photo" class="absolute left-3 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-black/45 text-white border border-white/15 flex items-center justify-center z-20"><i class="fas fa-chevron-left"></i></button>
+             <button type="button" id="fs-photo-next" aria-label="Next photo" class="absolute right-3 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-black/45 text-white border border-white/15 flex items-center justify-center z-20"><i class="fas fa-chevron-right"></i></button>`
+          : ''
+      }
+    </div>`;
+
+  const img = document.getElementById('fs-photo-img') as HTMLImageElement | null;
+  const stage = document.getElementById('fs-photo-stage');
+
+  const applyTransform = (animate = false) => {
+    if (!img) return;
+    img.style.transition = animate ? 'transform 0.2s cubic-bezier(0.22, 1, 0.36, 1)' : 'none';
+    img.style.transform = `translate3d(${Math.round(tx)}px, ${Math.round(ty)}px, 0) scale(${scale.toFixed(3)})`;
+  };
+
+  const resetZoom = (animate = true) => {
+    scale = 1;
+    tx = 0;
+    ty = 0;
+    applyTransform(animate);
+  };
+
+  const showAt = (nextIdx: number) => {
+    if (safeUrls.length <= 1) return;
+    activeIdx = (nextIdx + safeUrls.length) % safeUrls.length;
+    if (img) img.src = safeUrls[activeIdx];
+    if (titleEl) titleEl.textContent = `${activeIdx + 1} / ${safeUrls.length}`;
+    resetZoom(false);
+  };
+
+  document.getElementById('fs-photo-prev')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    showAt(activeIdx - 1);
+  });
+  document.getElementById('fs-photo-next')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    showAt(activeIdx + 1);
+  });
+
+  if (stage) {
+    let pinchStartDist = 0;
+    let pinchStartScale = 1;
+    let panStartX = 0;
+    let panStartY = 0;
+    let originTx = 0;
+    let originTy = 0;
+    let swipeStartX = 0;
+    let isPanning = false;
+    let lastTapAt = 0;
+
+    const getTouchDist = (t: TouchList) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length === 2) {
+        isPanning = false;
+        pinchStartDist = getTouchDist(e.touches);
+        pinchStartScale = scale;
+      } else if (e.touches.length === 1) {
+        const now = Date.now();
+        if (now - lastTapAt < 260) {
+          lastTapAt = 0;
+          if (scale > 1.15) {
+            resetZoom(true);
+          } else {
+            scale = 2.4;
+            tx = 0;
+            ty = 0;
+            applyTransform(true);
+          }
+          return;
+        }
+        lastTapAt = now;
+        swipeStartX = e.touches[0].clientX;
+        if (scale > 1.05) {
+          isPanning = true;
+          panStartX = e.touches[0].clientX;
+          panStartY = e.touches[0].clientY;
+          originTx = tx;
+          originTy = ty;
+        }
+      }
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (e.touches.length === 2 && pinchStartDist > 0) {
+        e.preventDefault();
+        const nextScale = Math.min(4, Math.max(1, pinchStartScale * (getTouchDist(e.touches) / pinchStartDist)));
+        scale = nextScale;
+        if (scale <= 1.02) {
+          tx = 0;
+          ty = 0;
+        }
+        applyTransform(false);
+      } else if (e.touches.length === 1 && isPanning && scale > 1.05) {
+        e.preventDefault();
+        const maxOffsetX = Math.max(80, window.innerWidth * 0.45 * (scale - 1));
+        const maxOffsetY = Math.max(80, window.innerHeight * 0.4 * (scale - 1));
+        tx = Math.min(maxOffsetX, Math.max(-maxOffsetX, originTx + (e.touches[0].clientX - panStartX)));
+        ty = Math.min(maxOffsetY, Math.max(-maxOffsetY, originTy + (e.touches[0].clientY - panStartY)));
+        applyTransform(false);
+      }
+    };
+
+    const onTouchEnd = (e: TouchEvent) => {
+      if (e.touches.length < 2) pinchStartDist = 0;
+      if (scale <= 1.05 && safeUrls.length > 1 && e.changedTouches.length === 1 && !isPanning) {
+        const dx = e.changedTouches[0].clientX - swipeStartX;
+        if (Math.abs(dx) > 65) {
+          showAt(dx < 0 ? activeIdx + 1 : activeIdx - 1);
+        }
+      }
+      if (e.touches.length === 0) isPanning = false;
+      if (scale < 1) resetZoom(true);
+    };
+
+    stage.addEventListener('touchstart', onTouchStart, { passive: true });
+    stage.addEventListener('touchmove', onTouchMove, { passive: false });
+    stage.addEventListener('touchend', onTouchEnd, { passive: true });
+    stage.addEventListener('dblclick', () => {
+      if (scale > 1.15) resetZoom(true);
+      else {
+        scale = 2.4;
+        applyTransform(true);
+      }
+    });
+
+    mediaModalCleanup = () => {
+      stage.removeEventListener('touchstart', onTouchStart);
+      stage.removeEventListener('touchmove', onTouchMove);
+      stage.removeEventListener('touchend', onTouchEnd);
+    };
+  }
+
+  modal.classList.remove('hidden');
+}
+
+export function openAppMediaModal(type: 'image' | 'video', url: string, _title?: string): void {
+  if (type === 'video') {
+    openFullscreenVideoPreview(url);
+  } else {
+    openPhotoGalleryPreview([url], 0);
+  }
+}
+
 export function closeAppMediaModal(): void {
+  mediaModalCleanup?.();
+  mediaModalCleanup = null;
   const container = document.getElementById('chat-media-fullview-content');
   clearSyphraVideoContainer(container);
   document.getElementById('modal-chat-media-fullview')?.classList.add('hidden');
+  if (appState.currentTab === 'reels') {
+    (window as unknown as { resumeActiveReelIfVisible?: () => void }).resumeActiveReelIfVisible?.();
+  }
 }
 
 export function openChatMediaFullview(type: 'image' | 'video', url: string): void {
@@ -1616,7 +2329,11 @@ export function setupChatInputAndMediaHandlers(): void {
   const msgInput = document.getElementById('msg-input') as HTMLTextAreaElement | null;
   attachAutoGrowTextarea('msg-input', 110);
   attachAutoGrowTextarea('captured-preview-caption', 96);
-  msgInput?.addEventListener('input', updateChatComposerButtons);
+  msgInput?.addEventListener('input', () => {
+    updateChatComposerButtons();
+    emitMyTypingActivity();
+  });
+  msgInput?.addEventListener('blur', () => clearMyTypingStatus());
 
   // Chat photo/video picker
   const chatFileInput = document.getElementById('chat-file-input') as HTMLInputElement | null;
@@ -2048,8 +2765,13 @@ export async function togglePinChatConversation(): Promise<void> {
       document.querySelector<HTMLElement>(`.sy-chat-list-row[data-chat-partner-id="${partnerId}"]`)?.dataset
         .chatPinned === '1',
   );
-  await update(ref(rtdb, `user_chats/${myUid}/${partnerId}`), { pinned: !currentPinned });
-  showToast(!currentPinned ? 'Chat pinned' : 'Chat unpinned', 'success');
+  try {
+    await update(ref(rtdb, `user_chats/${myUid}/${partnerId}`), { pinned: !currentPinned });
+    showToast(!currentPinned ? 'Chat pinned' : 'Chat unpinned', 'success');
+  } catch (err) {
+    console.warn('[RTDB denied] togglePinChatConversation:', err);
+    showToast('Unable to update chat right now.', 'error');
+  }
 }
 
 export async function toggleMuteChatConversation(): Promise<void> {
@@ -2063,8 +2785,13 @@ export async function toggleMuteChatConversation(): Promise<void> {
       document.querySelector<HTMLElement>(`.sy-chat-list-row[data-chat-partner-id="${partnerId}"]`)?.dataset
         .chatMuted === '1',
   );
-  await update(ref(rtdb, `user_chats/${myUid}/${partnerId}`), { muted: !currentMuted });
-  showToast(!currentMuted ? 'Notifications muted' : 'Notifications unmuted', 'info');
+  try {
+    await update(ref(rtdb, `user_chats/${myUid}/${partnerId}`), { muted: !currentMuted });
+    showToast(!currentMuted ? 'Notifications muted' : 'Notifications unmuted', 'info');
+  } catch (err) {
+    console.warn('[RTDB denied] toggleMuteChatConversation:', err);
+    showToast('Unable to update chat right now.', 'error');
+  }
 }
 
 export async function toggleUnreadChatConversation(): Promise<void> {
@@ -2078,8 +2805,13 @@ export async function toggleUnreadChatConversation(): Promise<void> {
       document.querySelector<HTMLElement>(`.sy-chat-list-row[data-chat-partner-id="${partnerId}"]`)?.dataset
         .chatUnread === '1',
   );
-  await update(ref(rtdb, `user_chats/${myUid}/${partnerId}`), { unread: !currentUnread });
-  showToast(!currentUnread ? 'Marked as unread' : 'Marked as read', 'info');
+  try {
+    await update(ref(rtdb, `user_chats/${myUid}/${partnerId}`), { unread: !currentUnread });
+    showToast(!currentUnread ? 'Marked as unread' : 'Marked as read', 'info');
+  } catch (err) {
+    console.warn('[RTDB denied] toggleUnreadChatConversation:', err);
+    showToast('Unable to update chat right now.', 'error');
+  }
 }
 
 export function openInfoFromChatConversationOptions(): void {
@@ -2108,24 +2840,33 @@ async function clearOrDeleteChatByPartner(partnerId: string, deleteRow: boolean)
 
   await runLockedAction(`chat:conv-opt:${partnerId}:${deleteRow ? 'del' : 'clear'}`, async () => {
     if (rtdb) {
-      const snap = await get(ref(rtdb, msgPath));
-      if (snap.exists()) {
-        const updates: Record<string, boolean> = {};
-        Object.keys(snap.val() || {}).forEach((msgKey) => {
-          updates[`${msgPath}/${msgKey}/deletedFor/${myUid}`] = true;
-        });
-        if (Object.keys(updates).length > 0) {
-          await update(ref(rtdb), updates);
+      try {
+        if (!isBroadcast) {
+          const snap = await get(ref(rtdb, msgPath));
+          if (snap.exists()) {
+            const updates: Record<string, boolean> = {};
+            Object.keys(snap.val() || {}).forEach((msgKey) => {
+              updates[`${msgPath}/${msgKey}/deletedFor/${myUid}`] = true;
+            });
+            if (Object.keys(updates).length > 0) {
+              await update(ref(rtdb), updates);
+            }
+          }
         }
-      }
 
-      if (deleteRow && !isBroadcast) {
-        await remove(ref(rtdb, `user_chats/${myUid}/${partnerId}`));
-      } else if (!isBroadcast) {
-        await update(ref(rtdb, `user_chats/${myUid}/${partnerId}`), {
-          lastMsg: 'Chat cleared',
-          unread: false,
-        });
+        removeCachedChatMessages(isGroup ? partnerId : dmId);
+    if (deleteRow && !isBroadcast) {
+          await remove(ref(rtdb, `user_chats/${myUid}/${partnerId}`));
+        } else if (!isBroadcast) {
+          await update(ref(rtdb, `user_chats/${myUid}/${partnerId}`), {
+            lastMsg: 'Chat cleared',
+            unread: false,
+          });
+        }
+      } catch (err) {
+        console.warn('[RTDB denied] clearOrDeleteChatByPartner:', err);
+        showToast('Unable to update this chat right now.', 'error');
+        return;
       }
     }
 
@@ -2181,18 +2922,23 @@ export async function toggleBlockFromChatConversationOptions(): Promise<void> {
   }
 
   await runLockedAction(`chat:block:${partnerUid}`, async () => {
-    const snap = await get(ref(rtdb, `blocks/${myUid}/${partnerUid}`));
-    const rowEl = document.querySelector<HTMLElement>(`.sy-chat-list-row[data-chat-partner-id="${partnerUid}"]`);
-    if (snap.exists()) {
-      await remove(ref(rtdb, `blocks/${myUid}/${partnerUid}`));
-      myBlockedUidSet.delete(partnerUid);
-      if (rowEl) rowEl.dataset.chatBlocked = '0';
-      showToast('User unblocked', 'info');
-    } else {
-      await set(ref(rtdb, `blocks/${myUid}/${partnerUid}`), true);
-      myBlockedUidSet.add(partnerUid);
-      if (rowEl) rowEl.dataset.chatBlocked = '1';
-      showToast('User blocked', 'warning');
+    try {
+      const snap = await get(ref(rtdb, `blocks/${myUid}/${partnerUid}`));
+      const rowEl = document.querySelector<HTMLElement>(`.sy-chat-list-row[data-chat-partner-id="${partnerUid}"]`);
+      if (snap.exists()) {
+        await remove(ref(rtdb, `blocks/${myUid}/${partnerUid}`));
+        myBlockedUidSet.delete(partnerUid);
+        if (rowEl) rowEl.dataset.chatBlocked = '0';
+        showToast('User unblocked', 'info');
+      } else {
+        await set(ref(rtdb, `blocks/${myUid}/${partnerUid}`), true);
+        myBlockedUidSet.add(partnerUid);
+        if (rowEl) rowEl.dataset.chatBlocked = '1';
+        showToast('User blocked', 'warning');
+      }
+    } catch (err) {
+      console.warn('[RTDB denied] toggleBlockFromChatConversationOptions:', err);
+      showToast('Unable to update block status right now.', 'error');
     }
   });
 }
@@ -2219,14 +2965,22 @@ export async function leaveGroupFromChatConversationOptions(): Promise<void> {
       return;
     }
 
-    await update(ref(rtdb), {
+    const leaveUpdates: Record<string, null> = {
       [`groups/${groupId}/members/${myUid}`]: null,
-      [`groups/${groupId}/admins/${myUid}`]: null,
       [`user_chats/${myUid}/${groupId}`]: null,
-    });
-    if (appState.currentChatWithId === groupId) {
-      closeChat();
+    };
+    if (grp?.admins?.[myUid]) {
+      leaveUpdates[`groups/${groupId}/admins/${myUid}`] = null;
     }
-    showToast('Left group conversation', 'info');
+    try {
+      await update(ref(rtdb), leaveUpdates);
+      if (appState.currentChatWithId === groupId) {
+        closeChat();
+      }
+      showToast('Left group conversation', 'info');
+    } catch (err) {
+      console.warn('[RTDB denied] leaveGroupFromChatConversationOptions:', err);
+      showToast('Unable to leave group right now.', 'error');
+    }
   });
 }

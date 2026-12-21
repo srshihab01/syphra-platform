@@ -16,15 +16,122 @@ import { buildAvatarFallback, escapeHtml, getRelativeTimeString, sanitizeUrl } f
 let chatLockEnabledCache: boolean | null = null;
 let pendingUnlockResolve: ((unlocked: boolean) => void) | null = null;
 
+interface NavigatorUAData {
+  mobile?: boolean;
+  platform?: string;
+  brands?: Array<{ brand: string; version: string }>;
+  getHighEntropyValues?: (hints: string[]) => Promise<{
+    model?: string;
+    platform?: string;
+    platformVersion?: string;
+    brands?: Array<{ brand: string; version: string }>;
+    mobile?: boolean;
+  }>;
+}
+
+const DEVICE_MODEL_CACHE_KEY = 'syphra_real_device_label';
+
+function formatModelWithBrand(rawModel: string): string {
+  const m = rawModel.trim();
+  if (!m) return '';
+  if (/^(samsung|galaxy|oppo|vivo|realme|xiaomi|redmi|poco|oneplus|google|pixel|motorola|moto|iphone|ipad|honor|huawei|infinix|tecno|itel|nokia|sony|asus|nothing)/i.test(m)) {
+    return m;
+  }
+  if (/^SM-/i.test(m) || /^GT-/i.test(m) || /^SCH-/i.test(m)) return `Samsung ${m}`;
+  if (/^(CPH|P[A-Z]{2}M|PG[A-Z]{2})/i.test(m)) return `OPPO ${m}`;
+  if (/^RMX/i.test(m)) return `Realme ${m}`;
+  if (/^V2\d{3}/i.test(m) || /^PD\d{4}/i.test(m)) return `vivo ${m}`;
+  if (/^(M2\d|22\d{2}|23\d{2}|24\d{2}|25\d{2})/i.test(m)) return `Xiaomi / Redmi ${m}`;
+  if (/^(IN2\d|LE2\d|CPH2449|CPH2451|NE2\d|BE2\d|KB2\d|GM19)/i.test(m)) return `OnePlus ${m}`;
+  if (/^XT\d{4}/i.test(m)) return `Motorola ${m}`;
+  if (/^(X6\d{2}|X7\d{2})/i.test(m)) return `Infinix ${m}`;
+  if (/^(KG|KI|KJ|LH|CK)\d/i.test(m)) return `TECNO ${m}`;
+  if (/^(A063|A065|A142)/i.test(m)) return `Nothing Phone (${m})`;
+  return m;
+}
+
+function detectBrowserName(ua: string): string {
+  if (/EdgA?\/|EdgiOS/i.test(ua)) return 'Edge';
+  if (/OPR\/|Opera/i.test(ua)) return 'Opera';
+  if (/SamsungBrowser/i.test(ua)) return 'Samsung Internet';
+  if (/Firefox|FxiOS/i.test(ua)) return 'Firefox';
+  if (/Brave/i.test(ua)) return 'Brave';
+  if (/CriOS|Chrome/i.test(ua)) return 'Chrome';
+  if (/Safari/i.test(ua)) return 'Safari';
+  return 'Browser';
+}
+
 function buildDeviceLabel(): string {
-  const ua = navigator.userAgent || 'Browser';
-  const mobile = /Android|iPhone|iPad|Mobile/i.test(ua) ? 'Mobile' : 'Desktop';
-  let browser = 'Web Browser';
-  if (ua.includes('Edg')) browser = 'Edge';
-  else if (ua.includes('Chrome')) browser = 'Chrome';
-  else if (ua.includes('Firefox')) browser = 'Firefox';
-  else if (ua.includes('Safari')) browser = 'Safari';
-  return `${browser} on ${mobile}`;
+  try {
+    const cached = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(DEVICE_MODEL_CACHE_KEY) : '';
+    if (cached) return cached;
+  } catch {
+    // ignore
+  }
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+  const browser = detectBrowserName(ua);
+
+  // Extract real model token from Android UA when available: e.g. "; SM-S928B Build/"
+  const androidMatch = ua.match(/Android\s*([\d.]+)?;\s*(?:[a-z]{2}[-_][A-Z]{2};\s*)?([^;)]+?)\s*(?:Build\/|\))/i);
+  if (androidMatch) {
+    const androidVer = androidMatch[1] ? `Android ${androidMatch[1]}` : 'Android';
+    const rawModel = (androidMatch[2] || '').trim();
+    const isGenericK = !rawModel || rawModel === 'K' || /^wv$/i.test(rawModel) || /^Linux$/i.test(rawModel);
+    if (!isGenericK) {
+      return `${formatModelWithBrand(rawModel)} • ${browser}`;
+    }
+    return `${androidVer} • ${browser}`;
+  }
+  if (/iPhone/i.test(ua)) {
+    const iosVer = ua.match(/OS\s+(\d+[_\d]*)/i)?.[1]?.replace(/_/g, '.');
+    return `iPhone${iosVer ? ` (iOS ${iosVer})` : ''} • ${browser}`;
+  }
+  if (/iPad/i.test(ua)) {
+    return `iPad • ${browser}`;
+  }
+  if (/Windows NT/i.test(ua)) return `Windows PC • ${browser}`;
+  if (/Mac OS X|Macintosh/i.test(ua)) return `Mac • ${browser}`;
+  if (/CrOS/i.test(ua)) return `Chromebook • ${browser}`;
+  if (/Linux/i.test(ua)) return `Linux PC • ${browser}`;
+  return `${browser} • Web`;
+}
+
+async function detectRealDeviceInfo(): Promise<{ label: string; platform: string; browser: string }> {
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+  const browser = detectBrowserName(ua);
+  let platform = typeof navigator !== 'undefined' ? navigator.platform || 'Web' : 'Web';
+  let label = buildDeviceLabel();
+
+  const uaData = (typeof navigator !== 'undefined'
+    ? (navigator as unknown as { userAgentData?: NavigatorUAData }).userAgentData
+    : undefined);
+
+  if (uaData?.getHighEntropyValues) {
+    try {
+      const hints = await uaData.getHighEntropyValues(['model', 'platform', 'platformVersion', 'mobile']);
+      if (hints.platform) {
+        platform = hints.platformVersion
+          ? `${hints.platform} ${hints.platformVersion.split('.')[0]}`
+          : hints.platform;
+      }
+      if (hints.model && hints.model.trim()) {
+        const formatted = formatModelWithBrand(hints.model);
+        label = `${formatted} • ${browser}`;
+      } else if (hints.platform && /Android/i.test(hints.platform) && ua) {
+        const ver = hints.platformVersion ? ` ${hints.platformVersion.split('.')[0]}` : '';
+        label = `Android${ver} Phone • ${browser}`;
+      } else if (hints.platform) {
+        label = `${hints.platform} • ${browser}`;
+      }
+      if (typeof sessionStorage !== 'undefined' && label) {
+        sessionStorage.setItem(DEVICE_MODEL_CACHE_KEY, label);
+      }
+    } catch {
+      // keep UA-parsed label
+    }
+  }
+
+  return { label, platform, browser };
 }
 
 export function getOrCreateSessionId(): string {
@@ -42,14 +149,16 @@ export async function registerActiveSession(): Promise<void> {
   const user = auth.currentUser;
   if (!user) return;
   const sessionId = getOrCreateSessionId();
+  const device = await detectRealDeviceInfo();
   try {
     await apiFetch('/api/security-session', {
       method: 'POST',
       body: JSON.stringify({
         action: 'register',
         sessionId,
-        deviceLabel: buildDeviceLabel(),
-        platform: navigator.platform || 'web',
+        deviceLabel: device.label,
+        platform: device.platform,
+        browser: device.browser,
       }),
     });
   } catch {
@@ -483,25 +592,59 @@ export async function logoutFrom2FA(): Promise<void> {
   window.location.reload();
 }
 
+function syncSecurityCenterStatusPills(): void {
+  const chatLockPill = document.getElementById('security-chatlock-pill');
+  if (chatLockPill) {
+    const enabled = Boolean(chatLockEnabledCache);
+    chatLockPill.textContent = enabled ? 'On' : 'Off';
+    chatLockPill.className = enabled
+      ? 'px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[11px] font-bold'
+      : 'px-2.5 py-1 rounded-full bg-[var(--sy-surface-muted)] text-[var(--sy-text-secondary)] text-[11px] font-bold';
+  }
+  const twoFaPill = document.getElementById('security-2fa-pill');
+  if (twoFaPill) {
+    const enabled = Boolean(appState.myData?.twoFactorEnabled || appState.myData?.two_factor_pass);
+    twoFaPill.textContent = enabled ? 'Enabled' : 'Off';
+    twoFaPill.className = enabled
+      ? 'px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[11px] font-bold'
+      : 'px-2.5 py-1 rounded-full bg-[var(--sy-surface-muted)] text-[var(--sy-text-secondary)] text-[11px] font-bold';
+  }
+}
+
 export async function openSecurityCenter(): Promise<void> {
   document.getElementById('screen-security-center')?.classList.remove('hidden');
   const scrollWrap = document.getElementById('security-center-scroll');
   if (scrollWrap) scrollWrap.scrollTop = 0;
+  syncSecurityCenterStatusPills();
   await Promise.all([loadActiveSessions(), loadSecurityEvents(), loadBlockedUsersList()]);
+  syncSecurityCenterStatusPills();
+}
+
+function resolveSessionIconClass(label: string, platform?: string): string {
+  const txt = `${label} ${platform || ''}`.toLowerCase();
+  if (/iphone|android|phone|mobile|samsung|oppo|vivo|realme|xiaomi|redmi|poco|oneplus|pixel|infinix|tecno/.test(txt)) {
+    return 'fas fa-mobile-alt';
+  }
+  if (/ipad|tablet/.test(txt)) {
+    return 'fas fa-tablet-alt';
+  }
+  return 'fas fa-desktop';
 }
 
 async function loadActiveSessions(): Promise<void> {
   const container = document.getElementById('security-sessions-list');
+  const countEl = document.getElementById('security-sessions-count');
   const uid = appState.myData?.uid;
   if (!container || !uid) return;
-  container.innerHTML = `<p class="text-[var(--sy-text-muted)]">Loading active sessions...</p>`;
+  const realDevice = await detectRealDeviceInfo();
+  container.innerHTML = `<p class="text-[var(--sy-text-muted)] text-xs px-4 py-3">Loading active sessions...</p>`;
 
   try {
     const res = await apiFetch<{ sessions: UserSessionRecord[] }>('/api/security-session', {
       method: 'POST',
       body: JSON.stringify({ action: 'list' }),
     });
-    renderSessionsList(container, res.sessions || []);
+    renderSessionsList(container, res.sessions || [], realDevice, countEl);
   } catch {
     try {
       const q = query(
@@ -512,24 +655,43 @@ async function loadActiveSessions(): Promise<void> {
       );
       const snap = await getDocs(q);
       const list = snap.docs.map((d) => d.data() as UserSessionRecord);
-      renderSessionsList(container, list);
+      renderSessionsList(container, list, realDevice, countEl);
     } catch {
-      container.innerHTML = `<p class="text-[var(--sy-text-muted)]">Current device: ${escapeHtml(buildDeviceLabel())}</p>`;
+      renderSessionsList(container, [], realDevice, countEl);
     }
   }
 }
 
-function renderSessionsList(container: HTMLElement, sessions: UserSessionRecord[]): void {
+function renderSessionsList(
+  container: HTMLElement,
+  sessions: UserSessionRecord[],
+  realDevice: { label: string; platform: string; browser: string },
+  countEl?: HTMLElement | null,
+): void {
   const currentId = getOrCreateSessionId();
   const active = sessions.filter((s) => !s.revoked);
+  const totalCount = Math.max(1, active.length);
+  if (countEl) {
+    countEl.textContent = `${totalCount} ${totalCount === 1 ? 'device' : 'devices'} logged in`;
+  }
+
   if (active.length === 0) {
+    const icon = resolveSessionIconClass(realDevice.label, realDevice.platform);
     container.innerHTML = `
-      <div class="p-2.5 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] flex items-center justify-between gap-2">
-        <div class="min-w-0">
-          <p class="font-bold truncate">${escapeHtml(buildDeviceLabel())} <span class="text-emerald-500 text-[10px] ml-1">(This Device)</span></p>
-          <p class="text-[10px] text-[var(--sy-text-muted)]">Active now</p>
+      <div class="px-4 py-3.5 bg-emerald-500/[0.06] flex items-center justify-between gap-3">
+        <div class="flex items-center gap-3 min-w-0">
+          <div class="w-10 h-10 rounded-xl bg-[var(--sy-surface)] text-blue-600 flex items-center justify-center shrink-0">
+            <i class="${icon} text-lg"></i>
+          </div>
+          <div class="min-w-0">
+            <div class="flex items-center gap-1.5 flex-wrap">
+              <p class="font-extrabold text-[13px] truncate">${escapeHtml(realDevice.label)}</p>
+              <span class="px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-bold shrink-0">This Device</span>
+            </div>
+            <p class="text-[11px] text-[var(--sy-text-muted)] font-medium truncate mt-0.5">${escapeHtml(realDevice.platform)} • Active now</p>
+          </div>
         </div>
-        <span class="w-2 h-2 rounded-full bg-emerald-500 shrink-0"></span>
+        <span class="w-2.5 h-2.5 rounded-full bg-emerald-500 shrink-0 mr-1"></span>
       </div>`;
     return;
   }
@@ -537,16 +699,69 @@ function renderSessionsList(container: HTMLElement, sessions: UserSessionRecord[
   container.innerHTML = active
     .map((s) => {
       const isCurrent = s.sessionId === currentId;
+      const displayLabel = isCurrent ? realDevice.label : s.deviceLabel || realDevice.label;
+      const subText = isCurrent
+        ? `${realDevice.platform} • Active now`
+        : `${s.platform || 'Web'} • ${getRelativeTimeString(s.lastActiveAt)}`;
+      const icon = resolveSessionIconClass(displayLabel, s.platform || realDevice.platform);
+      if (isCurrent) {
+        return `
+          <div class="px-4 py-3.5 bg-emerald-500/[0.06] flex items-center justify-between gap-3">
+            <div class="flex items-center gap-3 min-w-0">
+              <div class="w-10 h-10 rounded-xl bg-[var(--sy-surface)] text-blue-600 flex items-center justify-center shrink-0">
+                <i class="${icon} text-lg"></i>
+              </div>
+              <div class="min-w-0">
+                <div class="flex items-center gap-1.5 flex-wrap">
+                  <p class="font-extrabold text-[13px] truncate">${escapeHtml(displayLabel)}</p>
+                  <span class="px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-bold shrink-0">This Device</span>
+                </div>
+                <p class="text-[11px] text-[var(--sy-text-muted)] font-medium truncate mt-0.5">${escapeHtml(subText)}</p>
+              </div>
+            </div>
+            <span class="w-2.5 h-2.5 rounded-full bg-emerald-500 shrink-0 mr-1"></span>
+          </div>`;
+      }
       return `
-        <div class="p-2.5 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] flex items-center justify-between gap-2">
-          <div class="min-w-0">
-            <p class="font-bold truncate">${escapeHtml(s.deviceLabel)} ${isCurrent ? '<span class="text-emerald-500 text-[10px] ml-1">(This Device)</span>' : ''}</p>
-            <p class="text-[10px] text-[var(--sy-text-muted)]">Active ${escapeHtml(getRelativeTimeString(s.lastActiveAt))}</p>
+        <div class="px-4 py-3.5 flex items-center justify-between gap-3">
+          <div class="flex items-center gap-3 min-w-0">
+            <div class="w-10 h-10 rounded-xl bg-[var(--sy-surface-muted)] text-[var(--sy-text-secondary)] flex items-center justify-center shrink-0">
+              <i class="${icon} text-lg"></i>
+            </div>
+            <div class="min-w-0">
+              <p class="font-extrabold text-[13px] truncate">${escapeHtml(displayLabel)}</p>
+              <p class="text-[11px] text-[var(--sy-text-muted)] font-medium truncate mt-0.5">${escapeHtml(subText)}</p>
+            </div>
           </div>
-          <span class="w-2 h-2 rounded-full ${isCurrent ? 'bg-emerald-500' : 'bg-blue-500'} shrink-0"></span>
+          <button type="button" onclick="revokeSingleSession('${escapeHtml(s.sessionId)}')" class="px-3 py-1.5 rounded-full border border-[var(--sy-border)] text-rose-500 text-[11px] font-bold hover:bg-rose-500/10 shrink-0 transition">Sign out</button>
         </div>`;
     })
     .join('');
+}
+
+export async function revokeSingleSession(sessionId: string): Promise<void> {
+  if (!sessionId) return;
+  const confirmed = await openConfirmSheet({
+    title: 'Sign Out This Device?',
+    message: 'This session will be signed out remotely.',
+    confirmLabel: 'Sign out',
+    danger: true,
+  });
+  if (!confirmed || !requireOnline()) return;
+
+  try {
+    await apiFetch('/api/security-session', {
+      method: 'POST',
+      body: JSON.stringify({
+        action: 'revoke',
+        sessionId,
+      }),
+    });
+    showToast('Device signed out', 'success');
+    await loadActiveSessions();
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : 'Unable to sign out remote device.', 'error');
+  }
 }
 
 export async function revokeOtherSessions(): Promise<void> {
@@ -587,21 +802,21 @@ async function loadSecurityEvents(): Promise<void> {
     );
     const snap = await getDocs(q);
     if (snap.empty) {
-      container.innerHTML = `<p class="text-[var(--sy-text-muted)]">No recent security events.</p>`;
+      container.innerHTML = `<p class="text-[var(--sy-text-muted)] px-4 py-3.5">No recent security events.</p>`;
       return;
     }
     container.innerHTML = snap.docs
       .map((d) => {
         const ev = d.data() as SecurityEventRecord;
         return `
-          <div class="p-2.5 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] flex items-center justify-between gap-2">
+          <div class="px-4 py-3 flex items-center justify-between gap-2">
             <span class="font-semibold truncate">${escapeHtml(ev.summary)}</span>
             <span class="text-[10px] text-[var(--sy-text-muted)] shrink-0">${escapeHtml(getRelativeTimeString(ev.createdAt))}</span>
           </div>`;
       })
       .join('');
   } catch {
-    container.innerHTML = `<p class="text-[var(--sy-text-muted)]">Security event log ready once connected.</p>`;
+    container.innerHTML = `<p class="text-[var(--sy-text-muted)] px-4 py-3.5">Security event log ready once connected.</p>`;
   }
 }
 
@@ -613,7 +828,7 @@ async function loadBlockedUsersList(): Promise<void> {
   try {
     const snap = await get(ref(rtdb, `blocks/${uid}`));
     if (!snap.exists()) {
-      container.innerHTML = `<p class="text-[var(--sy-text-muted)]">No blocked users.</p>`;
+      container.innerHTML = `<p class="text-[var(--sy-text-muted)] px-4 py-3.5">No blocked users.</p>`;
       return;
     }
     const blockedUids = Object.keys(snap.val() || {});
@@ -626,17 +841,19 @@ async function loadBlockedUsersList(): Promise<void> {
 
     container.innerHTML = profiles
       .map(({ uid: targetUid, profile }) => {
-        const name = profile?.name || 'Syphra User';
+        const name = (profile?.name || '').trim();
+        if (!name || ['syphra user', 'user', 'none', 'null', 'undefined'].includes(name.toLowerCase())) return '';
         const avatar = sanitizeUrl(profile?.pfp, buildAvatarFallback(name));
         return `
-          <div class="p-2.5 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] flex items-center justify-between gap-2">
-            <div class="flex items-center gap-2 min-w-0">
+          <div class="px-4 py-3 flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2.5 min-w-0">
               <img src="${escapeHtml(avatar)}" alt="" class="w-8 h-8 rounded-full object-cover">
               <span class="font-bold truncate">${escapeHtml(name)}</span>
             </div>
             <button type="button" data-unblock-uid="${escapeHtml(targetUid)}" class="px-3 py-1 rounded-lg bg-blue-600/15 text-blue-500 text-[10px] font-bold">Unblock</button>
           </div>`;
       })
+      .filter(Boolean)
       .join('');
 
     container.querySelectorAll<HTMLButtonElement>('[data-unblock-uid]').forEach((btn) => {

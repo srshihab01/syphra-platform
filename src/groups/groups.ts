@@ -282,7 +282,8 @@ export async function openGroupMemberListModal(mode: 'members' | 'admins'): Prom
     ? uids
         .map((id, i) => {
           const u = profiles[i];
-          const name = u?.name || (u?.username ? `@${u.username}` : 'Member');
+          const name = (u?.name || '').trim();
+          if (!name || ['syphra user', 'user', 'none', 'null', 'undefined'].includes(name.toLowerCase())) return '';
           const avatar = sanitizeUrl(u?.pfp, buildAvatarFallback(name));
           return `
             <button type="button" onclick="closeBottomSheet('sheet-group-member-list'); viewUserProfile('${escapeHtml(id)}')" class="w-full p-2.5 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] flex items-center justify-between gap-2 text-left">
@@ -293,6 +294,7 @@ export async function openGroupMemberListModal(mode: 'members' | 'admins'): Prom
               ${grp.owner === id ? '<span class="text-[10px] font-black text-blue-500 uppercase">Owner</span>' : ''}
             </button>`;
         })
+        .filter(Boolean)
         .join('')
     : `<p class="text-xs text-[var(--sy-text-muted)] text-center py-6">No entries yet.</p>`;
 }
@@ -791,7 +793,12 @@ export async function syncGroupAvatarEverywhere(
       updates[`user_chats/${memberUid}/${groupId}/pfp`] = newPfp;
     }
   });
-  await update(ref(rtdb), updates);
+  try {
+    await update(ref(rtdb), updates);
+  } catch (err) {
+    console.warn('[RTDB denied] syncGroupAvatarEverywhere:', err);
+    await update(ref(rtdb, `groups/${groupId}`), { pfp: newPfp }).catch(() => undefined);
+  }
 
   const safePfp = sanitizeUrl(newPfp, BRAND_FALLBACK_ICON);
   if (appState.activeGroupId === groupId) {
@@ -849,4 +856,90 @@ export function setupGroupPfpHandler(): void {
       }
     });
   });
+}
+
+export function closeMyGroupsSheet(): void {
+  closeBottomSheet('sheet-my-groups');
+}
+
+export async function openMyGroupsSheet(): Promise<void> {
+  const myUid = appState.myData?.uid;
+  const listEl = document.getElementById('my-groups-sheet-list');
+  if (!myUid || !listEl) return;
+
+  listEl.innerHTML = `<div class="py-10 text-center text-xs font-bold text-[var(--sy-text-muted)]"><i class="fas fa-spinner fa-spin mr-1.5"></i> Loading your groups...</div>`;
+  openBottomSheet('sheet-my-groups');
+
+  if (!rtdb) {
+    listEl.innerHTML = `<p class="py-8 px-4 text-center text-xs font-semibold text-[var(--sy-text-muted)]">Unable to load groups right now.</p>`;
+    return;
+  }
+
+  try {
+    const chatsSnap = await get(ref(rtdb, `user_chats/${myUid}`));
+    const chatIds = chatsSnap.exists()
+      ? Object.keys(chatsSnap.val() || {}).filter((id) => id.startsWith('-'))
+      : [];
+
+    if (chatIds.length === 0) {
+      listEl.innerHTML = `<div class="py-10 px-6 text-center space-y-1.5"><i class="fas fa-users text-2xl text-[var(--sy-text-muted)]"></i><p class="text-sm font-bold">No groups yet</p><p class="text-xs text-[var(--sy-text-muted)]">Groups you create will appear here.</p></div>`;
+      return;
+    }
+
+    const groupEntries = await Promise.all(
+      chatIds.map(async (groupId) => {
+        try {
+          const gSnap = await get(ref(rtdb, `groups/${groupId}`));
+          if (!gSnap.exists()) return null;
+          const grp = gSnap.val() as Partial<GroupRecord>;
+          // Strictly show ONLY groups owned by the current user
+          if (grp.owner !== myUid) return null;
+          return { groupId, grp };
+        } catch {
+          return null;
+        }
+      }),
+    );
+
+    const owned = groupEntries.filter((e): e is { groupId: string; grp: Partial<GroupRecord> } => e !== null);
+    if (owned.length === 0) {
+      listEl.innerHTML = `<div class="py-10 px-6 text-center space-y-1.5"><i class="fas fa-users text-2xl text-[var(--sy-text-muted)]"></i><p class="text-sm font-bold">No owned groups</p><p class="text-xs text-[var(--sy-text-muted)]">Groups created by you will appear here.</p></div>`;
+      return;
+    }
+
+    listEl.innerHTML = owned
+      .map(({ groupId, grp }) => {
+        const name = (grp.name || 'Group').trim();
+        const avatar = sanitizeUrl(grp.pfp, buildAvatarFallback(name));
+        const memberCount = grp.members ? Object.keys(grp.members).length : 0;
+        const badge = grp.isVerified ? getVerifiedBadgeMarkup(13) : '';
+        return `
+          <button type="button" data-my-group-id="${escapeHtml(groupId)}" data-my-group-name="${escapeHtml(name)}" data-my-group-pfp="${escapeHtml(avatar)}" class="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-[var(--sy-surface-muted)] transition">
+            <div class="flex items-center gap-3 min-w-0">
+              <img src="${escapeHtml(avatar)}" alt="" class="w-11 h-11 rounded-full object-cover border border-[var(--sy-border)] shrink-0">
+              <div class="min-w-0">
+                <p class="text-sm font-extrabold text-[var(--sy-text)] truncate flex items-center gap-1">${escapeHtml(name)}${badge}</p>
+                <p class="text-[11px] font-semibold text-[var(--sy-text-muted)]">${memberCount} ${memberCount === 1 ? 'member' : 'members'} · Owner</p>
+              </div>
+            </div>
+            <i class="fas fa-chevron-right text-xs text-[var(--sy-text-muted)] shrink-0"></i>
+          </button>`;
+      })
+      .join('');
+
+    listEl.querySelectorAll<HTMLButtonElement>('[data-my-group-id]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const gid = btn.dataset.myGroupId || '';
+        const gName = btn.dataset.myGroupName || 'Group';
+        const gPfp = btn.dataset.myGroupPfp || '';
+        if (!gid) return;
+        closeMyGroupsSheet();
+        document.getElementById('screen-settings-account')?.classList.add('hidden');
+        groupsHooks.onOpenChat?.(gid, gName, gPfp);
+      });
+    });
+  } catch (err) {
+    console.warn('Unable to load owned groups:', err);
+    listEl.innerHTML = `<p class="py-8 px-4 text-center text-xs font-semibold text-red-500">Failed to load your groups.</p>`;
+  }
 }

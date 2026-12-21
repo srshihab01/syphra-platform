@@ -1,5 +1,5 @@
 import { createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, type User } from 'firebase/auth';
-import { get, onDisconnect, onValue, push, ref, set } from 'firebase/database';
+import { get, onDisconnect, onValue, ref, set } from 'firebase/database';
 import { appState, BRAND_FALLBACK_ICON, DEFAULT_BROADCAST_CONFIG } from '../app/state';
 import { closeBottomSheet, openBottomSheet } from '../components/bottomSheet';
 import { openConfirmSheet } from '../components/confirmModal';
@@ -11,6 +11,12 @@ import { registerActiveSession, verify2FAIfRequired } from '../security/security
 import { syncTelegramSettingsOverview } from '../settings/settings';
 import { apiFetch } from '../services/api';
 import type { BroadcastChannelConfig, FeatureLimitsConfig, UserProfile } from '../types/models';
+import {
+  clearAllAppCaches,
+  ME_DISPLAY_CACHE_KEY,
+  readMeCache,
+  writeMeCache,
+} from '../utils/appCache';
 import { requireOnline, runLockedAction } from '../utils/network';
 import { buildAvatarFallback, escapeHtml, getVerifiedBadgeMarkup, sanitizeUrl } from '../utils/sanitize';
 import {
@@ -24,6 +30,7 @@ import {
 export interface AuthHooks {
   onShowMain?: () => void;
   onRefreshChatList?: () => void;
+  onConnectionRecovered?: () => void;
 }
 
 let authHooks: AuthHooks = {};
@@ -108,9 +115,10 @@ export function selectSignupCountry(codeOrDial: string): void {
   if (dialEl) dialEl.textContent = country.dial;
   if (phoneInput) phoneInput.placeholder = country.example;
   if (hintEl) {
-    hintEl.textContent = `Enter ${country.name} (${country.dial}) number, e.g. ${country.example}`;
-    hintEl.className = 'text-[10px] font-semibold text-[var(--sy-text-muted)] px-1';
+    hintEl.textContent = '';
+    hintEl.className = 'text-[11px] text-red-500 hidden font-semibold pl-1';
   }
+  document.getElementById('auth-phone-row')?.classList.remove('border-red-500');
   document.getElementById('auth-error-signup')?.classList.add('hidden');
   handleSignupPhoneInput();
 
@@ -120,28 +128,33 @@ export function selectSignupCountry(codeOrDial: string): void {
 export function handleSignupPhoneInput(): void {
   const phoneInput = document.getElementById('auth-phone') as HTMLInputElement | null;
   const hintEl = document.getElementById('auth-phone-hint');
+  const phoneRow = document.getElementById('auth-phone-row');
   if (!phoneInput || !hintEl) return;
 
   const country = getSelectedSignupCountry();
   const raw = phoneInput.value.trim();
 
   if (!raw) {
-    hintEl.textContent = `Enter ${country.name} (${country.dial}) number, e.g. ${country.example}`;
-    hintEl.className = 'text-[10px] font-semibold text-[var(--sy-text-muted)] px-1';
+    hintEl.textContent = '';
+    hintEl.className = 'text-[11px] text-red-500 hidden font-semibold pl-1';
+    phoneRow?.classList.remove('border-red-500');
     return;
   }
 
   const formatted = parseAndFormatSignUpPhone(raw, country.code);
   if (formatted) {
-    hintEl.textContent = `Valid ${country.name} number: ${formatted}`;
-    hintEl.className = 'text-[10px] font-bold text-emerald-500 px-1';
+    hintEl.textContent = '';
+    hintEl.className = 'text-[11px] text-red-500 hidden font-semibold pl-1';
+    phoneRow?.classList.remove('border-red-500');
     document.getElementById('auth-error-signup')?.classList.add('hidden');
   } else if (raw.replace(/\D/g, '').length >= 4 || /[a-zA-Z]/.test(raw)) {
-    hintEl.textContent = `Invalid ${country.name} (${country.dial}) format — e.g. ${country.example}`;
-    hintEl.className = 'text-[10px] font-bold text-rose-500 px-1';
+    hintEl.textContent = `Invalid ${country.name} (${country.dial}) number, e.g. ${country.example}`;
+    hintEl.className = 'text-[11px] font-semibold text-red-500 pl-1';
+    phoneRow?.classList.add('border-red-500');
   } else {
-    hintEl.textContent = `Enter ${country.name} (${country.dial}) number, e.g. ${country.example}`;
-    hintEl.className = 'text-[10px] font-semibold text-[var(--sy-text-muted)] px-1';
+    hintEl.textContent = '';
+    hintEl.className = 'text-[11px] text-red-500 hidden font-semibold pl-1';
+    phoneRow?.classList.remove('border-red-500');
   }
 }
 
@@ -230,6 +243,8 @@ export function toggleAuthMode(): void {
   document.getElementById('auth-error-email')?.classList.add('hidden');
   document.getElementById('auth-error-pass')?.classList.add('hidden');
   document.getElementById('auth-error-signup')?.classList.add('hidden');
+  document.getElementById('auth-phone-hint')?.classList.add('hidden');
+  document.getElementById('auth-phone-row')?.classList.remove('border-red-500');
 
   appState.isSignUpMode = !appState.isSignUpMode;
 
@@ -301,8 +316,10 @@ export async function handleAuthAction(): Promise<void> {
       }
 
       const countryInfo = getSelectedSignupCountry();
+      const phoneRow = document.getElementById('auth-phone-row');
       const fullPhone = parseAndFormatSignUpPhone(phoneRaw, countryInfo.code);
       if (!fullPhone) {
+        phoneRow?.classList.add('border-red-500');
         if (signupErr) {
           signupErr.textContent = `Please enter a valid ${countryInfo.name} (${countryInfo.dial}) number, e.g. ${countryInfo.example}.`;
           signupErr.classList.remove('hidden');
@@ -326,8 +343,19 @@ export async function handleAuthAction(): Promise<void> {
       }
 
       appState.isSigningUp = true;
-      const phoneSnap = await get(ref(rtdb, `phone_index/${fullPhone}`));
-      if (phoneSnap.exists()) {
+      let phoneAlreadyExists = false;
+      try {
+        const phoneSnap = await get(ref(rtdb, `phone_index/${fullPhone}`));
+        phoneAlreadyExists = phoneSnap.exists();
+      } catch (err) {
+        const msg = String((err as { code?: string; message?: string })?.code || (err as Error)?.message || '').toLowerCase();
+        // Under database.rules.json, reading an existing phone_index entry unauthenticated returns PERMISSION_DENIED
+        if (msg.includes('permission_denied') || msg.includes('permission-denied')) {
+          phoneAlreadyExists = true;
+        }
+      }
+      if (phoneAlreadyExists) {
+        phoneRow?.classList.add('border-red-500');
         if (signupErr) {
           signupErr.textContent = 'This phone number is already registered.';
           signupErr.classList.remove('hidden');
@@ -337,7 +365,24 @@ export async function handleAuthAction(): Promise<void> {
       }
 
       const authEmail = `user_${fullPhone.replace('+', '')}@nexagen.com`;
-      const userCred = await createUserWithEmailAndPassword(auth, authEmail, pass);
+      let userCred;
+      try {
+        userCred = await createUserWithEmailAndPassword(auth, authEmail, pass);
+      } catch (err) {
+        const code = String((err as { code?: string })?.code || '');
+        if (code === 'auth/email-already-in-use') {
+          phoneRow?.classList.add('border-red-500');
+          if (signupErr) {
+            signupErr.textContent = 'This phone number is already registered.';
+            signupErr.classList.remove('hidden');
+          }
+        } else if (signupErr) {
+          signupErr.textContent = err instanceof Error ? err.message : 'Unable to create account. Please try again.';
+          signupErr.classList.remove('hidden');
+        }
+        appState.isSigningUp = false;
+        return;
+      }
       const user = userCred.user;
       const username = `user_${user.uid.slice(0, 6)}`;
 
@@ -383,14 +428,6 @@ export async function handleAuthAction(): Promise<void> {
       return;
     }
 
-    if (!pass) {
-      if (passErr) {
-        passErr.textContent = 'Please enter your password.';
-        passErr.classList.remove('hidden');
-      }
-      return;
-    }
-
     let loginEmail = identifier.toLowerCase();
     if (!identifier.includes('@')) {
       const normalizedRaw = identifier.replace(/[\s\-()]/g, '');
@@ -407,21 +444,27 @@ export async function handleAuthAction(): Promise<void> {
           formattedPhone = `+${normalizedRaw}`;
         }
 
-        const phoneSnap = await get(ref(rtdb, `phone_index/${formattedPhone}`));
-        if (!phoneSnap.exists()) {
-          if (emailErr) {
-            emailErr.textContent = 'Phone number not registered. Include country code (e.g. +8801... or +1...).';
-            emailErr.classList.remove('hidden');
+        const defaultPhoneEmail = `user_${formattedPhone.replace('+', '')}@nexagen.com`;
+        try {
+          const phoneSnap = await get(ref(rtdb, `phone_index/${formattedPhone}`));
+          if (!phoneSnap.exists()) {
+            if (emailErr) {
+              emailErr.textContent = 'Phone number not registered. Include country code (e.g. +8801... or +1...).';
+              emailErr.classList.remove('hidden');
+            }
+            return;
           }
-          return;
+          const uid = String(phoneSnap.val());
+          const userSnap = await get(ref(rtdb, `users/${uid}`));
+          const userObj = userSnap.val() as UserProfile | null;
+          loginEmail =
+            userObj?.email && userObj.email.includes('@')
+              ? userObj.email.toLowerCase()
+              : defaultPhoneEmail;
+        } catch {
+          // Under hardened rules, an existing phone_index entry rejects unauthenticated reads with PERMISSION_DENIED
+          loginEmail = defaultPhoneEmail;
         }
-        const uid = String(phoneSnap.val());
-        const userSnap = await get(ref(rtdb, `users/${uid}`));
-        const userObj = userSnap.val() as UserProfile | null;
-        loginEmail =
-          userObj?.email && userObj.email.includes('@')
-            ? userObj.email.toLowerCase()
-            : `user_${formattedPhone.replace('+', '')}@nexagen.com`;
       } else {
         const usernameSnap = await get(ref(rtdb, `username_index/${identifier.toLowerCase()}`));
         if (!usernameSnap.exists()) {
@@ -483,8 +526,6 @@ export async function handleAuthAction(): Promise<void> {
   });
 }
 
-const ME_DISPLAY_CACHE_KEY = 'syphra_me_cache_v1';
-
 function withAuthTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
   return new Promise((resolve) => {
     let settled = false;
@@ -512,46 +553,16 @@ function withAuthTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promi
   });
 }
 
-function writeMeDisplayCache(profile: UserProfile): void {
-  try {
-    if (typeof localStorage === 'undefined' || !profile.uid) return;
-    // Store strictly non-sensitive display fields only (no email/phone/security tokens)
-    const slim = {
-      uid: profile.uid,
-      name: profile.name || '',
-      username: profile.username || '',
-      pfp: profile.pfp && profile.pfp.length < 2200 ? profile.pfp : '',
-      coverPhoto: profile.coverPhoto && profile.coverPhoto.length < 2200 ? profile.coverPhoto : '',
-      isVerified: Boolean(profile.isVerified),
-    };
-    localStorage.setItem(ME_DISPLAY_CACHE_KEY, JSON.stringify(slim));
-  } catch {
-    // ignore storage errors
-  }
+export function syncMeDisplayCache(profile: UserProfile): void {
+  writeMeCache(profile);
 }
 
 function readMeDisplayCache(uid: string): UserProfile | null {
-  try {
-    if (typeof localStorage === 'undefined' || !uid) return null;
-    const raw = localStorage.getItem(ME_DISPLAY_CACHE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<UserProfile>;
-    if (parsed.uid !== uid || !parsed.name) return null;
-    return {
-      uid,
-      name: parsed.name,
-      username: parsed.username || '',
-      phone: '',
-      email: '',
-      bio: '',
-      pfp: parsed.pfp || '',
-      coverPhoto: parsed.coverPhoto || '',
-      isVerified: Boolean(parsed.isVerified),
-      joined: Date.now(),
-    };
-  } catch {
-    return null;
-  }
+  return readMeCache(uid);
+}
+
+function writeMeDisplayCache(profile: UserProfile): void {
+  writeMeCache(profile);
 }
 
 function hideLoadingScreen(): void {
@@ -564,6 +575,80 @@ export async function checkUser(user: User): Promise<void> {
     const isAdminAccount = user.email === 'admin@nexgen.com';
     const targetUid = isAdminAccount ? 'nexgen_officials' : user.uid;
 
+    // Instant 0ms cold launch when a slim cached profile is already available
+    const cachedMe = readMeDisplayCache(targetUid);
+    if (cachedMe) {
+      appState.myData = cachedMe;
+      watchBroadcastChannel();
+      void ensureBroadcastChatNode(cachedMe.uid);
+      setupPresence(cachedMe.uid);
+      initNotificationsListener(cachedMe.uid);
+      showMain();
+
+      void Promise.all([
+        withAuthTimeout(get(ref(rtdb, `users/${targetUid}`)), 5000, null),
+        withAuthTimeout(get(ref(rtdb, 'system_settings/feature_limits')), 5000, null),
+      ])
+        .then(([freshSnap, freshSettings]) => {
+          if (freshSettings && freshSettings.exists()) {
+            appState.featureLimits = freshSettings.val() as FeatureLimitsConfig;
+          }
+          if (!freshSnap || !freshSnap.exists()) return;
+          const rawFresh = freshSnap.val() as Record<string, unknown>;
+          const pickImg = (...vals: unknown[]): string => {
+            for (const v of vals) {
+              if (typeof v === 'string' && v.trim()) return v.trim();
+            }
+            return '';
+          };
+          const freshProfile = {
+            ...cachedMe,
+            ...(rawFresh as unknown as UserProfile),
+            phone: pickImg(rawFresh.phone, rawFresh.phoneNumber, rawFresh.mobile, user.phoneNumber, cachedMe.phone),
+            email: pickImg(rawFresh.email, rawFresh.userEmail, user.email, cachedMe.email),
+            pfp: sanitizeUrl(
+              pickImg(
+                rawFresh.pfp,
+                rawFresh.photoURL,
+                rawFresh.photoUrl,
+                rawFresh.photo,
+                rawFresh.avatar,
+                rawFresh.avatarUrl,
+                rawFresh.profilePic,
+                rawFresh.profile_pic,
+                rawFresh.profilePhoto,
+                rawFresh.image,
+                rawFresh.picture,
+                user.photoURL,
+                cachedMe.pfp,
+              ),
+            ),
+            coverPhoto: sanitizeUrl(
+              pickImg(
+                rawFresh.coverPhoto,
+                rawFresh.coverUrl,
+                rawFresh.cover,
+                rawFresh.banner,
+                rawFresh.bannerUrl,
+                rawFresh.coverImage,
+                cachedMe.coverPhoto,
+              ),
+            ),
+          } as UserProfile;
+          if (isAdminAccount) freshProfile.uid = 'nexgen_officials';
+          if (freshProfile.permanentlyDisabled === true || Number(freshProfile.blocked_until || 0) > Date.now()) {
+            void checkUser(user);
+            return;
+          }
+          appState.myData = freshProfile;
+          writeMeDisplayCache(freshProfile);
+          applyMyProfileToShellUI(freshProfile);
+          authHooks.onConnectionRecovered?.();
+        })
+        .catch(() => undefined);
+      return;
+    }
+
     const [snap, settingsSnap] = await Promise.all([
       withAuthTimeout(get(ref(rtdb, `users/${targetUid}`)), 2200, null),
       withAuthTimeout(get(ref(rtdb, 'system_settings/feature_limits')), 2200, null),
@@ -574,40 +659,55 @@ export async function checkUser(user: User): Promise<void> {
     }
 
     if (!snap) {
-      const cachedMe = readMeDisplayCache(targetUid);
-      if (cachedMe) {
-        appState.myData = cachedMe;
-        watchBroadcastChannel();
-        void ensureBroadcastChatNode(cachedMe.uid);
-        setupPresence(cachedMe.uid);
-        initNotificationsListener(cachedMe.uid);
-        showMain();
-        // Background revalidation once RTDB responds
-        void get(ref(rtdb, `users/${targetUid}`))
-          .then((freshSnap) => {
-            if (!freshSnap.exists()) return;
-            const freshProfile = freshSnap.val() as UserProfile;
-            if (isAdminAccount) freshProfile.uid = 'nexgen_officials';
-            if (freshProfile.permanentlyDisabled === true || Number(freshProfile.blocked_until || 0) > Date.now()) {
-              void checkUser(user);
-              return;
-            }
-            appState.myData = freshProfile;
-            writeMeDisplayCache(freshProfile);
-          })
-          .catch(() => undefined);
-        return;
+      const errMsgEl = document.getElementById('loader-error-message');
+      if (errMsgEl) {
+        errMsgEl.textContent = 'Connection is slow. Check your internet and tap Retry.';
       }
-      hideLoadingScreen();
-      document.getElementById('screen-welcome')?.classList.add('hidden');
-      document.getElementById('screen-auth')?.classList.remove('hidden');
+      document.getElementById('loader-normal-container')?.classList.add('hidden');
+      document.getElementById('loader-error-container')?.classList.remove('hidden');
       appState.hasInitializedSucceeded = true;
-      showToast('Connection is slow. Please retry.', 'warning');
       return;
     }
 
     if (snap.exists()) {
-      const profile = snap.val() as UserProfile;
+      const rawInit = snap.val() as Record<string, unknown>;
+      const pickImg = (...vals: unknown[]): string => {
+        for (const v of vals) {
+          if (typeof v === 'string' && v.trim()) return v.trim();
+        }
+        return '';
+      };
+      const profile = {
+        ...(rawInit as unknown as UserProfile),
+        phone: pickImg(rawInit.phone, rawInit.phoneNumber, rawInit.mobile, user.phoneNumber),
+        email: pickImg(rawInit.email, rawInit.userEmail, user.email),
+        pfp: sanitizeUrl(
+          pickImg(
+            rawInit.pfp,
+            rawInit.photoURL,
+            rawInit.photoUrl,
+            rawInit.photo,
+            rawInit.avatar,
+            rawInit.avatarUrl,
+            rawInit.profilePic,
+            rawInit.profile_pic,
+            rawInit.profilePhoto,
+            rawInit.image,
+            rawInit.picture,
+            user.photoURL,
+          ),
+        ),
+        coverPhoto: sanitizeUrl(
+          pickImg(
+            rawInit.coverPhoto,
+            rawInit.coverUrl,
+            rawInit.cover,
+            rawInit.banner,
+            rawInit.bannerUrl,
+            rawInit.coverImage,
+          ),
+        ),
+      } as UserProfile;
       if (isAdminAccount) profile.uid = 'nexgen_officials';
       appState.myData = profile;
       writeMeDisplayCache(profile);
@@ -631,7 +731,7 @@ export async function checkUser(user: User): Promise<void> {
         if (blockedUntil > Date.now()) {
           if (profile.isVerified) {
             profile.isVerified = false;
-            await set(ref(rtdb, `users/${profile.uid}/isVerified`), false);
+            await set(ref(rtdb, `users/${profile.uid}/isVerified`), false).catch(() => undefined);
           }
           const remainingDays = Math.ceil((blockedUntil - Date.now()) / (24 * 60 * 60 * 1000));
           hideLoadingScreen();
@@ -666,8 +766,8 @@ export async function checkUser(user: User): Promise<void> {
                 : 'Repeated safety violations. Account at High Risk.',
             timestamp: Date.now(),
           };
-          await set(ref(rtdb, `users/${profile.uid}/warning`), warnObj);
-          await set(ref(rtdb, `users/${profile.uid}/lastProcessedSuspension`), blockedUntil);
+          await set(ref(rtdb, `users/${profile.uid}/warning`), warnObj).catch(() => undefined);
+          await set(ref(rtdb, `users/${profile.uid}/lastProcessedSuspension`), blockedUntil).catch(() => undefined);
           profile.warning = warnObj;
           profile.lastProcessedSuspension = blockedUntil;
           showToast(
@@ -675,8 +775,8 @@ export async function checkUser(user: User): Promise<void> {
             'warning',
           );
         } else {
-          await set(ref(rtdb, `users/${profile.uid}/permanentlyDisabled`), true);
-          await set(ref(rtdb, `users/${profile.uid}/lastProcessedSuspension`), blockedUntil);
+          await set(ref(rtdb, `users/${profile.uid}/permanentlyDisabled`), true).catch(() => undefined);
+          await set(ref(rtdb, `users/${profile.uid}/lastProcessedSuspension`), blockedUntil).catch(() => undefined);
           hideLoadingScreen();
           document.getElementById('screen-welcome')?.classList.add('hidden');
           document.getElementById('screen-auth')?.classList.add('hidden');
@@ -692,7 +792,7 @@ export async function checkUser(user: User): Promise<void> {
         const warnTime = Number(profile.warning.timestamp) || 0;
         if (Date.now() - warnTime > 30 * 24 * 60 * 60 * 1000) {
           profile.warning = null;
-          await set(ref(rtdb, `users/${profile.uid}/warning`), null);
+          await set(ref(rtdb, `users/${profile.uid}/warning`), null).catch(() => undefined);
         }
       }
 
@@ -760,17 +860,7 @@ export async function checkUser(user: User): Promise<void> {
   }
 }
 
-export function showMain(): void {
-  const user = appState.myData;
-  if (!user) return;
-  appState.hasInitializedSucceeded = true;
-
-  hideLoadingScreen();
-  document.getElementById('screen-welcome')?.classList.add('hidden');
-  document.getElementById('screen-auth')?.classList.add('hidden');
-  document.getElementById('screen-main')?.classList.remove('hidden');
-  syncNavActiveIndicator(appState.currentTab);
-
+export function applyMyProfileToShellUI(user: UserProfile): void {
   const safePfp = sanitizeUrl(user.pfp, buildAvatarFallback(user.name));
   const safeCover = sanitizeUrl(user.coverPhoto);
   if (typeof Image !== 'undefined') {
@@ -821,6 +911,13 @@ export function showMain(): void {
     navPfp.classList.remove('hidden');
   }
 
+  const drawerPfp = document.getElementById('drawer-profile-img') as HTMLImageElement | null;
+  if (drawerPfp) drawerPfp.src = safePfp;
+
+  document.querySelectorAll<HTMLImageElement>('img[data-my-story-avatar]').forEach((img) => {
+    img.src = safePfp;
+  });
+
   const promptEl = document.getElementById('home-composer-prompt');
   if (promptEl) {
     const firstName = (user.name || 'Friend').split(' ')[0];
@@ -844,57 +941,76 @@ export function showMain(): void {
 
   syncDrawerProfileCard();
   syncTelegramSettingsOverview();
+}
+
+export function showMain(): void {
+  const user = appState.myData;
+  if (!user) return;
+  appState.hasInitializedSucceeded = true;
+
+  hideLoadingScreen();
+  document.getElementById('screen-welcome')?.classList.add('hidden');
+  document.getElementById('screen-auth')?.classList.add('hidden');
+  document.getElementById('screen-main')?.classList.remove('hidden');
+  syncNavActiveIndicator(appState.currentTab);
+
+  applyMyProfileToShellUI(user);
   void switchTab('home');
   authHooks.onShowMain?.();
 }
 
 export function watchBroadcastChannel(): void {
-  const unsub = onValue(ref(rtdb, 'broadcast_channel'), (snap) => {
-    if (!snap.exists()) return;
-    const data = snap.val() as Partial<BroadcastChannelConfig>;
-    const prev = appState.broadcastConfig;
-    const next: BroadcastChannelConfig = {
-      name: data.name || DEFAULT_BROADCAST_CONFIG.name,
-      username: data.username || DEFAULT_BROADCAST_CONFIG.username,
-      bio: data.bio || DEFAULT_BROADCAST_CONFIG.bio,
-      pfp: data.pfp || BRAND_FALLBACK_ICON,
-      phone: data.phone || '+4257',
-      email: data.email || 'admin@nexgen.com',
-      isVerified: data.isVerified !== undefined ? data.isVerified : true,
-      channelLink: data.channelLink || DEFAULT_BROADCAST_CONFIG.channelLink,
-    };
-    const changed =
-      prev.name !== next.name ||
-      prev.pfp !== next.pfp ||
-      prev.isVerified !== next.isVerified;
-    appState.broadcastConfig = next;
+  const unsub = onValue(
+    ref(rtdb, 'broadcast_channel'),
+    (snap) => {
+      if (!snap.exists()) return;
+      const data = snap.val() as Partial<BroadcastChannelConfig>;
+      const prev = appState.broadcastConfig;
+      const next: BroadcastChannelConfig = {
+        name: data.name || DEFAULT_BROADCAST_CONFIG.name,
+        username: data.username || DEFAULT_BROADCAST_CONFIG.username,
+        bio: data.bio || DEFAULT_BROADCAST_CONFIG.bio,
+        pfp: data.pfp || BRAND_FALLBACK_ICON,
+        phone: data.phone || '+4257',
+        email: data.email || 'admin@nexgen.com',
+        isVerified: data.isVerified !== undefined ? data.isVerified : true,
+        channelLink: data.channelLink || DEFAULT_BROADCAST_CONFIG.channelLink,
+      };
+      const changed =
+        prev.name !== next.name ||
+        prev.pfp !== next.pfp ||
+        prev.isVerified !== next.isVerified;
+      appState.broadcastConfig = next;
 
-    if (appState.currentChatWithId === 'nexgen_broadcast') {
-      const nameHeader = document.getElementById('chat-with-name');
-      if (nameHeader) {
-        const badge = next.isVerified ? getVerifiedBadgeMarkup(16) : '';
-        nameHeader.innerHTML = '';
-        nameHeader.appendChild(document.createTextNode(next.name));
-        if (badge) {
-          const span = document.createElement('span');
-          span.innerHTML = badge;
-          nameHeader.appendChild(span);
+      if (appState.currentChatWithId === 'nexgen_broadcast') {
+        const nameHeader = document.getElementById('chat-with-name');
+        if (nameHeader) {
+          const badge = next.isVerified ? getVerifiedBadgeMarkup(16) : '';
+          nameHeader.innerHTML = '';
+          nameHeader.appendChild(document.createTextNode(next.name));
+          if (badge) {
+            const span = document.createElement('span');
+            span.innerHTML = badge;
+            nameHeader.appendChild(span);
+          }
         }
+        const chatImg = document.getElementById('chat-with-img') as HTMLImageElement | null;
+        if (chatImg) chatImg.src = sanitizeUrl(next.pfp, BRAND_FALLBACK_ICON);
       }
-      const chatImg = document.getElementById('chat-with-img') as HTMLImageElement | null;
-      if (chatImg) chatImg.src = sanitizeUrl(next.pfp, BRAND_FALLBACK_ICON);
-    }
 
-    if (changed) {
-      authHooks.onRefreshChatList?.();
-    }
-  });
+      if (changed) {
+        authHooks.onRefreshChatList?.();
+      }
+    },
+    () => undefined,
+  );
 
   appState.listeners.register('global:broadcast_channel', unsub);
 }
 
 export async function ensureBroadcastChatNode(uid: string): Promise<void> {
   if (uid === 'nexgen_officials') return;
+  if (auth?.currentUser && auth.currentUser.uid !== uid) return;
   const cacheKey = `syphra_bc_init_${uid}`;
   try {
     if (typeof localStorage !== 'undefined' && localStorage.getItem(cacheKey) === '1') {
@@ -909,12 +1025,6 @@ export async function ensureBroadcastChatNode(uid: string): Promise<void> {
         lastMsg: 'Welcome to Syphra Official Channel',
         time: Date.now(),
       });
-      await push(ref(rtdb, 'chats/nexgen_broadcast/messages'), {
-        sender: 'nexgen_officials',
-        text: 'Welcome to Syphra! Official platform announcements appear here.',
-        time: Date.now(),
-        status: 'seen',
-      });
     }
     if (typeof localStorage !== 'undefined') {
       localStorage.setItem(cacheKey, '1');
@@ -925,22 +1035,30 @@ export async function ensureBroadcastChatNode(uid: string): Promise<void> {
 }
 
 export function setupPresence(uid: string): void {
+  if (!uid || !rtdb) return;
+  if (auth?.currentUser && auth.currentUser.uid !== uid) return;
   const isInvisible = localStorage.getItem('statusInvisible') === 'true';
   const myStatusRef = ref(rtdb, `status/${uid}`);
   const connectedRef = ref(rtdb, '.info/connected');
 
-  const unsub = onValue(connectedRef, (snap) => {
-    if (snap.val() === true) {
-      void onDisconnect(myStatusRef)
-        .set({ state: 'offline', lastChanged: Date.now() })
-        .then(() => {
-          void set(myStatusRef, {
-            state: isInvisible ? 'offline' : 'online',
-            lastChanged: Date.now(),
-          });
-        });
-    }
-  });
+  const unsub = onValue(
+    connectedRef,
+    (snap) => {
+      if (snap.val() === true) {
+        if (auth?.currentUser && auth.currentUser.uid !== uid) return;
+        void onDisconnect(myStatusRef)
+          .set({ state: 'offline', lastChanged: Date.now() })
+          .then(() => {
+            return set(myStatusRef, {
+              state: isInvisible ? 'offline' : 'online',
+              lastChanged: Date.now(),
+            });
+          })
+          .catch(() => undefined);
+      }
+    },
+    () => undefined,
+  );
 
   appState.listeners.register('global:presence', unsub);
 }
@@ -1072,6 +1190,7 @@ export async function logout(options?: { skipConfirm?: boolean } | Event): Promi
   appState.chatLockToken = null;
   try {
     localStorage.removeItem(ME_DISPLAY_CACHE_KEY);
+    clearAllAppCaches();
   } catch {
     // ignore storage errors
   }

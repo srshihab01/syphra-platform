@@ -1,4 +1,4 @@
-import type { PostPollOption, PostReelAudio } from '../types/models';
+import type { PostReelAudio } from '../types/models';
 
 export const CREATE_POST_MAX_CAPTION = 500;
 export const CREATE_POST_MAX_PHOTOS = 8;
@@ -78,35 +78,10 @@ export function isCreatePostSubmittable(params: {
   mode: 'text' | 'image' | 'video' | 'reel';
   caption: string;
   fileCount: number;
-  pollQuestion: string;
-  pollOptions: string[];
 }): boolean {
   const hasCaption = params.caption.trim().length > 0;
-  const cleanOptions = params.pollOptions.map((o) => o.trim()).filter(Boolean);
-  const hasValidPoll = params.pollQuestion.trim().length > 0 && cleanOptions.length >= 2;
-
   if (params.mode === 'text') {
-    return hasCaption || hasValidPoll;
+    return hasCaption;
   }
   return params.fileCount > 0;
-}
-
-export function buildValidatedPollPayload(
-  question: string,
-  options: string[],
-): { question: string; options: PostPollOption[] } | null {
-  const cleanQuestion = question.trim().slice(0, 140);
-  const cleanOpts = options
-    .map((o) => o.trim().slice(0, 60))
-    .filter(Boolean)
-    .slice(0, 4);
-  if (!cleanQuestion || cleanOpts.length < 2) return null;
-  return {
-    question: cleanQuestion,
-    options: cleanOpts.map((text, idx) => ({
-      id: `opt_${idx + 1}`,
-      text,
-      votes: {},
-    })),
-  };
 }

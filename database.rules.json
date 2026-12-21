@@ -95,6 +95,16 @@
       }
     },
 
+    "post_views": {
+      "$postKey": {
+        ".read": "auth != null",
+        "$uid": {
+          ".write": "auth != null && auth.uid == $uid && !data.exists()",
+          ".validate": "newData.isBoolean() && newData.val() === true"
+        }
+      }
+    },
+
     "stories": {
       ".indexOn": ["time"],
       ".read": "auth != null",

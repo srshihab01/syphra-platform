@@ -117,7 +117,7 @@ html.light body.light-theme .sy-preserved-page [class*="bg-amber-"].text-white,
 html.light body.light-theme .sy-preserved-page [class*="bg-sky-"].text-white,
 html.light body.light-theme .sy-preserved-page [class*="bg-violet-"].text-white,
 html.light body.light-theme .sy-preserved-page [class*="bg-[#24A1DE]"].text-white {
-  color: #ffffff;
+  color: #ffffff !important;
 }
 
 html.light body.light-theme .sy-preserved-page .text-slate-300,
@@ -295,8 +295,29 @@ html.dark .sy-brand-wordmark {
 #modal-call-screen {
   position: fixed;
   inset: 0;
+  width: 100vw;
+  height: 100dvh;
+  height: 100svh;
+  min-height: 100vh;
   z-index: 220;
   background: radial-gradient(circle at top, #0c1738 0%, #030712 65%, #000000 100%);
+}
+
+html.sy-video-call-fullscreen,
+body.sy-video-call-fullscreen {
+  overflow: hidden !important;
+  background: #000000 !important;
+}
+
+body.sy-video-call-fullscreen #modal-call-screen {
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  width: 100vw;
+  height: 100dvh;
+  padding-top: 0;
+  margin: 0;
 }
 
 #call-video-container {
@@ -535,7 +556,7 @@ body.scroll-hide-nav #main-global-footer-wrap {
 }
 
 .sy-stories-drawer.is-expanded {
-  max-height: 108px;
+  max-height: 124px;
   opacity: 1;
   transform: translate3d(0, 0, 0) scaleY(1);
   pointer-events: auto;
@@ -546,11 +567,80 @@ body.scroll-hide-nav #main-global-footer-wrap {
   overscroll-behavior: none;
 }
 
-/* First-time Loader Screen Progress Shimmer */
+/* Animated App Opening Splash Screen */
+.sy-splash-logo-wrap {
+  animation: sySplashLogoEnter 0.65s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.sy-splash-ring {
+  animation: sySplashRingPulse 1.9s ease-out infinite;
+}
+
+.sy-splash-wordmark {
+  animation: sySplashTextRise 0.55s cubic-bezier(0.16, 1, 0.3, 1) 0.14s both;
+}
+
+.sy-splash-sub {
+  animation: sySplashTextRise 0.55s cubic-bezier(0.16, 1, 0.3, 1) 0.24s both;
+}
+
+.sy-splash-stroke {
+  stroke-dasharray: 220;
+  stroke-dashoffset: 220;
+  animation: sySplashDraw 0.8s cubic-bezier(0.22, 1, 0.36, 1) 0.1s forwards;
+}
+
+@keyframes sySplashLogoEnter {
+  0% {
+    opacity: 0;
+    transform: scale(0.68) translateY(14px);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.06) translateY(-2px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes sySplashRingPulse {
+  0% {
+    transform: scale(0.92);
+    opacity: 0.55;
+  }
+  70% {
+    transform: scale(1.38);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.38);
+    opacity: 0;
+  }
+}
+
+@keyframes sySplashTextRise {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes sySplashDraw {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
 .sy-loader-track {
   position: relative;
   overflow: hidden;
-  width: 140px;
+  width: 148px;
   height: 4px;
   border-radius: 9999px;
   background: color-mix(in srgb, var(--sy-text) 12%, transparent);
@@ -562,8 +652,8 @@ body.scroll-hide-nav #main-global-footer-wrap {
   left: -45%;
   width: 45%;
   border-radius: 9999px;
-  background: linear-gradient(90deg, #2563eb, #38bdf8);
-  animation: syphraLoaderSlide 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  background: linear-gradient(90deg, #2563eb, #4f46e5, #06b6d4);
+  animation: syphraLoaderSlide 1.05s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
 @keyframes syphraLoaderSlide {
@@ -573,6 +663,28 @@ body.scroll-hide-nav #main-global-footer-wrap {
   100% {
     left: 105%;
   }
+}
+
+/* Profile bento mosaic grid helper */
+.sy-bento-photos-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-auto-rows: minmax(96px, 1fr);
+  gap: 8px;
+}
+
+.sy-bento-photos-grid > .sy-bento-hero {
+  grid-column: span 2 / span 2;
+  grid-row: span 2 / span 2;
+}
+
+/* Toggle Switch styling (clean iOS/Telegram pill) */
+.sy-switch-input:checked + .sy-switch-track {
+  background-color: #2563eb;
+}
+
+.sy-switch-input:checked + .sy-switch-track .sy-switch-knob {
+  transform: translateX(20px);
 }
 
 /* Telegram-style Multi-Reaction Tray & Floating Emoji Burst */
@@ -631,36 +743,57 @@ body.scroll-hide-nav #main-global-footer-wrap {
   100% { transform: scale(1); }
 }
 
-/* Zero-Glitch Bottom Navigation Pill (Cohesive single-element pill, 0ms desync) */
+/* Smooth GPU Sliding Capsule Bottom Navigation Pill (Fixed Equal-Width Slots — Zero Jump) */
 #nav-active-indicator {
-  display: none;
+  display: block;
+  position: absolute;
+  top: 5px;
+  bottom: 5px;
+  left: 0;
+  border-radius: 9999px;
+  background: rgba(37, 99, 235, 0.14);
+  border: 1px solid rgba(37, 99, 235, 0.28);
   pointer-events: none;
   z-index: 0;
+  opacity: 0;
+  transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms ease;
+  will-change: transform;
+}
+
+html[data-theme="dark"] #nav-active-indicator {
+  background: rgba(59, 130, 246, 0.2);
+  border-color: rgba(96, 165, 250, 0.32);
 }
 
 .sy-nav-pill-item {
   position: relative;
   z-index: 1;
   flex: 1 1 0%;
+  min-width: 0;
   box-sizing: border-box;
   overflow: hidden;
   background-color: transparent;
-  transition: background-color 180ms cubic-bezier(0.22, 1, 0.36, 1), color 160ms ease, transform 130ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: color 180ms ease, transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
 }
 
 .sy-nav-pill-item:active {
-  transform: scale(0.93);
+  transform: scale(0.92);
 }
 
 .sy-nav-pill-item.is-nav-active {
-  flex: 1.65 1 0%;
-  background-color: #2563eb;
-  color: #ffffff;
-  font-weight: 700;
+  flex: 1 1 0%;
+  background-color: transparent;
+  color: #3b82f6;
+  font-weight: 800;
+}
+
+html[data-theme="light"] .sy-nav-pill-item.is-nav-active {
+  color: #2563eb;
 }
 
 .sy-nav-pill-item.is-nav-active #chats-global-badge {
-  box-shadow: 0 0 0 1.5px #2563eb;
+  box-shadow: 0 0 0 1.5px var(--sy-nav-bg);
 }
 
 .sy-nav-pill-item:not(.is-nav-active) {
@@ -680,25 +813,28 @@ body.scroll-hide-nav #main-global-footer-wrap {
 
 .sy-nav-pill-item.is-nav-active .sy-nav-icon-active {
   display: block;
-  animation: syNavIconPop 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: syNavIconPop 200ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .sy-nav-pill-item.is-nav-active #nav-profile-img {
-  border-color: rgba(255, 255, 255, 0.85);
-  animation: syNavIconPop 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  border-color: #3b82f6;
+  box-shadow: 0 0 0 1.5px rgba(59, 130, 246, 0.45);
+  animation: syNavIconPop 200ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .sy-nav-pill-item [data-nav-label] {
-  display: none;
+  display: block;
+  max-width: 100%;
   overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
-  vertical-align: middle;
-  margin-left: 5px;
+  font-size: 9.5px;
+  line-height: 1.1;
+  letter-spacing: -0.01em;
 }
 
 .sy-nav-pill-item.is-nav-active [data-nav-label] {
-  display: inline-block;
-  animation: syNavLabelReveal 210ms cubic-bezier(0.22, 1, 0.36, 1);
+  display: block;
 }
 
 @keyframes syNavIconPop {
@@ -1110,13 +1246,245 @@ html.sy-theme-transitioning #chat-room {
   #screen-security-center:not(.hidden),
   [id^="screen-settings-"]:not(.hidden),
   #chat-room:not(.hidden),
+  #screen-chat-bubble-themes:not(.hidden),
   #modal-user-profile:not(.hidden),
   #modal-group-profile:not(.hidden),
   #screen-group-settings:not(.hidden),
   #sheet-create-post:not(.hidden),
   .sy-nav-pill-item.is-nav-active .sy-nav-icon-active,
   .sy-nav-pill-item.is-nav-active #nav-profile-img,
-  .sy-nav-pill-item.is-nav-active [data-nav-label] {
+  .sy-nav-pill-item.is-nav-active [data-nav-label],
+  .sy-msg-enter {
     animation: none !important;
   }
 }
+
+/* Cartoon Chat Bubble Themes (BOTH outgoing & partner incoming bubbles) */
+#screen-chat-bubble-themes:not(.hidden) {
+  animation: sySubpageSlideIn 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.sy-bubble-choice-card {
+  background: var(--sy-surface);
+  border: 1.5px solid var(--sy-border);
+}
+
+.sy-bubble-choice-card.is-selected {
+  border-color: #2563eb;
+  background: rgba(37, 99, 235, 0.08);
+  box-shadow: 0 0 0 1px rgba(37, 99, 235, 0.25);
+}
+
+.sy-chat-bubble-out {
+  position: relative;
+  background: #2563eb;
+  color: #ffffff;
+  border: 1.5px solid transparent;
+}
+
+.sy-chat-bubble-in {
+  position: relative;
+  background: var(--sy-surface);
+  color: var(--sy-text);
+  border: 1.5px solid var(--sy-border);
+}
+
+.sy-bubble-mascot {
+  position: absolute;
+  top: -14px;
+  pointer-events: none;
+  z-index: 2;
+  filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.16));
+}
+
+.sy-bubble-mascot-out {
+  right: 8px;
+}
+
+.sy-bubble-mascot-in {
+  left: 8px;
+}
+
+html:not([data-bubble-theme="default"]) [data-bubble-theme-row="1"] {
+  margin-top: 10px;
+}
+
+[data-bubble-theme="capybara"] .sy-chat-bubble-out {
+  background: #d9a066;
+  color: #3b210e;
+  border-color: #8c5327;
+}
+[data-bubble-theme="capybara"] .sy-chat-bubble-in {
+  background: #f6e4cc;
+  color: #3b210e;
+  border-color: #b07b48;
+}
+
+[data-bubble-theme="frog"] .sy-chat-bubble-out {
+  background: #16a34a;
+  color: #f0fdf4;
+  border-color: #14532d;
+  border-bottom: 3px solid #f97316;
+}
+[data-bubble-theme="frog"] .sy-chat-bubble-in {
+  background: #dcfce7;
+  color: #14532d;
+  border-color: #22c55e;
+}
+
+[data-bubble-theme="catdog"] .sy-chat-bubble-out {
+  background: #fef3c7;
+  color: #451a03;
+  border-color: #d97706;
+}
+[data-bubble-theme="catdog"] .sy-chat-bubble-in {
+  background: #dbeafe;
+  color: #1e3a8a;
+  border-color: #60a5fa;
+}
+
+[data-bubble-theme="bear"] .sy-chat-bubble-out {
+  background: #9c6644;
+  color: #fff8f0;
+  border-color: #582f0e;
+}
+[data-bubble-theme="bear"] .sy-chat-bubble-in {
+  background: #ede0d4;
+  color: #432818;
+  border-color: #b08968;
+}
+
+[data-bubble-theme="bunny"] .sy-chat-bubble-out {
+  background: #f9a8d4;
+  color: #500724;
+  border-color: #ec4899;
+}
+[data-bubble-theme="bunny"] .sy-chat-bubble-in {
+  background: #fce7f3;
+  color: #831843;
+  border-color: #f472b6;
+}
+
+[data-bubble-theme="shiba"] .sy-chat-bubble-out {
+  background: #fb923c;
+  color: #431407;
+  border-color: #c2410c;
+}
+[data-bubble-theme="shiba"] .sy-chat-bubble-in {
+  background: #ffedd5;
+  color: #431407;
+  border-color: #fb923c;
+}
+
+[data-bubble-theme="panda"] .sy-chat-bubble-out {
+  background: #1e293b;
+  color: #f8fafc;
+  border-color: #475569;
+}
+[data-bubble-theme="panda"] .sy-chat-bubble-in {
+  background: #f8fafc;
+  color: #0f172a;
+  border-color: #334155;
+}
+
+[data-bubble-theme="kitty"] .sy-chat-bubble-out {
+  background: #c084fc;
+  color: #2e1065;
+  border-color: #7e22ce;
+}
+[data-bubble-theme="kitty"] .sy-chat-bubble-in {
+  background: #f3e8ff;
+  color: #3b0764;
+  border-color: #a855f7;
+}
+
+[data-bubble-theme="duck"] .sy-chat-bubble-out {
+  background: #facc15;
+  color: #422006;
+  border-color: #ca8a04;
+}
+[data-bubble-theme="duck"] .sy-chat-bubble-in {
+  background: #fef9c3;
+  color: #422006;
+  border-color: #eab308;
+}
+
+[data-bubble-theme="penguin"] .sy-chat-bubble-out {
+  background: #0284c7;
+  color: #f0f9ff;
+  border-color: #075985;
+}
+[data-bubble-theme="penguin"] .sy-chat-bubble-in {
+  background: #e0f2fe;
+  color: #0c4a6e;
+  border-color: #38bdf8;
+}
+
+[data-bubble-theme="dino"] .sy-chat-bubble-out {
+  background: #65a30d;
+  color: #f7fee7;
+  border-color: #365314;
+}
+[data-bubble-theme="dino"] .sy-chat-bubble-in {
+  background: #ecfccb;
+  color: #365314;
+  border-color: #84cc16;
+}
+
+[data-bubble-theme="cloudpup"] .sy-chat-bubble-out {
+  background: #7dd3fc;
+  color: #082f49;
+  border-color: #0284c7;
+}
+[data-bubble-theme="cloudpup"] .sy-chat-bubble-in {
+  background: #f0f9ff;
+  color: #0c4a6e;
+  border-color: #7dd3fc;
+}
+
+[data-bubble-theme="axolotl"] .sy-chat-bubble-out {
+  background: #fb7185;
+  color: #4c0519;
+  border-color: #be123c;
+}
+[data-bubble-theme="axolotl"] .sy-chat-bubble-in {
+  background: #ffe4e6;
+  color: #881337;
+  border-color: #fb7185;
+}
+
+@keyframes syBubblePopIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.sy-msg-enter {
+  animation: syBubblePopIn 190ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes syTypingBounce {
+  0%, 60%, 100% {
+    transform: translateY(0);
+    opacity: 0.45;
+  }
+  30% {
+    transform: translateY(-4px);
+    opacity: 1;
+  }
+}
+
+.sy-typing-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background-color: var(--sy-text-muted);
+  display: inline-block;
+  animation: syTypingBounce 1.1s infinite ease-in-out;
+}
+

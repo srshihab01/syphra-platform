@@ -221,7 +221,7 @@ async function handleFlaggedContent(
       if (kind === 'story') {
         await remove(ref(rtdb, `stories/${uid}/${itemId}`));
       } else if (kind === 'profile') {
-        const fallback = buildAvatarFallback(appState.myData?.name || 'Syphra User');
+        const fallback = buildAvatarFallback(appState.myData?.name || '');
         await update(ref(rtdb, `users/${uid}`), { pfp: fallback });
         if (appState.myData && appState.myData.uid === uid) {
           appState.myData.pfp = fallback;

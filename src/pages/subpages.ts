@@ -119,7 +119,7 @@ export async function loadMySupportTickets(): Promise<void> {
   const listEl = document.getElementById('support-tickets-list');
   if (!uid || !listEl) return;
 
-  listEl.innerHTML = `<p class="text-xs text-[var(--sy-text-muted)] text-center py-4">Loading tickets...</p>`;
+  listEl.innerHTML = `<p class="text-xs text-[var(--sy-text-muted)] text-center px-4 py-4">Loading tickets...</p>`;
   try {
     const q = query(
       collection(firestore, 'support_tickets'),
@@ -129,14 +129,14 @@ export async function loadMySupportTickets(): Promise<void> {
     );
     const snap = await getDocs(q);
     if (snap.empty) {
-      listEl.innerHTML = `<p class="text-xs text-[var(--sy-text-muted)] text-center py-4">No support requests submitted yet.</p>`;
+      listEl.innerHTML = `<p class="text-xs text-[var(--sy-text-muted)] text-center px-4 py-4">No support requests submitted yet.</p>`;
       return;
     }
     listEl.innerHTML = snap.docs
       .map((d) => {
         const data = d.data() as { subject: string; category: string; message: string; status: string; createdAt: unknown };
         return `
-          <div class="p-3.5 rounded-2xl border border-[var(--sy-border)] bg-[var(--sy-surface)] space-y-1">
+          <div class="px-4 py-3.5 space-y-1">
             <div class="flex items-center justify-between gap-2">
               <span class="text-xs font-bold text-[var(--sy-text)] truncate">${escapeHtml(data.subject)}</span>
               <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-blue-600/15 text-blue-500 uppercase">${escapeHtml(data.status)}</span>
@@ -148,7 +148,7 @@ export async function loadMySupportTickets(): Promise<void> {
       .join('');
   } catch (err) {
     console.warn('Support ticket fetch error:', err);
-    listEl.innerHTML = `<p class="text-xs text-[var(--sy-text-muted)] text-center py-4">Unable to load previous tickets right now.</p>`;
+    listEl.innerHTML = `<p class="text-xs text-[var(--sy-text-muted)] text-center px-4 py-4">Unable to load previous tickets right now.</p>`;
   }
 }
 

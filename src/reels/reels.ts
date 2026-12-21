@@ -13,15 +13,16 @@ import {
   openPostReportSheet,
   openSharePostSheet,
   pauseAllFeedVideos,
+  recordPostView,
   toggleFeedFollowAuthor,
   togglePostReaction,
   type EnrichedFeedPost,
 } from '../posts/posts';
+import { sanitizeCacheableImageUrl } from '../utils/appCache';
 import { rankFeedItemsWithAI, recordFeedInteraction } from '../utils/ranking';
 import {
   buildAvatarFallback,
   escapeHtml,
-  getRelativeTimeString,
   getVerifiedBadgeMarkup,
   sanitizeUrl,
 } from '../utils/sanitize';
@@ -35,7 +36,7 @@ const HOME_REELS_SHELF_HIDDEN_KEY = 'syphra_home_reels_shelf_hidden';
 const REELS_AUTOSCROLL_KEY = 'syphra_reels_autoscroll';
 const REELS_NOT_INTERESTED_KEY = 'syphra_reels_not_interested';
 const REELS_SNAPSHOT_STORAGE_KEY = 'syphra_reels_cache_v2';
-const REELS_SNAPSHOT_MAX_AGE_MS = 10 * 60_000;
+const REELS_SNAPSHOT_MAX_AGE_MS = 24 * 60 * 60_000;
 
 export type ReelQualityMode = 'auto' | 'hd' | 'data-saver';
 export type ReelAudioLanguage = 'original' | 'bn' | 'en';
@@ -161,13 +162,17 @@ export function deriveVideoThumbnailUrl(videoUrl: string): string {
 
 function isPlaceholderAuthorName(name: string | undefined): boolean {
   const cleaned = String(name || '').trim().toLowerCase();
-  return !cleaned || cleaned === 'syphra user' || cleaned === 'user' || /^@[a-z0-9_-]{4,8}$/.test(cleaned);
+  if (!cleaned) return true;
+  if (['syphra user', 'syphra chat', 'user', 'none', 'null', 'undefined', 'loading', 'loading...'].includes(cleaned)) {
+    return true;
+  }
+  return /^@/.test(cleaned);
 }
 
 function applyResolvedAuthorToReelDom(uid: string, name: string, username: string, pfp: string, isVerified: boolean): void {
   if (isPlaceholderAuthorName(name)) return;
   const safeName = name.trim();
-  const safeUsername = (username || uid.slice(0, 6)).trim();
+  const safeUsername = (username || '').trim();
   const safeAvatar = sanitizeUrl(pfp, buildAvatarFallback(safeName));
   const badgeHtml = isVerified ? getVerifiedBadgeMarkup(14) : '';
 
@@ -184,8 +189,7 @@ function applyResolvedAuthorToReelDom(uid: string, name: string, username: strin
   });
   document.querySelectorAll<HTMLElement>(`[data-reel-author-username]`).forEach((el) => {
     if (el.dataset.reelAuthorUsername === uid) {
-      const relTime = el.dataset.reelTimeLabel || '';
-      el.textContent = relTime ? `@${safeUsername} • ${relTime}` : `@${safeUsername}`;
+      el.textContent = safeUsername ? `@${safeUsername}` : '';
     }
   });
   document.querySelectorAll<HTMLImageElement>(`img[data-reel-author-pfp]`).forEach((img) => {
@@ -350,7 +354,7 @@ function writeReelsSnapshot(myUid: string, items: EnrichedFeedPost[]): void {
         phone: '',
         email: '',
         bio: '',
-        pfp: item.author.pfp && item.author.pfp.length < 1800 ? item.author.pfp : '',
+        pfp: sanitizeCacheableImageUrl(item.author.pfp),
         joined: item.author.joined,
         isVerified: item.author.isVerified,
       },
@@ -362,6 +366,42 @@ function writeReelsSnapshot(myUid: string, items: EnrichedFeedPost[]): void {
   } catch {
     // ignore storage quota errors
   }
+}
+
+function formatCompactReelViews(count: number): string {
+  const safe = Math.max(0, Math.floor(count || 0));
+  if (safe >= 1_000_000) return `${(safe / 1_000_000).toFixed(safe >= 10_000_000 ? 0 : 1)}M`;
+  if (safe >= 1_000) return `${(safe / 1_000).toFixed(safe >= 10_000 ? 0 : 1)}K`;
+  return String(safe);
+}
+
+export function resumeActiveReelIfVisible(): void {
+  if (typeof document === 'undefined' || document.hidden) return;
+  if (appState.currentTab !== 'reels') return;
+  const blockers = [
+    'modal-user-profile',
+    'sheet-create-post',
+    'modal-chat-media-fullview',
+    'chat-room',
+    'modal-call-screen',
+    'modal-story-viewer',
+    'modal-story-creator',
+  ];
+  if (blockers.some((id) => {
+    const el = document.getElementById(id);
+    return el && !el.classList.contains('hidden');
+  })) {
+    return;
+  }
+  const container = document.getElementById('reels-feed-container');
+  const activeVideo =
+    container?.querySelector<HTMLVideoElement>(`article[data-reel-index="${activeReelIndex}"] video.sy-reel-video`) ||
+    container?.querySelector<HTMLVideoElement>('video.sy-reel-video');
+  if (!activeVideo || activeVideo.dataset.userPaused === 'true') return;
+  activeVideo.muted = false;
+  activeVideo.playbackRate = reelPlaybackSpeed;
+  activeVideo.loop = !autoScrollToNextReel;
+  void activeVideo.play().catch(() => undefined);
 }
 
 export function pauseAllReelsVideos(): void {
@@ -512,6 +552,10 @@ function scrollToReelIndex(index: number, instant = false): void {
   }
 
   updateReelPreloadWindow(index);
+  const activeReel = reelsQueue[index];
+  if (activeReel) {
+    recordPostView(activeReel.postId, activeReel.authorUid);
+  }
   const video = slide.querySelector<HTMLVideoElement>('video.sy-reel-video');
   if (video) {
     video.muted = false;
@@ -545,7 +589,6 @@ function createReelCard(reel: EnrichedFeedPost, index: number, myUid: string): H
   const safePoster = sanitizeUrl(reel.thumbnail) || deriveVideoThumbnailUrl(reel.url || '');
   const safeAvatar = sanitizeUrl(reel.author.pfp, buildAvatarFallback(reel.author.name));
   const badge = reel.author.isVerified ? getVerifiedBadgeMarkup(14) : '';
-  const relTimeLabel = getRelativeTimeString(reel.time);
   const initialPreload = index <= REELS_LOOKAHEAD_WINDOW ? 'auto' : 'none';
   const isSaved = isPostSavedInAnyCollection(reel.postId);
   const isOwnReel = reel.authorUid === myUid;
@@ -572,11 +615,11 @@ function createReelCard(reel: EnrichedFeedPost, index: number, myUid: string): H
     <div class="sy-reel-overlay-hideable sy-reel-content-pad pointer-events-none relative z-10 px-3.5 pt-4 flex items-end justify-between gap-3">
       <div class="space-y-1.5 min-w-0 flex-1 pr-2">
         <div class="flex items-center gap-2 max-w-full">
-          <button type="button" onclick="viewUserProfile('${escapeHtml(reel.authorUid)}')" class="pointer-events-auto flex items-center gap-2.5 text-left min-w-0">
+          <button type="button" onclick="window.pauseAllFeedVideos?.(); viewUserProfile('${escapeHtml(reel.authorUid)}')" class="pointer-events-auto flex items-center gap-2.5 text-left min-w-0">
             <img src="${escapeHtml(safeAvatar)}" data-reel-author-pfp="${escapeHtml(reel.authorUid)}" alt="" class="w-9 h-9 rounded-full object-cover border-2 border-white/80 shrink-0" loading="lazy" decoding="async">
             <div class="min-w-0">
               <p data-reel-author-name="${escapeHtml(reel.authorUid)}" class="sy-reel-text-shadow text-[13px] font-black text-white truncate flex items-center">${escapeHtml(reel.author.name)}${badge}</p>
-              <p data-reel-author-username="${escapeHtml(reel.authorUid)}" data-reel-time-label="${escapeHtml(relTimeLabel)}" class="sy-reel-text-shadow text-[11px] text-zinc-200/90 truncate">@${escapeHtml(reel.author.username)} • ${escapeHtml(relTimeLabel)}</p>
+              <p data-reel-author-username="${escapeHtml(reel.authorUid)}" class="sy-reel-text-shadow text-[11px] text-zinc-200/90 truncate">@${escapeHtml(reel.author.username)}</p>
             </div>
           </button>
           ${
@@ -591,7 +634,18 @@ function createReelCard(reel: EnrichedFeedPost, index: number, myUid: string): H
         </div>
         ${
           reel.caption
-            ? `<p class="sy-reel-caption-text sy-reel-text-shadow text-[13px] leading-snug text-zinc-100 line-clamp-3 break-words">${escapeHtml(reel.caption)}</p>`
+            ? (() => {
+                const rawCaption = reel.caption.trim();
+                const isLongCaption = rawCaption.length > 75 || rawCaption.includes('\n');
+                return `<div class="space-y-0.5">
+                  <p data-reel-caption-text class="sy-reel-caption-text sy-reel-text-shadow text-[13px] leading-snug text-zinc-100 line-clamp-2 break-words">${escapeHtml(rawCaption)}</p>
+                  ${
+                    isLongCaption
+                      ? `<button type="button" data-reel-see-more aria-expanded="false" class="pointer-events-auto sy-reel-text-shadow text-[12px] font-bold text-white/85 hover:text-white transition">See more</button>`
+                      : ''
+                  }
+                </div>`;
+              })()
             : ''
         }
         ${
@@ -640,15 +694,32 @@ function createReelCard(reel: EnrichedFeedPost, index: number, myUid: string): H
   const progressFill = card.querySelector<HTMLElement>('.sy-reel-progress-fill');
 
   let tapIndicatorTimer: ReturnType<typeof setTimeout> | null = null;
+  const showPausedIcon = () => {
+    if (!tapIndicator) return;
+    if (tapIndicatorTimer) {
+      clearTimeout(tapIndicatorTimer);
+      tapIndicatorTimer = null;
+    }
+    tapIndicator.innerHTML = '<i class="fas fa-play pl-0.5"></i>';
+    tapIndicator.classList.add('is-visible');
+  };
+
   const flashTapIndicator = (mode: 'play' | 'pause') => {
     if (!tapIndicator) return;
-    tapIndicator.innerHTML = mode === 'pause' ? '<i class="fas fa-pause"></i>' : '<i class="fas fa-play pl-0.5"></i>';
+    if (tapIndicatorTimer) {
+      clearTimeout(tapIndicatorTimer);
+      tapIndicatorTimer = null;
+    }
+    if (mode === 'pause') {
+      showPausedIcon();
+      return;
+    }
+    tapIndicator.innerHTML = '<i class="fas fa-pause"></i>';
     tapIndicator.classList.add('is-visible');
-    if (tapIndicatorTimer) clearTimeout(tapIndicatorTimer);
     tapIndicatorTimer = setTimeout(() => {
       tapIndicator.classList.remove('is-visible');
       tapIndicatorTimer = null;
-    }, 1000);
+    }, 650);
   };
 
   if (video) {
@@ -657,7 +728,18 @@ function createReelCard(reel: EnrichedFeedPost, index: number, myUid: string): H
     video.playbackRate = reelPlaybackSpeed;
     video.loop = !autoScrollToNextReel;
 
-    // Single-tap pauses/plays & flashes center icon (auto-hides in 1s); double-tap Likes + heart burst
+    video.addEventListener('play', () => {
+      if (tapIndicator && !tapIndicatorTimer) {
+        tapIndicator.classList.remove('is-visible');
+      }
+    });
+    video.addEventListener('pause', () => {
+      if (!video.ended && video.dataset.userPaused === 'true') {
+        showPausedIcon();
+      }
+    });
+
+    // Single-tap pauses (keeps play icon visible) / resumes (flashes pause icon briefly); double-tap Likes + heart burst
     let lastTapAt = 0;
     let singleTapTimer: ReturnType<typeof setTimeout> | null = null;
     video.addEventListener('click', (ev) => {
@@ -676,9 +758,12 @@ function createReelCard(reel: EnrichedFeedPost, index: number, myUid: string): H
       singleTapTimer = setTimeout(() => {
         singleTapTimer = null;
         if (video.paused) {
+          video.dataset.userPaused = 'false';
+          video.muted = false;
           void video.play().catch(() => undefined);
           flashTapIndicator('play');
         } else {
+          video.dataset.userPaused = 'true';
           video.pause();
           flashTapIndicator('pause');
         }
@@ -754,6 +839,20 @@ function createReelCard(reel: EnrichedFeedPost, index: number, myUid: string): H
     void toggleFeedFollowAuthor(reel.authorUid, reel.author.name);
   });
 
+  // Caption See more / See less toggle (2-line clamp)
+  const reelSeeMoreBtn = card.querySelector<HTMLButtonElement>('[data-reel-see-more]');
+  const reelCaptionEl = card.querySelector<HTMLElement>('[data-reel-caption-text]');
+  if (reelSeeMoreBtn && reelCaptionEl) {
+    reelSeeMoreBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const expanded = reelSeeMoreBtn.getAttribute('aria-expanded') === 'true';
+      const nextExpanded = !expanded;
+      reelCaptionEl.classList.toggle('line-clamp-2', !nextExpanded);
+      reelSeeMoreBtn.textContent = nextExpanded ? 'See less' : 'See more';
+      reelSeeMoreBtn.setAttribute('aria-expanded', nextExpanded ? 'true' : 'false');
+    });
+  }
+
   // Open comments-only sheet (no duplicate video player)
   card.querySelector<HTMLButtonElement>('[data-reel-comment-btn]')?.addEventListener('click', (ev) => {
     ev.stopPropagation();
@@ -820,34 +919,42 @@ function createReelCard(reel: EnrichedFeedPost, index: number, myUid: string): H
   });
 
   if (rtdb) {
-    const unsubRx = onValue(ref(rtdb, `post_reactions/${compositeKey}`), (rxSnap) => {
-      const data = (rxSnap.val() as Record<string, string | boolean>) || {};
-      const countEl = document.getElementById(`reel-like-count-${reel.postId}`);
-      const iconEl = document.getElementById(`reel-like-icon-${reel.postId}`);
-      if (countEl) countEl.textContent = String(Object.keys(data).length);
-      const myRx = data[myUid];
-      if (likeBtn) {
-        likeBtn.dataset.myReaction = typeof myRx === 'string' ? myRx : myRx ? '❤️' : '';
-      }
-      if (iconEl) {
-        if (typeof myRx === 'string' && myRx && myRx !== '❤️') {
-          iconEl.innerHTML = `<span class="text-[20px] leading-none sy-story-love-pop">${escapeHtml(myRx)}</span>`;
-        } else if (myRx) {
-          iconEl.innerHTML = '<i class="fas fa-heart text-rose-500"></i>';
-        } else {
-          iconEl.innerHTML = '<i class="fas fa-heart text-white"></i>';
+    const unsubRx = onValue(
+      ref(rtdb, `post_reactions/${compositeKey}`),
+      (rxSnap) => {
+        const data = (rxSnap.val() as Record<string, string | boolean>) || {};
+        const countEl = document.getElementById(`reel-like-count-${reel.postId}`);
+        const iconEl = document.getElementById(`reel-like-icon-${reel.postId}`);
+        if (countEl) countEl.textContent = String(Object.keys(data).length);
+        const myRx = data[myUid];
+        if (likeBtn) {
+          likeBtn.dataset.myReaction = typeof myRx === 'string' ? myRx : myRx ? '❤️' : '';
         }
-      }
-    });
+        if (iconEl) {
+          if (typeof myRx === 'string' && myRx && myRx !== '❤️') {
+            iconEl.innerHTML = `<span class="text-[20px] leading-none sy-story-love-pop">${escapeHtml(myRx)}</span>`;
+          } else if (myRx) {
+            iconEl.innerHTML = '<i class="fas fa-heart text-rose-500"></i>';
+          } else {
+            iconEl.innerHTML = '<i class="fas fa-heart text-white"></i>';
+          }
+        }
+      },
+      () => undefined,
+    );
     appState.listeners.register(`reels:rx:${compositeKey}`, unsubRx);
 
-    const unsubCm = onValue(ref(rtdb, `post_comments/${compositeKey}`), (cmSnap) => {
-      const countEl = document.getElementById(`reel-comment-count-${reel.postId}`);
-      if (countEl) {
-        const val = cmSnap.val() as Record<string, unknown> | null;
-        countEl.textContent = String(val ? Object.keys(val).length : 0);
-      }
-    });
+    const unsubCm = onValue(
+      ref(rtdb, `post_comments/${compositeKey}`),
+      (cmSnap) => {
+        const countEl = document.getElementById(`reel-comment-count-${reel.postId}`);
+        if (countEl) {
+          const val = cmSnap.val() as Record<string, unknown> | null;
+          countEl.textContent = String(val ? Object.keys(val).length : 0);
+        }
+      },
+      () => undefined,
+    );
     appState.listeners.register(`reels:cm:${compositeKey}`, unsubCm);
   }
 
@@ -910,6 +1017,7 @@ function attachReelsObserverAndScroll(container: HTMLElement): void {
             if (idx >= 0) {
               const activeReel = reelsQueue[idx];
               if (activeReel) {
+                recordPostView(activeReel.postId, activeReel.authorUid);
                 recordFeedInteraction({
                   postId: activeReel.postId,
                   authorUid: activeReel.authorUid,
@@ -974,6 +1082,8 @@ function renderReelsList(container: HTMLElement, reels: EnrichedFeedPost[], back
   if (!backgroundPreload) {
     const jumped = focusPendingTargetReelIfSet();
     if (!jumped) {
+      const firstReel = reelsQueue[0];
+      if (firstReel) recordPostView(firstReel.postId, firstReel.authorUid);
       const firstVid = container.querySelector<HTMLVideoElement>('video[data-reel-index="0"]');
       if (firstVid) {
         firstVid.muted = false;
@@ -981,6 +1091,19 @@ function renderReelsList(container: HTMLElement, reels: EnrichedFeedPost[], back
       }
     }
   }
+}
+
+let lastReelsSessionShuffleAt = 0;
+let activeReelsSessionSeed = Math.random();
+
+function refreshReelsSessionSeed(): number {
+  const now = Date.now();
+  // Rotate seed when opening Reels again or after 12 seconds so users get fresh variety every visit
+  if (now - lastReelsSessionShuffleAt > 12_000) {
+    activeReelsSessionSeed = Math.random();
+  }
+  lastReelsSessionShuffleAt = now;
+  return activeReelsSessionSeed;
 }
 
 export async function loadReelsFeed(forceRefresh = false, backgroundPreload = false): Promise<void> {
@@ -993,10 +1116,24 @@ export async function loadReelsFeed(forceRefresh = false, backgroundPreload = fa
     syncReelOptionsUi();
   }
 
+  const sessionSeed = forceRefresh ? (activeReelsSessionSeed = Math.random()) : refreshReelsSessionSeed();
+
   if (backgroundPreload && reelsPreloadedOnce && !forceRefresh) return;
 
   if (!forceRefresh && reelsPreloadedOnce && reelsQueue.length > 0 && container.querySelector('article')) {
     if (!backgroundPreload) {
+      // Re-shuffle existing queue on fresh tab entry if no specific target reel is queued
+      if (!pendingTargetReelKey && reelsQueue.length > 1) {
+        const reshuffled = rankFeedItemsWithAI(reelsQueue, {
+          mode: 'reels',
+          myUid,
+          followingSet: appState.followingUidSet,
+          sessionSeed,
+          shuffleVariety: true,
+        });
+        renderReelsList(container, reshuffled, false);
+        return;
+      }
       const jumped = focusPendingTargetReelIfSet();
       if (!jumped) {
         const activeVid = container.querySelector<HTMLVideoElement>(
@@ -1025,6 +1162,8 @@ export async function loadReelsFeed(forceRefresh = false, backgroundPreload = fa
         mode: 'reels',
         myUid,
         followingSet: appState.followingUidSet,
+        sessionSeed,
+        shuffleVariety: true,
       });
       renderReelsList(container, rankedInstant, backgroundPreload);
       if (instantPool.length > 0) return;
@@ -1043,19 +1182,57 @@ export async function loadReelsFeed(forceRefresh = false, backgroundPreload = fa
       mode: 'reels',
       myUid,
       followingSet: appState.followingUidSet,
+      sessionSeed,
+      shuffleVariety: true,
     });
     writeReelsSnapshot(myUid, reels);
     renderReelsList(container, reels, backgroundPreload);
   } catch (err) {
-    console.error('Failed to load reels:', err);
+    const rawErr = err instanceof Error ? err.message : String(err || '');
+    const isTimeout = /timed out/i.test(rawErr);
+    if (isTimeout) {
+      console.warn('Reels feed load timed out:', rawErr);
+    } else {
+      console.warn('Failed to load reels:', err);
+    }
+
     if (!container.querySelector('article')) {
-      container.innerHTML = `<p class="h-full flex items-center justify-center bg-[var(--sy-bg)] text-center text-xs text-red-500 py-16">Unable to load reels right now.</p>`;
+      const snapFallback = (readReelsSnapshot(myUid) || []).filter(
+        (p) => !blockedIds.has(p.postId) && Boolean(sanitizeUrl(p.url)),
+      );
+      if (snapFallback.length > 0) {
+        renderReelsList(container, snapFallback, backgroundPreload);
+        return;
+      }
+      const isPerm = /permission/i.test(rawErr);
+      const detail = isPerm
+        ? 'Please sign out and sign in again to refresh access.'
+        : 'Connection is slow right now. Tap Retry to load reels.';
+      container.innerHTML = `
+        <div class="h-full flex flex-col items-center justify-center bg-[var(--sy-bg)] px-6 text-center space-y-3">
+          <i class="fas fa-exclamation-circle text-2xl text-red-500"></i>
+          <p class="text-sm font-black text-[var(--sy-text)]">Unable to load reels</p>
+          <p class="text-xs text-[var(--sy-text-secondary)] max-w-xs">${escapeHtml(detail)}</p>
+          <button type="button" onclick="loadReelsFeed(true)" class="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold transition active:scale-95">
+            <i class="fas fa-sync-alt mr-1.5"></i> Retry
+          </button>
+        </div>`;
     }
   }
 }
 
 export async function openReelFromHomeShelf(postId: string, authorUid: string): Promise<void> {
   pendingTargetReelKey = `${authorUid}_${postId}`;
+  // Always dismiss the User Profile modal so Reels tapped from a profile appear right in front
+  const profileModal = document.getElementById('modal-user-profile');
+  if (profileModal && !profileModal.classList.contains('hidden')) {
+    profileModal.classList.add('hidden');
+    appState.listeners.unregister('profile:up-following');
+    appState.listeners.unregister('profile:up-followers');
+    appState.listeners.unregister('profile:am-following');
+    appState.viewingProfileUid = null;
+    appState.viewingProfileUserObj = null;
+  }
   pauseAllFeedVideos();
   await switchTab('reels');
 }

@@ -65,6 +65,24 @@ const CUSTOM_SELECT_CONFIGS: Record<string, CustomSelectConfig> = {
       { value: 'private', label: 'Private', description: 'Only you can view profile posts' },
     ],
   },
+  'privacy-phone-visibility': {
+    inputId: 'privacy-phone-visibility',
+    title: 'Mobile Number Visibility',
+    options: [
+      { value: 'private', label: 'Hidden', description: 'Your mobile number is hidden from others' },
+      { value: 'contacts', label: 'Contacts', description: 'Only your chats & followers can see it' },
+      { value: 'public', label: 'Public', description: 'Everyone can view your mobile number' },
+    ],
+  },
+  'privacy-email-visibility': {
+    inputId: 'privacy-email-visibility',
+    title: 'Email Visibility',
+    options: [
+      { value: 'private', label: 'Hidden', description: 'Your email address is hidden from others' },
+      { value: 'contacts', label: 'Contacts', description: 'Only your chats & followers can see it' },
+      { value: 'public', label: 'Public', description: 'Everyone can view your email address' },
+    ],
+  },
   'post-visibility-select': {
     inputId: 'post-visibility-select',
     title: 'Post Audience',

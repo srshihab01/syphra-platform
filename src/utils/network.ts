@@ -10,6 +10,7 @@ const offlineCallbacks = new Set<() => void>();
 let hasRtdbEverConnected = false;
 let rtdbConnected = true;
 let guardInitialized = false;
+let rtdbGuardBound = false;
 let testOfflineOverride: boolean | null = null;
 
 export function abortAllPendingNetworkRequests(): void {
@@ -44,31 +45,37 @@ function handleWentOffline(): void {
 }
 
 export function initNetworkGuard(): void {
-  if (guardInitialized) return;
-  guardInitialized = true;
+  if (!guardInitialized) {
+    guardInitialized = true;
 
-  if (typeof window !== 'undefined') {
-    window.addEventListener('offline', () => {
-      handleWentOffline();
-    });
-    window.addEventListener('online', () => {
-      if (hasRtdbEverConnected) {
-        // RTDB .info/connected listener updates rtdbConnected automatically once socket reconnects
-      }
-    });
+    if (typeof window !== 'undefined') {
+      window.addEventListener('offline', () => {
+        handleWentOffline();
+      });
+      window.addEventListener('online', () => {
+        if (hasRtdbEverConnected) {
+          // RTDB .info/connected listener updates rtdbConnected automatically once socket reconnects
+        }
+      });
+    }
   }
 
-  if (rtdb) {
-    onValue(ref(rtdb, '.info/connected'), (snap) => {
-      const connected = snap.val() === true;
-      if (connected) {
-        hasRtdbEverConnected = true;
-        rtdbConnected = true;
-      } else if (hasRtdbEverConnected) {
-        rtdbConnected = false;
-        handleWentOffline();
-      }
-    });
+  if (rtdb && !rtdbGuardBound) {
+    rtdbGuardBound = true;
+    onValue(
+      ref(rtdb, '.info/connected'),
+      (snap) => {
+        const connected = snap.val() === true;
+        if (connected) {
+          hasRtdbEverConnected = true;
+          rtdbConnected = true;
+        } else if (hasRtdbEverConnected) {
+          rtdbConnected = false;
+          handleWentOffline();
+        }
+      },
+      () => undefined,
+    );
   }
 }
 

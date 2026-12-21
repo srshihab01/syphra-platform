@@ -99,7 +99,7 @@ function resolveToastIconMarkup(message: string, type: ToastType): string {
     );
   }
 
-  if (/theme|light|dark/.test(lower)) {
+  if (/theme|light|dark|bubble/.test(lower)) {
     return badge(
       'bg-cyan-500/15 text-cyan-500',
       '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>',
@@ -125,28 +125,39 @@ class ToastManager {
   private activeToast: QueuedToast | null = null;
   private hideTimer: ReturnType<typeof setTimeout> | null = null;
   private transitionTimer: ReturnType<typeof setTimeout> | null = null;
+  private popTimer: ReturnType<typeof setTimeout> | null = null;
 
   show(message: string, type: ToastType = 'info', options: ToastOptions = {}): void {
     const clean = message.trim();
     if (!clean) return;
 
     const resolvedType = options.type ?? type;
-    const durationMs = options.durationMs ?? (resolvedType === 'loading' ? 6000 : DEFAULT_DURATION_MS);
+    const durationMs = options.durationMs ?? (resolvedType === 'loading' ? 12000 : DEFAULT_DURATION_MS);
     const dedupe = options.dedupe ?? true;
 
-    if (dedupe) {
-      if (this.activeToast && this.activeToast.message === clean && this.activeToast.type === resolvedType) {
-        return;
-      }
-      if (this.queue.some((item) => item.message === clean && item.type === resolvedType)) {
-        return;
-      }
+    if (dedupe && this.activeToast && this.activeToast.message === clean && this.activeToast.type === resolvedType) {
+      if (this.hideTimer) clearTimeout(this.hideTimer);
+      this.hideTimer = setTimeout(() => {
+        this.dismissCurrent();
+      }, durationMs);
+      return;
     }
 
-    this.queue.push({ message: clean, type: resolvedType, durationMs });
-    if (!this.activeToast) {
-      this.displayNext();
+    // Replace active toast immediately — never wait for the old toast to hide
+    this.queue = [];
+    if (this.hideTimer) {
+      clearTimeout(this.hideTimer);
+      this.hideTimer = null;
     }
+    if (this.transitionTimer) {
+      clearTimeout(this.transitionTimer);
+      this.transitionTimer = null;
+    }
+
+    const next: QueuedToast = { message: clean, type: resolvedType, durationMs };
+    const wasVisible = this.activeToast !== null;
+    this.activeToast = next;
+    this.renderToast(next, wasVisible);
   }
 
   dismissCurrent(): void {
@@ -154,27 +165,41 @@ class ToastManager {
       clearTimeout(this.hideTimer);
       this.hideTimer = null;
     }
+    if (this.popTimer) {
+      clearTimeout(this.popTimer);
+      this.popTimer = null;
+    }
     const toastEl = document.getElementById('global-toast');
     if (toastEl) {
       toastEl.classList.add('opacity-0', '-translate-y-2.5', 'scale-[0.97]', 'pointer-events-none');
-      toastEl.classList.remove('opacity-100', 'translate-y-0', 'scale-100', 'pointer-events-auto');
+      toastEl.classList.remove('opacity-100', 'translate-y-0', 'scale-100', 'scale-[1.03]', 'pointer-events-auto');
     }
     if (this.transitionTimer) clearTimeout(this.transitionTimer);
     this.transitionTimer = setTimeout(() => {
       this.activeToast = null;
       this.displayNext();
-    }, 180);
+    }, 160);
   }
 
   clearQueue(): void {
     this.queue = [];
-    if (this.hideTimer) clearTimeout(this.hideTimer);
-    if (this.transitionTimer) clearTimeout(this.transitionTimer);
+    if (this.hideTimer) {
+      clearTimeout(this.hideTimer);
+      this.hideTimer = null;
+    }
+    if (this.transitionTimer) {
+      clearTimeout(this.transitionTimer);
+      this.transitionTimer = null;
+    }
+    if (this.popTimer) {
+      clearTimeout(this.popTimer);
+      this.popTimer = null;
+    }
     this.activeToast = null;
     const toastEl = document.getElementById('global-toast');
     if (toastEl) {
       toastEl.classList.add('opacity-0', '-translate-y-2.5', 'scale-[0.97]', 'pointer-events-none');
-      toastEl.classList.remove('opacity-100', 'translate-y-0', 'scale-100', 'pointer-events-auto');
+      toastEl.classList.remove('opacity-100', 'translate-y-0', 'scale-100', 'scale-[1.03]', 'pointer-events-auto');
     }
   }
 
@@ -186,12 +211,7 @@ class ToastManager {
     return this.activeToast !== null;
   }
 
-  private displayNext(): void {
-    if (this.activeToast || this.queue.length === 0) return;
-
-    const next = this.queue.shift()!;
-    this.activeToast = next;
-
+  private renderToast(next: QueuedToast, isInstantReplace: boolean): void {
     const toastEl = document.getElementById('global-toast');
     const textEl = document.getElementById('global-toast-text');
     const iconEl = document.getElementById('global-toast-icon');
@@ -208,12 +228,37 @@ class ToastManager {
 
     toastEl.setAttribute('data-toast-type', next.type);
     toastEl.classList.remove('opacity-0', '-translate-y-2.5', 'scale-[0.97]', 'pointer-events-none');
-    toastEl.classList.add('opacity-100', 'translate-y-0', 'scale-100', 'pointer-events-auto');
+    toastEl.classList.add('opacity-100', 'translate-y-0', 'pointer-events-auto');
+
+    if (this.popTimer) {
+      clearTimeout(this.popTimer);
+      this.popTimer = null;
+    }
+    if (isInstantReplace) {
+      toastEl.classList.remove('scale-100');
+      toastEl.classList.add('scale-[1.03]');
+      this.popTimer = setTimeout(() => {
+        toastEl.classList.remove('scale-[1.03]');
+        toastEl.classList.add('scale-100');
+        this.popTimer = null;
+      }, 120);
+    } else {
+      toastEl.classList.remove('scale-[1.03]');
+      toastEl.classList.add('scale-100');
+    }
 
     if (this.hideTimer) clearTimeout(this.hideTimer);
     this.hideTimer = setTimeout(() => {
       this.dismissCurrent();
     }, next.durationMs);
+  }
+
+  private displayNext(): void {
+    if (this.activeToast || this.queue.length === 0) return;
+
+    const next = this.queue.shift()!;
+    this.activeToast = next;
+    this.renderToast(next, false);
   }
 }
 

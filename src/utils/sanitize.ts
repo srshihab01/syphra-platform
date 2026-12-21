@@ -125,9 +125,52 @@ export function sanitizeUrl(url: unknown, fallback = ''): string {
   return fallback;
 }
 
+const AVATAR_PALETTE = ['#2563eb', '#4f46e5', '#0284c7', '#0d9488', '#7c3aed', '#e11d48', '#d97706', '#059669'];
+
+function stripLoneSurrogates(value: string): string {
+  return Array.from(value)
+    .filter((ch) => {
+      const cp = ch.codePointAt(0);
+      return cp !== undefined && (cp < 0xd800 || cp > 0xdfff);
+    })
+    .join('');
+}
+
 export function buildAvatarFallback(name: unknown): string {
-  const safeName = typeof name === 'string' && name.trim() ? name.trim() : 'Syphra User';
-  return `https://ui-avatars.com/api/?name=${encodeURIComponent(safeName)}&background=2563eb&color=fff`;
+  const genericSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#334155"/><stop offset="100%" stop-color="#1e293b"/></linearGradient></defs><rect width="96" height="96" fill="url(#g)"/><circle cx="48" cy="36" r="16" fill="#cbd5e1"/><path d="M18 82c4-16 16-24 30-24s26 8 30 24" fill="#cbd5e1"/></svg>`;
+  const genericDataUri = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(genericSvg)}`;
+
+  const raw = typeof name === 'string' ? stripLoneSurrogates(name).trim() : '';
+  const cleaned = raw.replace(/^@+/, '').trim();
+  const isGeneric =
+    !cleaned ||
+    ['syphra user', 'user', 'loading...', 'loading', 'none', 'null', 'undefined'].includes(cleaned.toLowerCase());
+
+  if (isGeneric) {
+    return genericDataUri;
+  }
+
+  let hash = 0;
+  for (let i = 0; i < cleaned.length; i += 1) {
+    hash = (hash * 31 + cleaned.charCodeAt(i)) | 0;
+  }
+  const bg = AVATAR_PALETTE[Math.abs(hash) % AVATAR_PALETTE.length];
+  const parts = cleaned.split(/\s+/).filter(Boolean);
+  const firstCp = (segment: string): string => Array.from(segment)[0] ?? '';
+  const initials =
+    parts.length >= 2
+      ? `${firstCp(parts[0])}${firstCp(parts[parts.length - 1])}`.toUpperCase()
+      : Array.from(cleaned).slice(0, 2).join('').toUpperCase();
+  const safeInitials = stripLoneSurrogates(initials).replace(/[<>&"']/g, '').trim();
+  if (!safeInitials) {
+    return genericDataUri;
+  }
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96"><rect width="96" height="96" fill="${bg}"/><text x="50%" y="54%" dominant-baseline="middle" text-anchor="middle" fill="#ffffff" font-family="Inter,system-ui,sans-serif" font-weight="800" font-size="36">${safeInitials}</text></svg>`;
+  try {
+    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+  } catch {
+    return genericDataUri;
+  }
 }
 
 export function getVerifiedBadgeMarkup(size = 16): string {

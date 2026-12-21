@@ -471,77 +471,105 @@ export async function uploadMediaFile(
   let needsAutoTrim = false;
   if (kind === 'video' && effectiveMaxDurationSec) {
     measuredDurationSec = await readMediaDurationSec(file, 'video');
-    if (measuredDurationSec === null || measuredDurationSec > effectiveMaxDurationSec + 0.25) {
+    if (measuredDurationSec !== null && measuredDurationSec > effectiveMaxDurationSec + 0.25) {
       needsAutoTrim = true;
     }
   }
 
-  let lastSignError = '';
-  let sig: MediaSignatureResponse | null = null;
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      sig = await apiFetch<MediaSignatureResponse>('/api/media-sign', {
-        method: 'POST',
-        body: JSON.stringify({
-          folder: options.folder,
-          resourceType,
-          ...(needsAutoTrim && effectiveMaxDurationSec ? { trimToDurationSec: effectiveMaxDurationSec } : {}),
-        }),
-      });
-      lastSignError = '';
-      break;
-    } catch (err) {
-      const status = (err as { status?: number })?.status;
-      lastSignError = err instanceof Error ? err.message : String(err || '');
-      const isTransientGateway = status === 502 || status === 503 || status === 504 || status === 408;
-      if (attempt === 0 && isTransientGateway) {
-        await new Promise((r) => setTimeout(r, 650));
-        continue;
+  const requestSign = async (withTrim: boolean): Promise<MediaSignatureResponse> => {
+    let lastSignError = '';
+    let sigResult: MediaSignatureResponse | null = null;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        sigResult = await apiFetch<MediaSignatureResponse>('/api/media-sign', {
+          method: 'POST',
+          body: JSON.stringify({
+            folder: options.folder,
+            resourceType,
+            ...(withTrim && effectiveMaxDurationSec ? { trimToDurationSec: effectiveMaxDurationSec } : {}),
+          }),
+        });
+        lastSignError = '';
+        break;
+      } catch (err) {
+        const status = (err as { status?: number })?.status;
+        lastSignError = err instanceof Error ? err.message : String(err || '');
+        const isTransientGateway = status === 502 || status === 503 || status === 504 || status === 408;
+        if (attempt === 0 && isTransientGateway) {
+          await new Promise((r) => setTimeout(r, 650));
+          continue;
+        }
+        break;
       }
-      break;
+    }
+
+    if (lastSignError) {
+      throw new Error(`Cloudinary sign error: ${lastSignError}`);
+    }
+    if (
+      !sigResult ||
+      !sigResult.configured ||
+      !sigResult.cloudName ||
+      !sigResult.apiKey ||
+      !sigResult.timestamp ||
+      !sigResult.signature ||
+      !sigResult.folder
+    ) {
+      throw new Error(
+        'Cloudinary is not configured on the server. All photos, stories, videos, and reels require Cloudinary.',
+      );
+    }
+    return sigResult;
+  };
+
+  let sig = await requestSign(needsAutoTrim);
+  let rawSecureUrl: string;
+  try {
+    rawSecureUrl = await uploadToCloudinary(
+      preparedBlob,
+      kind,
+      {
+        cloudName: sig.cloudName!,
+        apiKey: sig.apiKey!,
+        timestamp: sig.timestamp!,
+        signature: sig.signature!,
+        folder: sig.folder!,
+        transformation: sig.transformation,
+      },
+      resourceType,
+      options.onProgress,
+    );
+  } catch (err) {
+    // If Cloudinary rejects the incoming transformation (e.g. mobile codec), retry cleanly and enforce trim via delivery URL
+    if (sig.transformation) {
+      sig = await requestSign(false);
+      rawSecureUrl = await uploadToCloudinary(
+        preparedBlob,
+        kind,
+        {
+          cloudName: sig.cloudName!,
+          apiKey: sig.apiKey!,
+          timestamp: sig.timestamp!,
+          signature: sig.signature!,
+          folder: sig.folder!,
+        },
+        resourceType,
+        options.onProgress,
+      );
+    } else {
+      throw err;
     }
   }
 
-  if (lastSignError) {
-    throw new Error(`Cloudinary sign error: ${lastSignError}`);
-  }
-
-  if (
-    !sig ||
-    !sig.configured ||
-    !sig.cloudName ||
-    !sig.apiKey ||
-    !sig.timestamp ||
-    !sig.signature ||
-    !sig.folder
-  ) {
-    throw new Error(
-      'Cloudinary is not configured on the server. All photos, stories, videos, and reels require Cloudinary.',
-    );
-  }
-
-  const rawSecureUrl = await uploadToCloudinary(
-    preparedBlob,
-    kind,
-    {
-      cloudName: sig.cloudName,
-      apiKey: sig.apiKey,
-      timestamp: sig.timestamp,
-      signature: sig.signature,
-      folder: sig.folder,
-      transformation: sig.transformation,
-    },
-    resourceType,
-    options.onProgress,
-  );
+  const shouldTrimUrl = Boolean(effectiveMaxDurationSec && (needsAutoTrim || measuredDurationSec === null));
   const finalUrl =
-    needsAutoTrim && effectiveMaxDurationSec
+    shouldTrimUrl && effectiveMaxDurationSec
       ? applyCloudinaryVideoTrimUrl(rawSecureUrl, effectiveMaxDurationSec)
       : rawSecureUrl;
   return {
     url: finalUrl,
     provider: 'cloudinary',
     bytes: preparedBlob.size,
-    ...(needsAutoTrim && effectiveMaxDurationSec ? { trimmedToSec: effectiveMaxDurationSec } : {}),
+    ...(shouldTrimUrl && effectiveMaxDurationSec ? { trimmedToSec: effectiveMaxDurationSec } : {}),
   };
 }

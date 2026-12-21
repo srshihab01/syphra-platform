@@ -145,7 +145,7 @@ function buildCollectionItemSnapshot(postId: string, authorUid: string): SavedCo
     type: post?.type || 'text',
     url: post?.url || '',
     thumbnail: post?.thumbnail || '',
-    authorName: cachedAuthor?.name || (authorUid === appState.myData?.uid ? appState.myData.name : 'Syphra User'),
+    authorName: cachedAuthor?.name || (authorUid === appState.myData?.uid ? appState.myData.name : ''),
     authorPfp: cachedAuthor?.pfp || (authorUid === appState.myData?.uid ? appState.myData.pfp : ''),
   };
 }
@@ -451,7 +451,7 @@ export function renderSavedCollectionsSubPage(): void {
                     : `<img src="${escapeHtml(pfp)}" alt="" class="w-12 h-12 rounded-xl object-cover shrink-0 bg-[var(--sy-surface-muted)]">`
                 }
                 <div class="min-w-0 flex-1">
-                  <p class="text-xs font-extrabold truncate">${escapeHtml(item.authorName || 'Syphra User')}</p>
+                  <p class="text-xs font-extrabold truncate">${escapeHtml(item.authorName && !['syphra user', 'none', 'null', 'undefined'].includes(item.authorName.trim().toLowerCase()) ? item.authorName : 'Saved Post')}</p>
                   <p class="text-[11px] text-[var(--sy-text-secondary)] truncate mt-0.5">${escapeHtml(item.caption || (item.type === 'video' || item.type === 'reel' ? 'Video post' : item.type === 'image' ? 'Photo post' : 'Text post'))}</p>
                   <p class="text-[10px] text-[var(--sy-text-muted)] mt-0.5">Saved ${escapeHtml(getRelativeTimeString(item.savedAt))}</p>
                 </div>

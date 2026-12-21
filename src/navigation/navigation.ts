@@ -16,6 +16,7 @@ export interface NavigationHooks {
   onLoadProfile?: () => void;
   onLoadSettings?: () => void;
   onPauseVideos?: () => void;
+  onResumeReel?: () => void;
   onCloseChat?: () => void;
   onCloseStory?: () => void;
   onCloseCreatePost?: () => void;
@@ -84,7 +85,7 @@ export function syncDrawerProfileCard(): void {
   }
   if (nameEl) {
     nameEl.innerHTML = '';
-    const textNode = document.createTextNode(user.name || 'Syphra User');
+    const textNode = document.createTextNode(user.name || '');
     nameEl.appendChild(textNode);
     if (user.isVerified) {
       const span = document.createElement('span');
@@ -105,8 +106,28 @@ export function syncDrawerProfileCard(): void {
 
 export function syncNavActiveIndicator(tab: MainTab = appState.currentTab): void {
   const indicator = document.getElementById('nav-active-indicator');
+  const activeBtn = document.getElementById(`nav-${tab === 'chats' ? 'chats' : tab}`);
   if (!indicator) return;
   indicator.dataset.activeTab = tab;
+
+  const position = () => {
+    const btn = document.getElementById(`nav-${tab === 'chats' ? 'chats' : tab}`);
+    const nav = document.getElementById('main-global-footer');
+    if (!btn || !nav) return;
+    const width = btn.offsetWidth;
+    if (width > 0) {
+      indicator.style.width = `${width}px`;
+      indicator.style.transform = `translate3d(${btn.offsetLeft}px, 0, 0)`;
+      indicator.style.opacity = '1';
+    }
+  };
+
+  if (activeBtn) {
+    position();
+    if (activeBtn.offsetWidth <= 0 && typeof requestAnimationFrame !== 'undefined') {
+      requestAnimationFrame(position);
+    }
+  }
 }
 
 export function updateFloatingNavActiveState(tab: MainTab): void {
@@ -114,6 +135,7 @@ export function updateFloatingNavActiveState(tab: MainTab): void {
     { id: 'nav-home', key: 'home' },
     { id: 'nav-chats', key: 'chats' },
     { id: 'nav-reels', key: 'reels' },
+    { id: 'nav-settings', key: 'settings' },
     { id: 'nav-profile', key: 'profile' },
   ];
 
@@ -165,7 +187,7 @@ export async function switchTab(tab: MainTab): Promise<void> {
     navHooks.onPauseVideos?.();
   }
 
-  const tabOrder: MainTab[] = ['home', 'chats', 'reels', 'profile', 'settings'];
+  const tabOrder: MainTab[] = ['home', 'chats', 'reels', 'settings', 'profile'];
   const prevTab = appState.currentTab;
   const prevIdx = tabOrder.indexOf(prevTab);
   const nextIdx = tabOrder.indexOf(tab);
@@ -206,13 +228,14 @@ export async function switchTab(tab: MainTab): Promise<void> {
 
   const footerWrap = document.getElementById('main-global-footer-wrap');
   if (footerWrap) {
-    footerWrap.classList.toggle('hidden', tab === 'settings');
+    footerWrap.classList.remove('hidden');
   }
 
   if (tab === 'chats') {
     navHooks.onLoadChats?.();
   } else if (tab === 'reels') {
     navHooks.onLoadReels?.();
+    navHooks.onResumeReel?.();
   } else if (tab === 'profile') {
     navHooks.onLoadProfile?.();
   } else if (tab === 'settings') {
@@ -227,11 +250,13 @@ export function navigateFromDrawer(action: string): void {
     return;
   }
   if (action === 'notifications') {
+    navHooks.onPauseVideos?.();
     appState.activeSubPage = 'notifications';
     navHooks.onOpenNotifications?.();
     return;
   }
   if (action === 'security') {
+    navHooks.onPauseVideos?.();
     navHooks.onOpenSecurityCenter?.();
     return;
   }

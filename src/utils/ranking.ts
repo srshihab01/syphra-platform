@@ -125,13 +125,15 @@ export function computeItemAIScore(
     item.likesCount * 2.2 +
     item.commentsCount * 3.5 +
     (item.author.isVerified ? 4 : 0) +
-    (item.poll ? 3 : 0) +
     (item.type === 'video' || item.isReel ? (mode === 'reels' ? 5 : 2.5) : 0) +
     (item.type === 'image' ? 1.5 : 0);
 
   // 2. Social affinity (follows + past interactions with author)
   const isFollowing = Boolean(options.followingSet?.has(item.authorUid));
-  const isOwnRecent = Boolean(options.myUid && item.authorUid === options.myUid && ageHours < 2);
+  const isVideoOrReel = item.type === 'video' || Boolean(item.isReel);
+  const isOwnItem = Boolean(options.myUid && item.authorUid === options.myUid);
+  // Don't boost user's own videos/Reels to the top of discovery feeds — keep them on Profile
+  const isOwnRecent = isOwnItem && !isVideoOrReel && ageHours < 2;
   const authorAffinity = (profile.authorScores[item.authorUid] || 0) * 1.4;
   const affinityBoost = (isFollowing ? 14 : 0) + (isOwnRecent ? 18 : 0) + Math.min(28, authorAffinity);
 
@@ -147,19 +149,29 @@ export function computeItemAIScore(
   const formatKey = item.isReel ? 'reel' : item.type || 'text';
   const formatBoost = Math.min(10, (profile.typeScores[formatKey] || 0) * 0.25);
 
-  // 5. Seen penalty for Reels discovery (keeps fresh reels at the top)
+  // 5. Penalties: seen penalty on Reels + heavy demotion for own videos/Reels when few alternatives exist
   const seenPenalty = mode === 'reels' && profile.recentSeen.includes(item.postId) ? 0.52 : 1;
+  const ownVideoPenalty = isOwnItem && isVideoOrReel ? 0.18 : 1;
 
   // 6. Smooth freshness gravity decay
   const decayPower = mode === 'reels' ? 1.15 : 1.35;
   const rawScore = (engagement + affinityBoost + topicBoost + formatBoost + 10) / Math.pow(ageHours + 2, decayPower);
 
-  return rawScore * seenPenalty;
+  return rawScore * seenPenalty * ownVideoPenalty;
+}
+
+function seededHash(str: string, seed: number): number {
+  let h = (Math.floor(seed * 2654435761) >>> 0) ^ 0x811c9dc5;
+  for (let i = 0; i < str.length; i += 1) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return (h % 10_000) / 10_000;
 }
 
 /**
  * Ranks posts or reels using personalized affinity, engagement velocity, topic similarity,
- * freshness decay, and anti-fatigue author diversity.
+ * freshness decay, optional session-seeded discovery variety, and anti-fatigue author diversity.
  */
 export function rankFeedItemsWithAI<T extends RankablePost>(
   items: T[],
@@ -168,17 +180,40 @@ export function rankFeedItemsWithAI<T extends RankablePost>(
     myUid?: string;
     followingSet?: Set<string>;
     now?: number;
+    sessionSeed?: number;
+    shuffleVariety?: boolean;
   } = {},
 ): T[] {
   if (items.length <= 1) return [...items];
   const profile = readProfile();
   const now = options.now ?? Date.now();
+  const mode = options.mode || 'home';
+  const useVariety = Boolean(options.shuffleVariety || (mode === 'reels' && options.sessionSeed !== undefined));
+  const seed = options.sessionSeed ?? 0.5;
 
-  const scored = items
-    .map((item) => ({
-      item,
-      score: computeItemAIScore(item, { ...options, now, profile }),
-    }))
+  // Suppress user's own videos/Reels when the community already has >= 5 other videos/Reels
+  let workingItems = items;
+  if (options.myUid) {
+    const otherVideosCount = items.filter(
+      (item) => (item.type === 'video' || Boolean(item.isReel)) && item.authorUid !== options.myUid,
+    ).length;
+    if (otherVideosCount >= 5) {
+      workingItems = items.filter(
+        (item) => !(item.authorUid === options.myUid && (item.type === 'video' || Boolean(item.isReel))),
+      );
+    }
+  }
+  if (workingItems.length <= 1) return [...workingItems];
+
+  const scored = workingItems
+    .map((item) => {
+      const base = computeItemAIScore(item, { ...options, now, profile });
+      if (!useVariety) return { item, score: base };
+      // Blend unseen boost + per-session deterministic jitter so Reels show a fresh order every visit
+      const unseenBonus = profile.recentSeen.includes(item.postId) ? 0.55 : 1.35;
+      const jitter = 0.45 + seededHash(`${item.postId}:${item.authorUid}`, seed) * 1.45;
+      return { item, score: base * unseenBonus * jitter };
+    })
     .sort((a, b) => b.score - a.score);
 
   // Anti-fatigue diversity pass: avoid showing the same creator consecutively when alternatives exist
@@ -189,7 +224,7 @@ export function rankFeedItemsWithAI<T extends RankablePost>(
     const prevAuthor = ordered.length > 0 ? ordered[ordered.length - 1].authorUid : '';
     const pickIdx =
       prevAuthor && pool.length > 1 && pool[0].item.authorUid === prevAuthor
-        ? pool.findIndex((entry, idx) => idx > 0 && entry.item.authorUid !== prevAuthor && entry.score >= pool[0].score * 0.6)
+        ? pool.findIndex((entry, idx) => idx > 0 && entry.item.authorUid !== prevAuthor && entry.score >= pool[0].score * 0.45)
         : 0;
     const resolvedIdx = pickIdx >= 0 ? pickIdx : 0;
     ordered.push(pool.splice(resolvedIdx, 1)[0].item);
