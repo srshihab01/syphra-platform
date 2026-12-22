@@ -1,10 +1,21 @@
-import { signInWithEmailAndPassword, signOut } from 'firebase/auth';
+import { signInWithCustomToken, signInWithEmailAndPassword, signOut } from 'firebase/auth';
 import { appState } from '../app/state';
 import { openConfirmSheet } from '../components/confirmModal';
 import { showToast } from '../components/toast';
 import { auth } from '../firebase/client';
+import { apiFetch } from '../services/api';
 import type { UserProfile } from '../types/models';
-import { buildAvatarFallback, escapeHtml, getVerifiedBadgeMarkup, sanitizeUrl } from '../utils/sanitize';
+import {
+  buildAvatarFallback,
+  escapeHtml,
+  formatFriendlyError,
+  getPublicEmail,
+  getVerifiedBadgeMarkup,
+  sanitizeUrl,
+} from '../utils/sanitize';
+import { resolveLoginEmailFromIdentifier } from './auth';
+
+const linkedSessionUids = new Set<string>();
 
 export const MAX_SAVED_ACCOUNTS = 3;
 export const SAVED_ACCOUNTS_STORAGE_KEY = 'syphra_saved_accounts';
@@ -13,7 +24,10 @@ export interface SavedAccountEntry {
   uid: string;
   name: string;
   username: string;
+  phone?: string;
   email: string;
+  /** Internal auth login identifier for phone-registered accounts (never displayed in UI). */
+  loginEmail?: string;
   pfp: string;
   isVerified?: boolean;
   lastUsedAt: number;
@@ -76,7 +90,9 @@ export function renderSettingsTopAccounts(): void {
       uid: activeProfile.uid,
       name: (activeProfile.name || activeProfile.username || '').trim(),
       username: (activeProfile.username || '').trim(),
-      email: (activeProfile.email || auth?.currentUser?.email || '').trim(),
+      phone: (activeProfile.phone || auth?.currentUser?.phoneNumber || '').trim(),
+      email: getPublicEmail(activeProfile.email) || getPublicEmail(auth?.currentUser?.email),
+      loginEmail: (auth?.currentUser?.email || activeProfile.email || '').trim(),
       pfp: sanitizeUrl(activeProfile.pfp),
       isVerified: Boolean(activeProfile.isVerified),
       lastUsedAt: Date.now(),
@@ -92,7 +108,7 @@ export function renderSettingsTopAccounts(): void {
     .slice(0, MAX_SAVED_ACCOUNTS)
     .map((acc) => {
       const isCurrent = acc.uid === activeUid;
-      const displayName = acc.name || acc.username || acc.email || 'Account';
+      const displayName = acc.name || acc.username || getPublicEmail(acc.email) || 'Account';
       const avatar = sanitizeUrl(acc.pfp, buildAvatarFallback(displayName));
       const badge = acc.isVerified ? getVerifiedBadgeMarkup(13) : '';
       const actionAttr = isCurrent
@@ -130,7 +146,9 @@ export function renderAccountSubPageAccounts(): void {
       uid: activeProfile.uid,
       name: (activeProfile.name || activeProfile.username || '').trim(),
       username: (activeProfile.username || '').trim(),
-      email: (activeProfile.email || auth?.currentUser?.email || '').trim(),
+      phone: (activeProfile.phone || auth?.currentUser?.phoneNumber || '').trim(),
+      email: getPublicEmail(activeProfile.email) || getPublicEmail(auth?.currentUser?.email),
+      loginEmail: (auth?.currentUser?.email || activeProfile.email || '').trim(),
       pfp: sanitizeUrl(activeProfile.pfp),
       isVerified: Boolean(activeProfile.isVerified),
       lastUsedAt: Date.now(),
@@ -141,7 +159,7 @@ export function renderAccountSubPageAccounts(): void {
     .slice(0, MAX_SAVED_ACCOUNTS)
     .map((acc) => {
       const isCurrent = acc.uid === activeUid;
-      const displayName = acc.name || acc.username || acc.email || 'Account';
+      const displayName = acc.name || acc.username || getPublicEmail(acc.email) || 'Account';
       const avatar = sanitizeUrl(acc.pfp, buildAvatarFallback(displayName));
       const badge = acc.isVerified ? getVerifiedBadgeMarkup(13) : '';
       return `
@@ -177,7 +195,7 @@ export function openProfileAccountPopover(): void {
     .slice(0, MAX_SAVED_ACCOUNTS)
     .map((acc) => {
       const isCurrent = acc.uid === activeUid;
-      const displayName = acc.name || acc.username || acc.email || 'Account';
+      const displayName = acc.name || acc.username || getPublicEmail(acc.email) || 'Account';
       const avatar = sanitizeUrl(acc.pfp, buildAvatarFallback(displayName));
       return `
         <button type="button" onclick="closeProfileAccountPopover(); ${isCurrent ? `switchTab('profile')` : `promptSwitchAccount('${escapeHtml(acc.uid)}')`}" class="w-full px-4 py-2.5 flex items-center justify-between gap-2.5 text-left hover:bg-[var(--sy-surface-muted)] transition">
@@ -252,7 +270,9 @@ export function registerCurrentAccountInSwitcher(profile: UserProfile | null | u
     uid: profile.uid,
     name: (profile.name || profile.username || '').trim(),
     username: (profile.username || '').trim(),
-    email: (profile.email || auth?.currentUser?.email || '').trim(),
+    phone: (profile.phone || auth?.currentUser?.phoneNumber || '').trim(),
+    email: getPublicEmail(profile.email) || getPublicEmail(auth?.currentUser?.email),
+    loginEmail: (auth?.currentUser?.email || profile.email || '').trim(),
     pfp: sanitizeUrl(profile.pfp),
     isVerified: Boolean(profile.isVerified),
     lastUsedAt: Date.now(),
@@ -262,13 +282,21 @@ export function registerCurrentAccountInSwitcher(profile: UserProfile | null | u
   if (idx >= 0) {
     existing[idx] = { ...existing[idx], ...entry };
     writeSavedAccounts(existing);
-    return;
-  }
-  if (existing.length >= MAX_SAVED_ACCOUNTS) {
+  } else if (existing.length < MAX_SAVED_ACCOUNTS) {
+    writeSavedAccounts([entry, ...existing]);
+  } else {
     syncSavedAccountsBadge();
-    return;
   }
-  writeSavedAccounts([entry, ...existing]);
+
+  if (auth?.currentUser?.uid === profile.uid && !linkedSessionUids.has(profile.uid)) {
+    linkedSessionUids.add(profile.uid);
+    void apiFetch('/api/security-accounts', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'link' }),
+    }).catch(() => {
+      linkedSessionUids.delete(profile.uid);
+    });
+  }
 }
 
 export function renderSavedAccountsList(): void {
@@ -287,7 +315,12 @@ export function renderSavedAccountsList(): void {
   listEl.innerHTML = accounts
     .map((acc) => {
       const isActive = acc.uid === activeUid;
-      const displayName = acc.name || acc.username || acc.email || 'Account';
+      const publicEmail = getPublicEmail(acc.email);
+      const displayName = acc.name || acc.username || publicEmail || 'Account';
+      const resolvedPhone =
+        (acc.phone || '').trim() ||
+        (isActive ? (appState.myData?.phone || auth?.currentUser?.phoneNumber || '').trim() : '');
+      const subtitle = resolvedPhone || 'No mobile number';
       const avatar = sanitizeUrl(acc.pfp, buildAvatarFallback(displayName));
       const badge = acc.isVerified ? getVerifiedBadgeMarkup(13) : '';
       return `
@@ -299,7 +332,7 @@ export function renderSavedAccountsList(): void {
             </div>
             <div class="min-w-0">
               <p class="text-sm font-extrabold text-[var(--sy-text)] truncate flex items-center gap-1">${escapeHtml(displayName)}${badge}</p>
-              <p class="text-[11px] font-semibold text-[var(--sy-text-muted)] truncate">${escapeHtml(acc.email || (acc.username ? `@${acc.username}` : ''))}</p>
+              <p class="text-[11px] font-semibold text-[var(--sy-text-muted)] truncate">${escapeHtml(subtitle)}</p>
             </div>
           </div>
           <div class="flex items-center gap-1.5 shrink-0">
@@ -362,7 +395,7 @@ export function hideAddAccountForm(): void {
   }
 }
 
-export function promptSwitchAccount(uid: string): void {
+export async function promptSwitchAccount(uid: string): Promise<void> {
   const target = readSavedAccounts().find((a) => a.uid === uid);
   if (!target) return;
   if (target.uid === appState.myData?.uid) {
@@ -370,8 +403,30 @@ export function promptSwitchAccount(uid: string): void {
     return;
   }
   closeProfileAccountPopover();
+
+  // Attempt instant passwordless switch via server-signed HttpOnly session ring cookie
+  showToast('Switching account...', 'loading', { durationMs: 12_000 });
+  try {
+    const res = await apiFetch<{ ok: boolean; customToken?: string }>('/api/security-accounts', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'switch', targetUid: target.uid }),
+    });
+    if (res.ok && res.customToken && auth) {
+      if (appState.myData) registerCurrentAccountInSwitcher(appState.myData);
+      appState.listeners.clearAll();
+      await signInWithCustomToken(auth, res.customToken);
+      closeAccountsSubPage();
+      showToast('Account switched!', 'success');
+      return;
+    }
+  } catch {
+    // Fallback to password sign-in only if this device hasn't linked the target account yet
+    showToast('Enter password to switch to this account.', 'info', { durationMs: 2600 });
+  }
+
   openAccountsSubPage();
-  showAddAccountForm(target.email, `Switch to ${target.name || target.username || 'Account'}`);
+  const prefill = getPublicEmail(target.email) || (target.username ? `@${target.username}` : '');
+  showAddAccountForm(prefill, `Switch to ${target.name || target.username || 'Account'}`);
 }
 
 export async function removeSavedAccount(uid: string): Promise<void> {
@@ -389,6 +444,10 @@ export async function removeSavedAccount(uid: string): Promise<void> {
   const next = readSavedAccounts().filter((a) => a.uid !== uid);
   writeSavedAccounts(next);
   renderSavedAccountsList();
+  void apiFetch('/api/security-accounts', {
+    method: 'POST',
+    body: JSON.stringify({ action: 'unlink', targetUid: uid }),
+  }).catch(() => undefined);
   showToast('Account removed from switcher.', 'info');
 }
 
@@ -397,7 +456,7 @@ export async function submitAddOrSwitchAccount(): Promise<void> {
   const passEl = document.getElementById('add-account-password') as HTMLInputElement | null;
   const errEl = document.getElementById('add-account-error');
   const submitBtn = document.getElementById('btn-submit-add-account') as HTMLButtonElement | null;
-  const email = (emailEl?.value || '').trim();
+  const identifier = (emailEl?.value || '').trim();
   const password = passEl?.value || '';
 
   const showErr = (msg: string) => {
@@ -407,14 +466,20 @@ export async function submitAddOrSwitchAccount(): Promise<void> {
     }
   };
 
-  if (!email || !password) {
-    showErr('Enter both email address and password.');
+  if (!identifier || !password) {
+    showErr('Enter your email, username, or phone number and password.');
     return;
   }
 
   const existing = readSavedAccounts();
-  const alreadySaved = existing.some((a) => a.email.toLowerCase() === email.toLowerCase());
-  if (!alreadySaved && existing.length >= MAX_SAVED_ACCOUNTS) {
+  const cleanHandle = identifier.replace(/^@+/, '').toLowerCase();
+  const matchedSaved = existing.find(
+    (a) =>
+      getPublicEmail(a.email).toLowerCase() === identifier.toLowerCase() ||
+      (a.username && a.username.toLowerCase() === cleanHandle) ||
+      (a.loginEmail && a.loginEmail.toLowerCase() === identifier.toLowerCase()),
+  );
+  if (!matchedSaved && existing.length >= MAX_SAVED_ACCOUNTS) {
     showErr(`Maximum ${MAX_SAVED_ACCOUNTS} accounts reached. Remove one first.`);
     showToast(`Maximum ${MAX_SAVED_ACCOUNTS} accounts allowed.`, 'warning');
     return;
@@ -427,10 +492,22 @@ export async function submitAddOrSwitchAccount(): Promise<void> {
   showToast('Switching account...', 'loading', { durationMs: 12_000 });
 
   try {
+    let authEmail = matchedSaved?.loginEmail || '';
+    if (!authEmail) {
+      const resolved = await resolveLoginEmailFromIdentifier(identifier);
+      if (!resolved.ok) {
+        showErr(resolved.error);
+        showToast(resolved.error, 'error');
+        return;
+      }
+      authEmail = resolved.loginEmail;
+    }
+
     if (appState.myData) registerCurrentAccountInSwitcher(appState.myData);
     await signOut(auth).catch(() => undefined);
-    const cred = await signInWithEmailAndPassword(auth, email, password);
+    const cred = await signInWithEmailAndPassword(auth, authEmail, password);
     if (cred.user) {
+      linkedSessionUids.delete(cred.user.uid);
       appState.listeners.clearAll();
       closeAccountsSubPage();
       showToast('Account switched!', 'success');
@@ -439,10 +516,10 @@ export async function submitAddOrSwitchAccount(): Promise<void> {
     const code = (err as { code?: string })?.code || '';
     const msg =
       code === 'auth/invalid-credential' || code === 'auth/wrong-password'
-        ? 'Incorrect email or password.'
+        ? 'Incorrect login details or password.'
         : code === 'auth/too-many-requests'
           ? 'Too many attempts. Try again shortly.'
-          : 'Unable to sign in to that account.';
+          : formatFriendlyError(err, 'Unable to sign in to that account.');
     showErr(msg);
     showToast(msg, 'error');
   } finally {

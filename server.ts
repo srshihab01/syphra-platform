@@ -11,6 +11,7 @@ import moderateMediaHandler from './netlify/functions/moderate-media.ts';
 import notificationsHandler from './netlify/functions/notifications.ts';
 import reportsHandler from './netlify/functions/reports.ts';
 import security2faHandler from './netlify/functions/security-2fa.ts';
+import securityAccountsHandler from './netlify/functions/security-accounts.ts';
 import securityChatlockHandler from './netlify/functions/security-chatlock.ts';
 import securitySessionHandler from './netlify/functions/security-session.ts';
 
@@ -25,6 +26,7 @@ const FUNCTION_MAP: Record<string, WebFn> = {
   'auth-login-check': authLoginCheckHandler,
   'security-chatlock': securityChatlockHandler,
   'security-2fa': security2faHandler,
+  'security-accounts': securityAccountsHandler,
   'security-session': securitySessionHandler,
   reports: reportsHandler,
   'admin-action': adminActionHandler,

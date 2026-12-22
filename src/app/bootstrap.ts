@@ -107,6 +107,31 @@ import {
   toggleUnreadChatsFilter,
   triggerThemeGallery,
 } from '../chat/chat';
+import {
+  applyArticleFormat,
+  articleRedo,
+  articleUndo,
+  backspaceChatInput,
+  closeChatAttachSheet,
+  closeChatEmojiDrawer,
+  insertEmojiIntoChatInput,
+  openChatAttachSheet,
+  selectEmojiCategory,
+  sendChatArticle,
+  sendCuratedGif,
+  sendCuratedSticker,
+  sendCurrentChatLocation,
+  sendGalleryQuickItem,
+  sendPresetChatLocation,
+  sendSharedChatContact,
+  setGalleryExpanded,
+  switchChatAttachTab,
+  switchEmojiDrawerTab,
+  toggleChatEmojiDrawer,
+  trackArticleBodyHistory,
+  triggerAttachGalleryPicker,
+  triggerAttachGenericFilePicker,
+} from '../chat/chatComposer';
 import { closeBottomSheet, initBottomSheets, openBottomSheet } from '../components/bottomSheet';
 import { openCustomSelectSheet, selectCustomOption } from '../components/customSelect';
 import { dismissGlobalToast, showToast } from '../components/toast';
@@ -329,7 +354,9 @@ import {
   triggerStoryCreatorPicker,
 } from '../stories/stories';
 import { applyAppTheme, getSavedTheme } from '../styles/theme';
+import { openSafeFilePicker, wasFilePickerRecentlyOpened } from '../utils/media';
 import { initNetworkGuard } from '../utils/network';
+import { buildAvatarFallback } from '../utils/sanitize';
 
 let previousOnlineState: boolean | null = null;
 
@@ -403,17 +430,17 @@ async function promptStoragePermission(target: 'pfp' | 'cover' | 'post' | 'story
   }
   if (target === 'pfp') {
     const el = document.getElementById('pfp-file-input') as HTMLInputElement | null;
-    if (el) el.click();
+    openSafeFilePicker(el);
     return;
   }
   if (target === 'cover') {
     const el = document.getElementById('cover-file-input') as HTMLInputElement | null;
-    if (el) el.click();
+    openSafeFilePicker(el);
     return;
   }
   if (target === 'chat-media') {
     const el = document.getElementById('chat-file-input') as HTMLInputElement | null;
-    if (el) el.click();
+    openSafeFilePicker(el);
   }
 }
 
@@ -551,6 +578,29 @@ function exposeWindowBridge(): void {
     openChatThemeModal,
     setChatTheme,
     triggerThemeGallery,
+    toggleChatEmojiDrawer,
+    closeChatEmojiDrawer,
+    switchEmojiDrawerTab,
+    selectEmojiCategory,
+    insertEmojiIntoChatInput,
+    backspaceChatInput,
+    sendCuratedGif,
+    sendCuratedSticker,
+    openChatAttachSheet,
+    closeChatAttachSheet,
+    setGalleryExpanded,
+    switchChatAttachTab,
+    triggerAttachGalleryPicker,
+    triggerAttachGenericFilePicker,
+    sendGalleryQuickItem,
+    sendCurrentChatLocation,
+    sendPresetChatLocation,
+    trackArticleBodyHistory,
+    articleUndo,
+    articleRedo,
+    applyArticleFormat,
+    sendChatArticle,
+    sendSharedChatContact,
     openAppMediaModal,
     closeAppMediaModal,
     openFullscreenVideoPreview,
@@ -794,12 +844,100 @@ export async function bootstrapSyphraApp(): Promise<void> {
     mountTarget.innerHTML = renderAppShellHtml();
   }
 
-  // Pause background videos/Reels when hidden; auto-resume active Reel when returning
+  // Pause background videos/Reels when hidden; reopen fresh on Home after leaving app for >= 3s
   if (typeof document !== 'undefined') {
+    // Global capture-phase avatar fallback so broken/"none" images never show anywhere
+    document.addEventListener(
+      'error',
+      (ev) => {
+        const target = ev.target;
+        if (!(target instanceof HTMLImageElement)) return;
+        if (target.dataset.avatarFallbackApplied === '1') return;
+        const isAvatar =
+          target.id === 'prof-img' ||
+          target.id === 'home-small-pfp' ||
+          target.id === 'nav-profile-img' ||
+          target.id === 'drawer-profile-img' ||
+          target.id === 'chat-with-img' ||
+          target.hasAttribute('data-my-story-avatar') ||
+          target.hasAttribute('data-reel-author-pfp') ||
+          target.hasAttribute('data-chat-row-img') ||
+          target.hasAttribute('data-feed-avatar') ||
+          target.classList.contains('rounded-full');
+        if (!isAvatar) return;
+        target.dataset.avatarFallbackApplied = '1';
+        const label =
+          target.alt?.trim() ||
+          target.dataset.avatarName?.trim() ||
+          (target.hasAttribute('data-my-story-avatar') ? appState.myData?.name || '' : '') ||
+          'User';
+        target.src = buildAvatarFallback(label);
+      },
+      true,
+    );
+
+    let backgroundedAt = 0;
+    const resetAppToFreshHome = () => {
+      if (!appState.myData) return;
+      const isCallOpen = !document.getElementById('modal-call-screen')?.classList.contains('hidden');
+      if (isCallOpen) return;
+      if (wasFilePickerRecentlyOpened(60_000)) return;
+      const storyCreatorOpen = !document.getElementById('modal-story-creator')?.classList.contains('hidden');
+      const createPostOpen = !document.getElementById('sheet-create-post')?.classList.contains('hidden');
+      if (storyCreatorOpen || createPostOpen) return;
+
+      [
+        'chat-room',
+        'modal-user-profile',
+        'modal-group-profile',
+        'screen-group-settings',
+        'screen-notifications',
+        'screen-search',
+        'screen-security-center',
+        'screen-settings-account',
+        'screen-settings-accounts',
+        'screen-settings-chatlock',
+        'screen-settings-2fa',
+        'screen-settings-privacy',
+        'screen-settings-storage',
+        'screen-chat-bubble-themes',
+        'modal-story-viewer',
+        'profile-accounts-popover',
+      ].forEach((id) => document.getElementById(id)?.classList.add('hidden'));
+      appState.currentChatWithId = null;
+      appState.activeSubPage = null;
+
+      void switchTab('home');
+      const homeTab = document.getElementById('tab-home');
+      if (homeTab) homeTab.scrollTop = 0;
+      void loadHomeFeed(true);
+      void loadStoriesBar(true);
+      loadChatList();
+    };
+
     document.addEventListener('visibilitychange', () => {
-      if (document.hidden) pauseAllFeedVideos();
-      else resumeActiveReelIfVisible();
+      if (document.hidden) {
+        backgroundedAt = Date.now();
+        pauseAllFeedVideos();
+        return;
+      }
+      const awayMs = backgroundedAt ? Date.now() - backgroundedAt : 0;
+      backgroundedAt = 0;
+      const isCallOpen = !document.getElementById('modal-call-screen')?.classList.contains('hidden');
+      if (awayMs >= 3000 && !wasFilePickerRecentlyOpened(60_000) && !isCallOpen) {
+        resetAppToFreshHome();
+        return;
+      }
+      resumeActiveReelIfVisible();
     });
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener('pageshow', (ev) => {
+        if ((ev as PageTransitionEvent).persisted) {
+          resetAppToFreshHome();
+        }
+      });
+    }
   }
 
   exposeWindowBridge();

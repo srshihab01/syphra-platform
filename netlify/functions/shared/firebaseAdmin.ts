@@ -57,11 +57,16 @@ export function getFirebaseAdminApp(): App | null {
   const databaseURL =
     process.env.FIREBASE_DB_URL?.trim() || process.env.FIREBASE_DATABASE_URL?.trim() || firebaseConfig.databaseURL;
 
-  adminApp = initializeApp({
-    credential: cert(serviceAccount),
-    databaseURL,
-  });
-  return adminApp;
+  try {
+    adminApp = initializeApp({
+      credential: cert(serviceAccount),
+      databaseURL,
+    });
+    return adminApp;
+  } catch (err) {
+    console.error('Failed to initialize Firebase Admin SDK:', err);
+    return null;
+  }
 }
 
 export function isAdminConfigured(): boolean {

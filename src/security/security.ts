@@ -1,5 +1,5 @@
 import { EmailAuthProvider, reauthenticateWithCredential, signOut, updatePassword } from 'firebase/auth';
-import { get, ref, remove, set } from 'firebase/database';
+import { get, ref, remove, set, update } from 'firebase/database';
 import { collection, getDocs, limit, orderBy, query, where } from 'firebase/firestore';
 import { appState } from '../app/state';
 import { closeBottomSheet, openBottomSheet } from '../components/bottomSheet';
@@ -10,8 +10,118 @@ import { closeDrawer, syncDrawerProfileCard } from '../navigation/navigation';
 import { syncTelegramSettingsOverview } from '../settings/settings';
 import { apiFetch } from '../services/api';
 import type { SecurityEventRecord, UserProfile, UserSessionRecord } from '../types/models';
-import { requireOnline, runLockedAction } from '../utils/network';
-import { buildAvatarFallback, escapeHtml, getRelativeTimeString, sanitizeUrl } from '../utils/sanitize';
+import { createManagedAbortController, requireOnline, runLockedAction } from '../utils/network';
+import {
+  buildAvatarFallback,
+  escapeHtml,
+  formatFriendlyError,
+  getRelativeTimeString,
+  sanitizeUrl,
+} from '../utils/sanitize';
+
+const CLIENT_PBKDF2_ITERATIONS = 100_000;
+
+function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function hexToBytes(hex: string): Uint8Array {
+  const clean = hex.trim();
+  const out = new Uint8Array(Math.floor(clean.length / 2));
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16) || 0;
+  }
+  return out;
+}
+
+function timingSafeEqualHex(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+async function hashSecretClient(secret: string): Promise<string> {
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) {
+    throw new Error('Secure hashing is not supported on this device.');
+  }
+  const salt = globalThis.crypto.getRandomValues(new Uint8Array(16));
+  const enc = new TextEncoder().encode(secret);
+  const keyMaterial = await subtle.importKey('raw', enc, 'PBKDF2', false, ['deriveBits']);
+  const derived = await subtle.deriveBits(
+    { name: 'PBKDF2', salt: salt as unknown as BufferSource, iterations: CLIENT_PBKDF2_ITERATIONS, hash: 'SHA-256' },
+    keyMaterial,
+    256,
+  );
+  return `pbkdf2$${CLIENT_PBKDF2_ITERATIONS}$${bytesToHex(salt)}$${bytesToHex(new Uint8Array(derived))}`;
+}
+
+async function verifySecretClient(secret: string, stored: string): Promise<boolean> {
+  const parts = String(stored || '').split('$');
+  if (parts.length !== 4 || parts[0] !== 'pbkdf2') return false;
+  const iterations = Math.max(10_000, Number(parts[1]) || CLIENT_PBKDF2_ITERATIONS);
+  const saltHex = parts[2];
+  const expectedHex = parts[3];
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle || !saltHex || !expectedHex) return false;
+  const salt = hexToBytes(saltHex);
+  const enc = new TextEncoder().encode(secret);
+  const keyMaterial = await subtle.importKey('raw', enc, 'PBKDF2', false, ['deriveBits']);
+  const derived = await subtle.deriveBits(
+    { name: 'PBKDF2', salt: salt as unknown as BufferSource, iterations, hash: 'SHA-256' },
+    keyMaterial,
+    256,
+  );
+  return timingSafeEqualHex(bytesToHex(new Uint8Array(derived)), expectedHex);
+}
+
+function isServerUnavailableError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { status?: number; code?: string; message?: string };
+  const status = Number(e.status || 0);
+  const code = String(e.code || '').toUpperCase();
+  const msg = String(e.message || '').toLowerCase();
+  return (
+    status === 502 ||
+    status === 503 ||
+    status === 504 ||
+    status === 0 ||
+    code === 'SERVER_UNAVAILABLE' ||
+    code === 'ADMIN_UNAVAILABLE' ||
+    msg.includes('server problem') ||
+    msg.includes('unavailable') ||
+    msg.includes('failed to fetch') ||
+    msg.includes('502') ||
+    msg.includes('503')
+  );
+}
+
+function isPermissionDeniedError(err: unknown): boolean {
+  const e = err as { code?: string; message?: string };
+  const combined = `${String(e?.code || '')} ${String(e?.message || '')}`.toLowerCase();
+  return (
+    combined.includes('permission_denied') ||
+    combined.includes('permission-denied') ||
+    combined.includes('permission denied')
+  );
+}
+
+async function readUserSecurityNode(uid: string): Promise<Record<string, unknown>> {
+  if (!rtdb || !uid) return {};
+  try {
+    const snap = await get(ref(rtdb, `user_security/${uid}`));
+    return snap.exists() && snap.val() && typeof snap.val() === 'object'
+      ? (snap.val() as Record<string, unknown>)
+      : {};
+  } catch {
+    return {};
+  }
+}
 
 let chatLockEnabledCache: boolean | null = null;
 let pendingUnlockResolve: ((unlocked: boolean) => void) | null = null;
@@ -32,25 +142,53 @@ interface NavigatorUAData {
 const DEVICE_MODEL_CACHE_KEY = 'syphra_real_device_label';
 
 function formatModelWithBrand(rawModel: string): string {
-  const m = rawModel.trim();
+  const m = rawModel.trim().replace(/\s+/g, ' ');
   if (!m) return '';
-  if (/^(samsung|galaxy|oppo|vivo|realme|xiaomi|redmi|poco|oneplus|google|pixel|motorola|moto|iphone|ipad|honor|huawei|infinix|tecno|itel|nokia|sony|asus|nothing)/i.test(m)) {
+  if (/^(samsung|galaxy|oppo|vivo|realme|xiaomi|redmi|poco|oneplus|google|pixel|motorola|moto|iphone|ipad|honor|huawei|infinix|tecno|itel|nokia|sony|asus|nothing|lenovo|lg|zte|meizu|iqoo|sharp|htc)/i.test(m)) {
     return m;
   }
-  if (/^SM-/i.test(m) || /^GT-/i.test(m) || /^SCH-/i.test(m)) return `Samsung ${m}`;
-  if (/^(CPH|P[A-Z]{2}M|PG[A-Z]{2})/i.test(m)) return `OPPO ${m}`;
-  if (/^RMX/i.test(m)) return `Realme ${m}`;
-  if (/^V2\d{3}/i.test(m) || /^PD\d{4}/i.test(m)) return `vivo ${m}`;
-  if (/^(M2\d|22\d{2}|23\d{2}|24\d{2}|25\d{2})/i.test(m)) return `Xiaomi / Redmi ${m}`;
-  if (/^(IN2\d|LE2\d|CPH2449|CPH2451|NE2\d|BE2\d|KB2\d|GM19)/i.test(m)) return `OnePlus ${m}`;
-  if (/^XT\d{4}/i.test(m)) return `Motorola ${m}`;
-  if (/^(X6\d{2}|X7\d{2})/i.test(m)) return `Infinix ${m}`;
-  if (/^(KG|KI|KJ|LH|CK)\d/i.test(m)) return `TECNO ${m}`;
-  if (/^(A063|A065|A142)/i.test(m)) return `Nothing Phone (${m})`;
+  if (/^(SM-|GT-|SCH-|SC-|SHV-)/i.test(m)) return `Samsung ${m}`;
+  if (/^(CPH|P[A-Z]{2}M|PG[A-Z]{2}|PF[A-Z]{2}|PH[A-Z]{2})/i.test(m)) return `OPPO ${m}`;
+  if (/^(RMX|RMP)/i.test(m)) return `Realme ${m}`;
+  if (/^(V2\d{3}|V1\d{3}|PD\d{4}|I2\d{3})/i.test(m)) return `vivo ${m}`;
+  if (/^(M2\d|M1\d|21\d{2}|22\d{2}|23\d{2}|24\d{2}|25\d{2})/i.test(m)) return `Xiaomi / Redmi ${m}`;
+  if (/^(IN2\d|LE2\d|NE2\d|BE2\d|KB2\d|GM19|HD19|DN2\d|IV2\d)/i.test(m)) return `OnePlus ${m}`;
+  if (/^(XT\d{4}|moto)/i.test(m)) return `Motorola ${m}`;
+  if (/^(X6\d{2}|X7\d{2}|X5\d{2})/i.test(m)) return `Infinix ${m}`;
+  if (/^(KG|KI|KJ|LH|CK|CH|CL|LI)\d/i.test(m)) return `TECNO ${m}`;
+  if (/^(A063|A065|A142|A015)/i.test(m)) return `Nothing Phone (${m})`;
+  if (/^(L\d{4}|A\d{4}|S\d{3})/i.test(m) && m.length >= 5) return `itel ${m}`;
+  if (/^(XQ-|SO-|SOV)/i.test(m)) return `Sony Xperia ${m}`;
+  if (/^(ASUS_|AI2\d)/i.test(m)) return `ASUS ${m}`;
+  if (/^(TA-\d{4})/i.test(m)) return `Nokia ${m}`;
   return m;
 }
 
+function isRunningInsideAppShell(ua: string): boolean {
+  if (typeof window === 'undefined') return false;
+  const win = window as unknown as {
+    Capacitor?: { isNativePlatform?: () => boolean };
+    Android?: unknown;
+    AndroidInterface?: unknown;
+    SyphraApp?: unknown;
+    ReactNativeWebView?: unknown;
+    webkit?: { messageHandlers?: Record<string, unknown> };
+  };
+  if (win.Capacitor?.isNativePlatform?.()) return true;
+  if (win.Android || win.AndroidInterface || win.SyphraApp || win.ReactNativeWebView) return true;
+  if (/;\s*wv\)|Version\/\d+\.\d+.*Chrome\/|SyphraApp|WebView/i.test(ua)) return true;
+  if (typeof document !== 'undefined' && /^android-app:\/\//i.test(document.referrer || '')) return true;
+  try {
+    if (window.matchMedia?.('(display-mode: standalone)').matches) return true;
+    if ((navigator as unknown as { standalone?: boolean }).standalone === true) return true;
+  } catch {
+    // ignore
+  }
+  return false;
+}
+
 function detectBrowserName(ua: string): string {
+  if (isRunningInsideAppShell(ua)) return 'Syphra App';
   if (/EdgA?\/|EdgiOS/i.test(ua)) return 'Edge';
   if (/OPR\/|Opera/i.test(ua)) return 'Opera';
   if (/SamsungBrowser/i.test(ua)) return 'Samsung Internet';
@@ -61,73 +199,141 @@ function detectBrowserName(ua: string): string {
   return 'Browser';
 }
 
-function buildDeviceLabel(): string {
-  try {
-    const cached = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(DEVICE_MODEL_CACHE_KEY) : '';
-    if (cached) return cached;
-  } catch {
-    // ignore
+function isGenericDeviceLabel(label: string): boolean {
+  const clean = (label || '').trim().toLowerCase();
+  if (!clean) return true;
+  return /^(android(\s*\d+)?\s*(phone)?|linux\s*pc|browser|mobile|unknown)(\s*•.*)?$/.test(clean);
+}
+
+function extractAndroidModelFromUA(ua: string): string {
+  const androidMatch = ua.match(/Android\s*[\d.]+;\s*(?:[a-z]{2}[-_][A-Z]{2};\s*)?([^;)]+?)\s*(?:Build\/|\)|;)/i);
+  if (!androidMatch) return '';
+  const rawModel = (androidMatch[1] || '').trim();
+  if (!rawModel || rawModel === 'K' || /^wv$/i.test(rawModel) || /^Linux$/i.test(rawModel) || /^Android/i.test(rawModel)) {
+    return '';
   }
+  return formatModelWithBrand(rawModel);
+}
+
+async function readNativeBridgeDeviceModel(): Promise<string> {
+  if (typeof window === 'undefined') return '';
+  const win = window as unknown as {
+    Android?: { getDeviceModel?: () => string; getDeviceName?: () => string; getModel?: () => string };
+    AndroidInterface?: { getDeviceModel?: () => string; getDeviceName?: () => string };
+    SyphraApp?: { getDeviceModel?: () => string; getDeviceName?: () => string };
+    Capacitor?: { Plugins?: { Device?: { getInfo?: () => Promise<{ manufacturer?: string; model?: string; name?: string }> } } };
+  };
+  try {
+    const syncModel =
+      win.Android?.getDeviceModel?.() ||
+      win.Android?.getDeviceName?.() ||
+      win.Android?.getModel?.() ||
+      win.AndroidInterface?.getDeviceModel?.() ||
+      win.AndroidInterface?.getDeviceName?.() ||
+      win.SyphraApp?.getDeviceModel?.() ||
+      win.SyphraApp?.getDeviceName?.() ||
+      '';
+    if (syncModel && String(syncModel).trim()) {
+      return formatModelWithBrand(String(syncModel));
+    }
+  } catch {
+    // ignore native bridge error
+  }
+  try {
+    const info = await win.Capacitor?.Plugins?.Device?.getInfo?.();
+    if (info) {
+      const m = (info.name || info.model || '').trim();
+      const brand = (info.manufacturer || '').trim();
+      if (m) {
+        const combined = brand && !m.toLowerCase().includes(brand.toLowerCase()) ? `${brand} ${m}` : m;
+        return formatModelWithBrand(combined);
+      }
+    }
+  } catch {
+    // ignore capacitor error
+  }
+  return '';
+}
+
+function buildDeviceLabel(): string {
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
   const browser = detectBrowserName(ua);
 
-  // Extract real model token from Android UA when available: e.g. "; SM-S928B Build/"
-  const androidMatch = ua.match(/Android\s*([\d.]+)?;\s*(?:[a-z]{2}[-_][A-Z]{2};\s*)?([^;)]+?)\s*(?:Build\/|\))/i);
-  if (androidMatch) {
-    const androidVer = androidMatch[1] ? `Android ${androidMatch[1]}` : 'Android';
-    const rawModel = (androidMatch[2] || '').trim();
-    const isGenericK = !rawModel || rawModel === 'K' || /^wv$/i.test(rawModel) || /^Linux$/i.test(rawModel);
-    if (!isGenericK) {
-      return `${formatModelWithBrand(rawModel)} • ${browser}`;
+  try {
+    const cached = typeof localStorage !== 'undefined' ? localStorage.getItem(DEVICE_MODEL_CACHE_KEY) : '';
+    if (cached && !isGenericDeviceLabel(cached)) {
+      const modelPart = cached.split('•')[0].trim();
+      if (modelPart) return `${modelPart} • ${browser}`;
     }
+  } catch {
+    // ignore
+  }
+
+  const uaModel = extractAndroidModelFromUA(ua);
+  if (uaModel) return `${uaModel} • ${browser}`;
+
+  const androidMatch = ua.match(/Android\s*([\d.]+)?/i);
+  if (androidMatch) {
+    const androidVer = androidMatch[1] ? `Android ${androidMatch[1]}` : 'Android Phone';
     return `${androidVer} • ${browser}`;
   }
   if (/iPhone/i.test(ua)) {
     const iosVer = ua.match(/OS\s+(\d+[_\d]*)/i)?.[1]?.replace(/_/g, '.');
     return `iPhone${iosVer ? ` (iOS ${iosVer})` : ''} • ${browser}`;
   }
-  if (/iPad/i.test(ua)) {
-    return `iPad • ${browser}`;
-  }
+  if (/iPad/i.test(ua)) return `iPad • ${browser}`;
   if (/Windows NT/i.test(ua)) return `Windows PC • ${browser}`;
   if (/Mac OS X|Macintosh/i.test(ua)) return `Mac • ${browser}`;
   if (/CrOS/i.test(ua)) return `Chromebook • ${browser}`;
   if (/Linux/i.test(ua)) return `Linux PC • ${browser}`;
-  return `${browser} • Web`;
+  return browser;
 }
 
 async function detectRealDeviceInfo(): Promise<{ label: string; platform: string; browser: string }> {
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+  const isApp = isRunningInsideAppShell(ua);
   const browser = detectBrowserName(ua);
-  let platform = typeof navigator !== 'undefined' ? navigator.platform || 'Web' : 'Web';
+  let platform = isApp ? 'Android App' : typeof navigator !== 'undefined' ? navigator.platform || 'Web' : 'Web';
   let label = buildDeviceLabel();
+  let resolvedRealModel = extractAndroidModelFromUA(ua);
 
-  const uaData = (typeof navigator !== 'undefined'
-    ? (navigator as unknown as { userAgentData?: NavigatorUAData }).userAgentData
-    : undefined);
+  const nativeModel = await readNativeBridgeDeviceModel();
+  if (nativeModel) {
+    resolvedRealModel = nativeModel;
+    label = `${nativeModel} • ${browser}`;
+  }
+
+  const uaData =
+    typeof navigator !== 'undefined'
+      ? (navigator as unknown as { userAgentData?: NavigatorUAData }).userAgentData
+      : undefined;
 
   if (uaData?.getHighEntropyValues) {
     try {
       const hints = await uaData.getHighEntropyValues(['model', 'platform', 'platformVersion', 'mobile']);
       if (hints.platform) {
-        platform = hints.platformVersion
-          ? `${hints.platform} ${hints.platformVersion.split('.')[0]}`
-          : hints.platform;
+        const ver = hints.platformVersion ? ` ${hints.platformVersion.split('.')[0]}` : '';
+        platform = isApp && /Android/i.test(hints.platform) ? `Android${ver} App` : `${hints.platform}${ver}`;
       }
-      if (hints.model && hints.model.trim()) {
-        const formatted = formatModelWithBrand(hints.model);
-        label = `${formatted} • ${browser}`;
-      } else if (hints.platform && /Android/i.test(hints.platform) && ua) {
+      if (!resolvedRealModel && hints.model && hints.model.trim() && hints.model.trim() !== 'K') {
+        resolvedRealModel = formatModelWithBrand(hints.model);
+        label = `${resolvedRealModel} • ${browser}`;
+      } else if (!resolvedRealModel && hints.platform && /Android/i.test(hints.platform)) {
         const ver = hints.platformVersion ? ` ${hints.platformVersion.split('.')[0]}` : '';
         label = `Android${ver} Phone • ${browser}`;
-      } else if (hints.platform) {
+      } else if (!resolvedRealModel && hints.platform) {
         label = `${hints.platform} • ${browser}`;
-      }
-      if (typeof sessionStorage !== 'undefined' && label) {
-        sessionStorage.setItem(DEVICE_MODEL_CACHE_KEY, label);
       }
     } catch {
       // keep UA-parsed label
+    }
+  }
+
+  if (resolvedRealModel && typeof localStorage !== 'undefined') {
+    try {
+      localStorage.setItem(DEVICE_MODEL_CACHE_KEY, `${resolvedRealModel} • ${browser}`);
+    } catch {
+      // ignore
     }
   }
 
@@ -167,19 +373,29 @@ export async function registerActiveSession(): Promise<void> {
 }
 
 export async function refreshChatLockStatus(): Promise<boolean> {
+  const uid = auth?.currentUser?.uid || appState.myData?.uid || '';
+  const { controller, cleanup } = createManagedAbortController(2_500);
   try {
     const res = await apiFetch<{ enabled: boolean; configured?: boolean }>('/api/security-chatlock', {
       method: 'POST',
       body: JSON.stringify({ action: 'status' }),
+      signal: controller.signal,
     });
     chatLockEnabledCache = Boolean(res.enabled);
-    const disableBtn = document.getElementById('btn-disable-chatlock');
-    if (disableBtn) disableBtn.classList.toggle('hidden', !chatLockEnabledCache);
-    return chatLockEnabledCache;
   } catch {
-    chatLockEnabledCache = false;
-    return false;
+    if (uid) {
+      const sec = await readUserSecurityNode(uid);
+      chatLockEnabledCache = Boolean(sec.chatLockEnabled && sec.chatLockHash);
+    } else {
+      chatLockEnabledCache = false;
+    }
+  } finally {
+    cleanup();
   }
+  const disableBtn = document.getElementById('btn-disable-chatlock');
+  if (disableBtn) disableBtn.classList.toggle('hidden', !chatLockEnabledCache);
+  syncSecurityCenterStatusPills();
+  return chatLockEnabledCache;
 }
 
 function setPasswordInlineError(elementId: string, message: string | null): void {
@@ -197,7 +413,12 @@ function setPasswordInlineError(elementId: string, message: string | null): void
 export async function requireChatUnlock(): Promise<boolean> {
   if (appState.isChatUnlocked && appState.chatLockToken) return true;
 
-  const isEnabled = chatLockEnabledCache !== null ? chatLockEnabledCache : await refreshChatLockStatus();
+  let isEnabled = false;
+  try {
+    isEnabled = chatLockEnabledCache !== null ? chatLockEnabledCache : await refreshChatLockStatus();
+  } catch {
+    isEnabled = false;
+  }
   if (!isEnabled) {
     appState.isChatUnlocked = true;
     return true;
@@ -223,25 +444,45 @@ export async function submitChatUnlockVerify(): Promise<void> {
     return;
   }
 
+  const uid = auth?.currentUser?.uid || appState.myData?.uid || '';
+  const markUnlocked = (token: string) => {
+    appState.isChatUnlocked = true;
+    appState.chatLockToken = token;
+    document.getElementById('modal-chat-lock-verify')?.classList.add('hidden');
+    if (input) input.value = '';
+    setPasswordInlineError('chat-lock-verify-error', null);
+    showToast('Chats unlocked', 'success');
+    pendingUnlockResolve?.(true);
+    pendingUnlockResolve = null;
+  };
+
   try {
     const res = await apiFetch<{ verified: boolean; unlockToken?: string }>('/api/security-chatlock', {
       method: 'POST',
       body: JSON.stringify({ action: 'verify', password }),
     });
     if (res.verified) {
-      appState.isChatUnlocked = true;
-      appState.chatLockToken = res.unlockToken || 'unlocked';
-      document.getElementById('modal-chat-lock-verify')?.classList.add('hidden');
-      if (input) input.value = '';
-      setPasswordInlineError('chat-lock-verify-error', null);
-      showToast('Chats unlocked', 'success');
-      pendingUnlockResolve?.(true);
-      pendingUnlockResolve = null;
+      markUnlocked(res.unlockToken || 'unlocked');
       return;
     }
     setPasswordInlineError('chat-lock-verify-error', 'Incorrect password. Please try again.');
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Unable to verify Chat Lock password.';
+    if (uid && isServerUnavailableError(err)) {
+      const sec = await readUserSecurityNode(uid);
+      const hash = typeof sec.chatLockHash === 'string' ? sec.chatLockHash : '';
+      if (!hash) {
+        markUnlocked('unlocked');
+        return;
+      }
+      const ok = await verifySecretClient(password, hash);
+      if (ok) {
+        markUnlocked(`local_${Date.now().toString(36)}`);
+        return;
+      }
+      setPasswordInlineError('chat-lock-verify-error', 'Incorrect password. Please try again.');
+      return;
+    }
+    const msg = formatFriendlyError(err, 'Unable to verify Chat Lock password.');
     setPasswordInlineError('chat-lock-verify-error', msg);
   }
 }
@@ -292,7 +533,7 @@ export function openChatLockSetup(): void {
   if (p2) p2.value = '';
   setPasswordInlineError('setup-chatlock-error', null);
   void refreshChatLockStatus();
-  openBottomSheet('sheet-chat-lock-setup');
+  document.getElementById('screen-settings-chatlock')?.classList.remove('hidden');
 }
 
 export async function submitNewChatLockPassword(): Promise<void> {
@@ -310,20 +551,48 @@ export async function submitNewChatLockPassword(): Promise<void> {
     return;
   }
 
+  const uid = auth?.currentUser?.uid || appState.myData?.uid || '';
+  const markSaved = () => {
+    chatLockEnabledCache = true;
+    appState.isChatUnlocked = true;
+    const disableBtn = document.getElementById('btn-disable-chatlock');
+    if (disableBtn) disableBtn.classList.remove('hidden');
+    syncSecurityCenterStatusPills();
+    setPasswordInlineError('setup-chatlock-error', null);
+    document.getElementById('screen-settings-chatlock')?.classList.add('hidden');
+    showToast('Chat Lock password enabled securely!', 'success');
+  };
+
   try {
     await apiFetch('/api/security-chatlock', {
       method: 'POST',
       body: JSON.stringify({ action: 'set', password: p1 }),
     });
-    chatLockEnabledCache = true;
-    appState.isChatUnlocked = true;
-    setPasswordInlineError('setup-chatlock-error', null);
-    closeBottomSheet('sheet-chat-lock-setup');
-    showToast('Chat Lock password enabled securely!', 'success');
+    markSaved();
   } catch (err) {
+    if (uid && isServerUnavailableError(err)) {
+      try {
+        const chatLockHash = await hashSecretClient(p1);
+        await update(ref(rtdb, `user_security/${uid}`), {
+          chatLockEnabled: true,
+          chatLockHash,
+          chatLockUpdatedAt: Date.now(),
+        });
+        markSaved();
+        return;
+      } catch (fbErr) {
+        setPasswordInlineError(
+          'setup-chatlock-error',
+          isPermissionDeniedError(fbErr)
+            ? 'Security rules need to be published in Firebase to save Chat Lock.'
+            : formatFriendlyError(fbErr, 'Unable to save Chat Lock password.'),
+        );
+        return;
+      }
+    }
     setPasswordInlineError(
       'setup-chatlock-error',
-      err instanceof Error ? err.message : 'Unable to save Chat Lock password.',
+      formatFriendlyError(err, 'Unable to save Chat Lock password.'),
     );
   }
 }
@@ -337,18 +606,45 @@ export async function disableChatLock(): Promise<void> {
   });
   if (!confirmed || !requireOnline()) return;
 
+  const uid = auth?.currentUser?.uid || appState.myData?.uid || '';
+  const markDisabled = () => {
+    chatLockEnabledCache = false;
+    appState.isChatUnlocked = true;
+    appState.chatLockToken = null;
+    const disableBtn = document.getElementById('btn-disable-chatlock');
+    if (disableBtn) disableBtn.classList.add('hidden');
+    syncSecurityCenterStatusPills();
+    document.getElementById('screen-settings-chatlock')?.classList.add('hidden');
+    showToast('Chat Lock disabled.', 'info');
+  };
+
   try {
     await apiFetch('/api/security-chatlock', {
       method: 'POST',
       body: JSON.stringify({ action: 'disable' }),
     });
-    chatLockEnabledCache = false;
-    appState.isChatUnlocked = true;
-    appState.chatLockToken = null;
-    closeBottomSheet('sheet-chat-lock-setup');
-    showToast('Chat Lock disabled.', 'info');
+    markDisabled();
   } catch (err) {
-    showToast(err instanceof Error ? err.message : 'Failed to disable Chat Lock.', 'error');
+    if (uid && isServerUnavailableError(err)) {
+      try {
+        await update(ref(rtdb, `user_security/${uid}`), {
+          chatLockEnabled: false,
+          chatLockHash: null,
+          chatLockUpdatedAt: Date.now(),
+        });
+        markDisabled();
+        return;
+      } catch (fbErr) {
+        showToast(
+          isPermissionDeniedError(fbErr)
+            ? 'Security rules need to be published in Firebase to update Chat Lock.'
+            : formatFriendlyError(fbErr, 'Failed to disable Chat Lock.'),
+          'error',
+        );
+        return;
+      }
+    }
+    showToast(formatFriendlyError(err, 'Failed to disable Chat Lock.'), 'error');
   }
 }
 
@@ -438,19 +734,37 @@ export async function open2FASetupModal(): Promise<void> {
     const el = document.getElementById(id) as HTMLInputElement | null;
     if (el) el.value = '';
   });
-  let enabled = Boolean(appState.myData?.twoFactorEnabled || appState.myData?.two_factor_pass);
-  try {
-    const res = await apiFetch<{ enabled: boolean }>('/api/security-2fa', {
-      method: 'POST',
-      body: JSON.stringify({ action: 'status' }),
-    });
-    enabled = Boolean(res.enabled);
-  } catch {
-    // use local flag if backend unreachable
-  }
+  const uid = auth?.currentUser?.uid || appState.myData?.uid || '';
+  const initialEnabled = Boolean(appState.myData?.twoFactorEnabled || appState.myData?.two_factor_pass);
+
+  // Open the full-screen 2FA sub-page immediately (0ms) so tapping in Settings never hangs
   setPasswordInlineError('setup-2fa-error', null);
-  document.getElementById('setup-2fa-disable-container')?.classList.toggle('hidden', !enabled);
-  openBottomSheet('sheet-2fa-setup');
+  document.getElementById('setup-2fa-disable-container')?.classList.toggle('hidden', !initialEnabled);
+  document.getElementById('screen-settings-2fa')?.classList.remove('hidden');
+
+  // Refresh live 2FA status in the background with a short timeout + RTDB fallback
+  void (async () => {
+    let enabled = initialEnabled;
+    const { controller, cleanup } = createManagedAbortController(3_000);
+    try {
+      const res = await apiFetch<{ enabled: boolean }>('/api/security-2fa', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'status' }),
+        signal: controller.signal,
+      });
+      enabled = Boolean(res.enabled);
+    } catch {
+      if (uid) {
+        const sec = await readUserSecurityNode(uid);
+        if (typeof sec.twoFactorEnabled === 'boolean') {
+          enabled = sec.twoFactorEnabled || Boolean(appState.myData?.two_factor_pass);
+        }
+      }
+    } finally {
+      cleanup();
+    }
+    document.getElementById('setup-2fa-disable-container')?.classList.toggle('hidden', !enabled);
+  })();
 }
 
 export async function save2FASettings(): Promise<void> {
@@ -474,59 +788,119 @@ export async function save2FASettings(): Promise<void> {
   }
 
   const user = auth.currentUser;
-  if (!user || !user.email) return;
+  if (!user) {
+    setPasswordInlineError('setup-2fa-error', 'Please sign in again to update 2FA.');
+    return;
+  }
+
+  const markEnabled = () => {
+    if (appState.myData) {
+      appState.myData.twoFactorEnabled = true;
+      appState.myData.two_factor_pass = null;
+    }
+    syncTelegramSettingsOverview();
+    syncSecurityCenterStatusPills();
+    const twoFaEl = document.getElementById('privacy-sub-2fa-status');
+    if (twoFaEl) twoFaEl.textContent = 'Enabled';
+    setPasswordInlineError('setup-2fa-error', null);
+    document.getElementById('screen-settings-2fa')?.classList.add('hidden');
+    showToast('Two-Factor Authentication activated!', 'success');
+  };
 
   await runLockedAction('security:2fa-save', async () => {
+    if (user.email) {
+      try {
+        await reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email, curPass));
+      } catch {
+        setPasswordInlineError('setup-2fa-error', 'Current password is incorrect.');
+        return;
+      }
+    }
     try {
-      await reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email!, curPass));
       await apiFetch('/api/security-2fa', {
         method: 'POST',
         body: JSON.stringify({ action: 'enable', passcode: code }),
       });
-      if (appState.myData) {
-        appState.myData.twoFactorEnabled = true;
-        appState.myData.two_factor_pass = null;
-      }
-      syncTelegramSettingsOverview();
-      const twoFaEl = document.getElementById('privacy-sub-2fa-status');
-      if (twoFaEl) twoFaEl.textContent = 'Enabled';
-      setPasswordInlineError('setup-2fa-error', null);
-      closeBottomSheet('sheet-2fa-setup');
-      showToast('Two-Factor Authentication activated!', 'success');
+      markEnabled();
     } catch (err) {
-      setPasswordInlineError(
-        'setup-2fa-error',
-        err instanceof Error ? err.message : 'Failed to activate 2FA.',
-      );
+      if (isServerUnavailableError(err)) {
+        try {
+          const twoFactorHash = await hashSecretClient(code);
+          await update(ref(rtdb, `user_security/${user.uid}`), {
+            twoFactorEnabled: true,
+            twoFactorHash,
+            twoFactorUpdatedAt: Date.now(),
+          });
+          await update(ref(rtdb, `users/${user.uid}`), {
+            twoFactorEnabled: true,
+            two_factor_pass: null,
+          }).catch(() => undefined);
+          markEnabled();
+          return;
+        } catch (fbErr) {
+          setPasswordInlineError(
+            'setup-2fa-error',
+            isPermissionDeniedError(fbErr)
+              ? 'Security rules need to be published in Firebase (user_security) to enable 2FA.'
+              : formatFriendlyError(fbErr, 'Failed to activate 2FA.'),
+          );
+          return;
+        }
+      }
+      setPasswordInlineError('setup-2fa-error', formatFriendlyError(err, 'Failed to activate 2FA.'));
     }
   });
 }
 
 export async function disable2FA(): Promise<void> {
   if (!requireOnline()) return;
-  try {
-    await apiFetch('/api/security-2fa', {
-      method: 'POST',
-      body: JSON.stringify({ action: 'disable' }),
-    });
+  const uid = auth?.currentUser?.uid || appState.myData?.uid || '';
+  const markDisabled = () => {
     if (appState.myData) {
       appState.myData.twoFactorEnabled = false;
       appState.myData.two_factor_pass = null;
     }
     syncTelegramSettingsOverview();
+    syncSecurityCenterStatusPills();
     const twoFaEl = document.getElementById('privacy-sub-2fa-status');
     if (twoFaEl) twoFaEl.textContent = 'Off';
-    closeBottomSheet('sheet-2fa-setup');
+    document.getElementById('setup-2fa-disable-container')?.classList.add('hidden');
+    document.getElementById('screen-settings-2fa')?.classList.add('hidden');
     showToast('2FA disabled.', 'info');
+  };
+
+  try {
+    await apiFetch('/api/security-2fa', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'disable' }),
+    });
+    markDisabled();
   } catch (err) {
-    showToast(err instanceof Error ? err.message : 'Failed to disable 2FA.', 'error');
+    if (uid && isServerUnavailableError(err)) {
+      try {
+        await update(ref(rtdb, `user_security/${uid}`), {
+          twoFactorEnabled: false,
+          twoFactorHash: null,
+          twoFactorUpdatedAt: Date.now(),
+        }).catch(() => undefined);
+        await update(ref(rtdb, `users/${uid}`), {
+          twoFactorEnabled: false,
+          two_factor_pass: null,
+        });
+        markDisabled();
+        return;
+      } catch (fbErr) {
+        showToast(formatFriendlyError(fbErr, 'Failed to disable 2FA.'), 'error');
+        return;
+      }
+    }
+    showToast(formatFriendlyError(err, 'Failed to disable 2FA.'), 'error');
   }
 }
 
 let pending2FAResolve: ((ok: boolean) => void) | null = null;
 
 export async function verify2FAIfRequired(profile: UserProfile): Promise<boolean> {
-  // Check server 2FA or legacy RTDB two_factor_pass (which migrates lazily on verify)
   let serverEnabled = Boolean(profile.twoFactorEnabled);
   try {
     const res = await apiFetch<{ enabled: boolean }>('/api/security-2fa', {
@@ -534,8 +908,13 @@ export async function verify2FAIfRequired(profile: UserProfile): Promise<boolean
       body: JSON.stringify({ action: 'status' }),
     });
     serverEnabled = Boolean(res.enabled);
-  } catch {
-    // fallback to profile state
+  } catch (err) {
+    if (profile.uid && isServerUnavailableError(err)) {
+      const sec = await readUserSecurityNode(profile.uid);
+      if (typeof sec.twoFactorEnabled === 'boolean') {
+        serverEnabled = sec.twoFactorEnabled;
+      }
+    }
   }
 
   const hasLegacy = Boolean(profile.two_factor_pass);
@@ -561,24 +940,34 @@ export async function submit2FAVerification(): Promise<void> {
     return;
   }
 
+  const uid = auth?.currentUser?.uid || appState.myData?.uid || '';
+  const complete2FA = () => {
+    document.getElementById('modal-2fa-verify')?.classList.add('hidden');
+    pending2FAResolve?.(true);
+    pending2FAResolve = null;
+  };
+
   try {
     const res = await apiFetch<{ verified: boolean }>('/api/security-2fa', {
       method: 'POST',
       body: JSON.stringify({ action: 'verify', passcode: code }),
     });
     if (res.verified) {
-      document.getElementById('modal-2fa-verify')?.classList.add('hidden');
-      pending2FAResolve?.(true);
-      pending2FAResolve = null;
+      complete2FA();
       return;
     }
     showToast('Incorrect 2FA passcode.', 'error');
-  } catch {
-    // Legacy client fallback ONLY if server is unconfigured and legacy field exists
+  } catch (err) {
+    if (uid && isServerUnavailableError(err)) {
+      const sec = await readUserSecurityNode(uid);
+      const hash = typeof sec.twoFactorHash === 'string' ? sec.twoFactorHash : '';
+      if (hash && (await verifySecretClient(code, hash))) {
+        complete2FA();
+        return;
+      }
+    }
     if (appState.myData?.two_factor_pass && code === String(appState.myData.two_factor_pass)) {
-      document.getElementById('modal-2fa-verify')?.classList.add('hidden');
-      pending2FAResolve?.(true);
-      pending2FAResolve = null;
+      complete2FA();
       return;
     }
     showToast('Incorrect 2FA passcode.', 'error');
@@ -760,7 +1149,7 @@ export async function revokeSingleSession(sessionId: string): Promise<void> {
     showToast('Device signed out', 'success');
     await loadActiveSessions();
   } catch (err) {
-    showToast(err instanceof Error ? err.message : 'Unable to sign out remote device.', 'error');
+    showToast(formatFriendlyError(err, 'Unable to sign out remote device.'), 'error');
   }
 }
 
@@ -784,7 +1173,7 @@ export async function revokeOtherSessions(): Promise<void> {
     showToast('All other sessions revoked!', 'success');
     await loadActiveSessions();
   } catch (err) {
-    showToast(err instanceof Error ? err.message : 'Unable to revoke remote sessions.', 'error');
+    showToast(formatFriendlyError(err, 'Unable to revoke remote sessions.'), 'error');
   }
 }
 

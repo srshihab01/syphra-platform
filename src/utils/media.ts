@@ -1,6 +1,53 @@
 import { apiFetch } from '../services/api';
 import { isAppOnline, registerManagedXhr } from './network';
 
+let lastFilePickerOpenedAt = 0;
+let filePickerBusy = false;
+let filePickerUnlockTimer: ReturnType<typeof setTimeout> | null = null;
+
+function releaseFilePickerLock(): void {
+  filePickerBusy = false;
+  if (filePickerUnlockTimer) {
+    clearTimeout(filePickerUnlockTimer);
+    filePickerUnlockTimer = null;
+  }
+}
+
+export function wasFilePickerRecentlyOpened(windowMs = 60_000): boolean {
+  return lastFilePickerOpenedAt > 0 && Date.now() - lastFilePickerOpenedAt < windowMs;
+}
+
+/**
+ * Opens a hidden/sr-only <input type="file"> directly without dropping user activation
+ * and avoids WebView hangs by stripping capture attributes and auto-unlocking on focus/timeout.
+ */
+export function openSafeFilePicker(input: HTMLInputElement | null | undefined): boolean {
+  if (!input) return false;
+  if (filePickerBusy && Date.now() - lastFilePickerOpenedAt < 1200) {
+    return false;
+  }
+  filePickerBusy = true;
+  lastFilePickerOpenedAt = Date.now();
+  try {
+    input.removeAttribute('capture');
+    input.value = '';
+    if (typeof window !== 'undefined') {
+      const onFocus = () => {
+        setTimeout(releaseFilePickerLock, 120);
+        window.removeEventListener('focus', onFocus);
+      };
+      window.addEventListener('focus', onFocus, { once: true });
+    }
+    if (filePickerUnlockTimer) clearTimeout(filePickerUnlockTimer);
+    filePickerUnlockTimer = setTimeout(releaseFilePickerLock, 1200);
+    input.click();
+    return true;
+  } catch {
+    releaseFilePickerLock();
+    return false;
+  }
+}
+
 export interface MediaSignatureResponse {
   configured: boolean;
   cloudName?: string;

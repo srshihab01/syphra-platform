@@ -25,6 +25,7 @@ import {
 } from '../posts/posts';
 import { deriveVideoThumbnailUrl, openReelFromHomeShelf } from '../reels/reels';
 import { syncTelegramSettingsOverview } from '../settings/settings';
+import { hydrateProfileStoryRing } from '../stories/stories';
 import { applyStoryRingToElement } from '../stories/storyRing';
 import type { PostRecord, ProfileVisibility, UserProfile } from '../types/models';
 import {
@@ -41,6 +42,7 @@ import { requireOnline, runLockedAction } from '../utils/network';
 import {
   buildAvatarFallback,
   escapeHtml,
+  formatFriendlyError,
   getVerifiedBadgeMarkup,
   linkifyText,
   sanitizeUrl,
@@ -215,9 +217,13 @@ function hydrateProfileMediaCounts(
     void Promise.allSettled(
       viewIds.map(async (id) => {
         const key = `${authorUid}_${id}`;
-        const snap = await get(ref(rtdb, `post_views/${key}`));
-        const serverCount = snap.exists() ? Object.keys(snap.val() || {}).length : 0;
-        const count = getEffectivePostViewCount(key, serverCount);
+        const [viewSnap, rxSnap] = await Promise.all([
+          get(ref(rtdb, `post_views/${key}`)),
+          get(ref(rtdb, `post_reactions/${key}`)),
+        ]);
+        const serverViews = viewSnap.exists() ? Object.keys(viewSnap.val() || {}).length : 0;
+        const serverLikes = rxSnap.exists() ? Object.keys(rxSnap.val() || {}).length : 0;
+        const count = getEffectivePostViewCount(key, serverViews, serverLikes);
         const formatted = formatProfileCompactCount(count);
         document.querySelectorAll<HTMLElement>(`[data-prof-views="${key}"]`).forEach((el) => {
           el.textContent = formatted;
@@ -693,6 +699,7 @@ export async function viewUserProfile(targetUid: string): Promise<void> {
   if (bioEl) bioEl.innerHTML = userObj.bio ? linkifyText(userObj.bio) : 'No bio yet.';
   if (imgEl) imgEl.src = sanitizeUrl(userObj.pfp, buildAvatarFallback(userObj.name));
   applyStoryRingToElement(document.getElementById('up-img-ring'), userObj.uid, 'profile');
+  void hydrateProfileStoryRing(userObj.uid, () => token === profileViewToken);
   const safeCover = sanitizeUrl(userObj.coverPhoto);
   applyCoverPhotoLayout('up', safeCover);
 
@@ -1164,7 +1171,7 @@ export async function openAvatarCropModal(
     requestAnimationFrame(() => updateAvatarCropPreviewTransform());
   } catch (err) {
     URL.revokeObjectURL(objectUrl);
-    showToast(err instanceof Error ? err.message : 'Unable to open crop preview.', 'error');
+    showToast(formatFriendlyError(err, 'Unable to open crop preview.'), 'error');
   }
 }
 
@@ -1295,7 +1302,7 @@ export async function saveCroppedAvatarPhoto(): Promise<void> {
         });
       }
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to save cropped photo.', 'error');
+      showToast(formatFriendlyError(err, 'Failed to save cropped photo.'), 'error');
     } finally {
       if (saveBtn) saveBtn.disabled = false;
       overlay?.classList.add('hidden');
@@ -1489,7 +1496,7 @@ export async function openCoverCropModal(file: File): Promise<void> {
     requestAnimationFrame(() => updateCoverCropPreviewTransform());
   } catch (err) {
     URL.revokeObjectURL(objectUrl);
-    showToast(err instanceof Error ? err.message : 'Unable to open cover preview.', 'error');
+    showToast(formatFriendlyError(err, 'Unable to open cover preview.'), 'error');
   }
 }
 
@@ -1548,7 +1555,7 @@ export async function saveCroppedCoverPhoto(): Promise<void> {
         },
       });
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to upload cover photo.', 'error');
+      showToast(formatFriendlyError(err, 'Failed to upload cover photo.'), 'error');
     } finally {
       if (saveBtn) saveBtn.disabled = false;
       overlay?.classList.add('hidden');

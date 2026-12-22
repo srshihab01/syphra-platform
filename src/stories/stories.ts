@@ -24,11 +24,12 @@ import type {
   UserProfile,
 } from '../types/models';
 import { sanitizeCacheableImageUrl } from '../utils/appCache';
-import { readMediaDurationSec, uploadMediaFile } from '../utils/media';
+import { openSafeFilePicker, readMediaDurationSec, uploadMediaFile } from '../utils/media';
 import { requireOnline, runLockedAction } from '../utils/network';
 import {
   buildAvatarFallback,
   escapeHtml,
+  formatFriendlyError,
   getRelativeTimeString,
   getVerifiedBadgeMarkup,
   sanitizeUrl,
@@ -52,6 +53,7 @@ import {
   STORY_TEXT_COLORS,
 } from './storyCreatorConfig';
 import {
+  applyStoryRingToElement,
   getStoryRingState,
   getStoryRingWrapperClasses,
   setStoryRingStateMap,
@@ -203,15 +205,16 @@ export function isAllowedStoryOwner(params: {
   ownerUid: string;
   myUid: string;
   contactUidSet: ReadonlySet<string>;
-  followingUidSet: ReadonlySet<string>;
+  followingUidSet?: ReadonlySet<string>;
   blockedUidSet: ReadonlySet<string>;
   blockedByOwner?: boolean;
 }): boolean {
-  const { ownerUid, myUid, contactUidSet, followingUidSet, blockedUidSet, blockedByOwner } = params;
+  const { ownerUid, myUid, contactUidSet, blockedUidSet, blockedByOwner } = params;
   if (!ownerUid || !myUid) return false;
   if (ownerUid === myUid) return true;
   if (blockedUidSet.has(ownerUid) || blockedByOwner) return false;
-  return contactUidSet.has(ownerUid) || followingUidSet.has(ownerUid);
+  // Home/Chats stories bar strictly shows ONLY self + active chat-list contacts (never non-chat strangers or followers-only)
+  return contactUidSet.has(ownerUid);
 }
 
 let cachedBlocksUid = '';
@@ -227,9 +230,10 @@ async function fetchStoryAccessSets(myUid: string): Promise<{
     Boolean(rtdb && myUid) && (cachedBlocksUid !== myUid || Date.now() - cachedBlocksAt > 60_000);
   const shouldFetchFollows = Boolean(rtdb && myUid) && appState.followingUidSet.size === 0;
 
-  // Reuse shared deduplicated contacts cache instead of reading user_chats twice!
+  // Force-refresh contacts when cache is empty so chat-list stories never stay hidden
+  const forceContactsRefresh = !appState.contactUidSet || appState.contactUidSet.size === 0;
   const [contactUidSet, followsRes, blocksRes] = await Promise.all([
-    fetchActiveContactUidSet(myUid),
+    fetchActiveContactUidSet(myUid, forceContactsRefresh),
     shouldFetchFollows ? get(ref(rtdb, `follows/${myUid}`)).catch(() => null) : Promise.resolve(null),
     shouldFetchBlocks ? get(ref(rtdb, `blocks/${myUid}`)).catch(() => null) : Promise.resolve(null),
   ]);
@@ -265,44 +269,70 @@ async function fetchStoryAccessSets(myUid: string): Promise<{
   return { contactUidSet, followingUidSet, blockedUidSet };
 }
 
-async function canCurrentUserViewStoryOwner(myUid: string, ownerUid: string): Promise<boolean> {
-  if (!myUid || !ownerUid) return false;
-  if (ownerUid === myUid) return true;
-  if (getMyBlockedUidSet().has(ownerUid)) return false;
-
-  if (!rtdb) {
-    return appState.followingUidSet.has(ownerUid);
-  }
-
-  const [myBlockRes, theirBlockRes, contactRes, followRes] = await Promise.allSettled([
+async function isPairBlocked(myUid: string, ownerUid: string): Promise<boolean> {
+  if (!myUid || !ownerUid || ownerUid === myUid) return false;
+  if (getMyBlockedUidSet().has(ownerUid)) return true;
+  if (!rtdb) return false;
+  const [myBlockRes, theirBlockRes] = await Promise.allSettled([
     get(ref(rtdb, `blocks/${myUid}/${ownerUid}`)),
     get(ref(rtdb, `blocks/${ownerUid}/${myUid}`)),
-    get(ref(rtdb, `user_chats/${myUid}/${ownerUid}`)),
-    get(ref(rtdb, `follows/${myUid}/${ownerUid}`)),
   ]);
-
   const iBlocked = myBlockRes.status === 'fulfilled' && myBlockRes.value.exists();
   const theyBlocked = theirBlockRes.status === 'fulfilled' && theirBlockRes.value.exists();
-  const isContact = contactRes.status === 'fulfilled' && contactRes.value.exists();
-  const isFollowing =
-    appState.followingUidSet.has(ownerUid) ||
-    (followRes.status === 'fulfilled' && followRes.value.exists());
+  return iBlocked || theyBlocked;
+}
 
-  const contactUidSet = new Set<string>();
-  const followingUidSet = new Set<string>();
-  const blockedUidSet = new Set<string>();
-  if (isContact) contactUidSet.add(ownerUid);
-  if (isFollowing) followingUidSet.add(ownerUid);
-  if (iBlocked) blockedUidSet.add(ownerUid);
-
-  return isAllowedStoryOwner({
-    ownerUid,
-    myUid,
-    contactUidSet,
-    followingUidSet,
-    blockedUidSet,
-    blockedByOwner: theyBlocked,
-  });
+/**
+ * Checks RTDB directly for a specific user's active non-expired story so ANY user's
+ * profile avatar ring lights up (even if they are outside the viewer's chat list).
+ */
+export async function hydrateProfileStoryRing(
+  ownerUid: string,
+  isStillCurrent?: () => boolean,
+): Promise<void> {
+  if (!ownerUid || !rtdb) return;
+  const myUid = appState.myData?.uid || '';
+  if (myUid && ownerUid !== myUid) {
+    const blocked = await isPairBlocked(myUid, ownerUid);
+    if (blocked) return;
+  }
+  try {
+    const snap = await get(ref(rtdb, `stories/${ownerUid}`));
+    if (isStillCurrent && !isStillCurrent()) return;
+    if (!snap.exists()) {
+      updateStoryRingState(ownerUid, 'none');
+      applyStoryRingToElement(document.getElementById('up-img-ring'), ownerUid, 'profile');
+      return;
+    }
+    const raw = snap.val() as Record<string, Partial<StoryRecord> & { views?: Record<string, boolean> }>;
+    const now = Date.now();
+    const valid: Array<[string, StoryRecord]> = [];
+    for (const [id, s] of Object.entries(raw)) {
+      const time = Number(s?.time || 0);
+      if (time > 0 && now - time < STORY_TTL_MS && sanitizeUrl(s?.url)) {
+        if (myUid && s?.views && typeof s.views === 'object' && s.views[myUid]) {
+          rtdbViewedStoryKeys.add(`${ownerUid}:${id}`);
+        }
+        valid.push([
+          id,
+          {
+            storyId: id,
+            uid: ownerUid,
+            url: String(s.url),
+            type: s.type === 'video' ? 'video' : 'image',
+            time,
+          },
+        ]);
+      }
+    }
+    const nextState = myUid ? computeOwnerRingState(myUid, ownerUid, valid) : valid.length > 0 ? 'unseen' : 'none';
+    updateStoryRingState(ownerUid, nextState);
+    if (!isStillCurrent || isStillCurrent()) {
+      applyStoryRingToElement(document.getElementById('up-img-ring'), ownerUid, 'profile');
+    }
+  } catch {
+    // ignore transient read errors
+  }
 }
 
 export function shouldCommitStorySwipe(
@@ -360,7 +390,13 @@ function readStoriesSnapshot(myUid: string): StoryChainUser[] | null {
     const parsed = JSON.parse(raw) as { uid?: string; savedAt?: number; items?: StoryChainUser[] };
     if (parsed.uid !== myUid || !Array.isArray(parsed.items) || parsed.items.length === 0) return null;
     if (Date.now() - Number(parsed.savedAt || 0) > STORIES_SNAPSHOT_MAX_AGE_MS) return null;
-    return parsed.items;
+    return parsed.items.map((entry) => ({
+      ...entry,
+      user: {
+        ...entry.user,
+        pfp: sanitizeCacheableImageUrl(entry.user?.pfp, 65_000),
+      },
+    }));
   } catch {
     return null;
   }
@@ -383,7 +419,7 @@ function writeStoriesSnapshot(myUid: string, items: StoryChainUser[]): void {
         phone: '',
         email: '',
         bio: '',
-        pfp: sanitizeCacheableImageUrl(entry.user.pfp),
+        pfp: sanitizeCacheableImageUrl(entry.user.pfp, 65_000),
         joined: entry.user.joined,
         isVerified: entry.user.isVerified,
       },
@@ -444,7 +480,7 @@ export function renderCompactStoryCircles(chain: StoryChainUser[], myUid: string
       return `
         <span style="z-index:${zIndex}" class="inline-flex rounded-full p-[2px] bg-[var(--sy-bg)] shrink-0 shadow-sm">
           <span data-story-ring-uid="${escapeHtml(entry.uid)}" data-story-ring-variant="compact" data-story-ring-state="${effectiveState}" class="w-7 h-7 rounded-full ${ringClasses} flex items-center justify-center">
-            <img src="${escapeHtml(avatar)}" alt="${escapeHtml(entry.user.name)}" class="w-full h-full rounded-full object-cover border border-[var(--sy-bg)] bg-[var(--sy-surface)]">
+            <img src="${escapeHtml(avatar)}" alt="${escapeHtml(entry.user.name)}" data-avatar-name="${escapeHtml(entry.user.name)}" class="w-full h-full rounded-full object-cover border border-[var(--sy-bg)] bg-[var(--sy-surface)]">
           </span>
         </span>`;
     })
@@ -456,7 +492,8 @@ function renderExpandedStoryBubbles(chain: StoryChainUser[], myUid: string): voi
   if (!expandedList) return;
 
   const myEntry = chain.find((c) => c.uid === myUid);
-  const myAvatar = sanitizeUrl(appState.myData?.pfp, buildAvatarFallback(appState.myData?.name));
+  const myName = appState.myData?.name || 'My Story';
+  const myAvatar = sanitizeUrl(appState.myData?.pfp, buildAvatarFallback(myName));
   const myRingState = myEntry ? computeOwnerRingState(myUid, myUid, myEntry.stories) : 'none';
   const myRingMarkup = myEntry
     ? `data-story-ring-uid="${escapeHtml(myUid)}" data-story-ring-variant="bubble" data-story-ring-state="${myRingState}" class="relative w-14 h-14 rounded-full ${getStoryRingWrapperClasses(myRingState, 'bubble')}"`
@@ -465,7 +502,7 @@ function renderExpandedStoryBubbles(chain: StoryChainUser[], myUid: string): voi
   const myBubbleHtml = `
     <div data-my-story-bubble="true" class="flex flex-col items-center gap-1 shrink-0 w-16 cursor-pointer" onclick="${myEntry ? 'openMyStoryChain()' : "promptStoragePermission('story')"}">
       <div ${myRingMarkup}>
-        <img data-my-story-avatar="true" src="${escapeHtml(myAvatar)}" alt="" class="w-full h-full rounded-full object-cover border-2 border-[var(--sy-bg)] bg-zinc-900">
+        <img data-my-story-avatar="true" data-avatar-name="${escapeHtml(myName)}" src="${escapeHtml(myAvatar)}" alt="" class="w-full h-full rounded-full object-cover border-2 border-[var(--sy-bg)] bg-zinc-900">
         <span onclick="event.stopPropagation(); promptStoragePermission('story')" class="absolute -bottom-0.5 -right-0.5 w-5 h-5 rounded-full bg-blue-600 text-white text-[10px] flex items-center justify-center border-2 border-[var(--sy-bg)]"><i class="fas fa-plus"></i></span>
       </div>
       <span class="text-[10px] font-bold truncate w-full text-center">My Story</span>
@@ -487,7 +524,7 @@ function buildOtherStoryBubbleHtml(entry: StoryChainUser, chainIdx: number, myUi
   return `
     <button type="button" data-story-uid="${escapeHtml(entry.uid)}" onclick="openStoryChainAt(${chainIdx})" class="flex flex-col items-center gap-1 shrink-0 w-16">
       <div data-story-ring-uid="${escapeHtml(entry.uid)}" data-story-ring-variant="bubble" data-story-ring-state="${effectiveState}" class="w-14 h-14 rounded-full ${ringClasses}">
-        <img src="${escapeHtml(avatar)}" alt="" class="w-full h-full rounded-full object-cover border-2 border-[var(--sy-bg)] bg-zinc-900" loading="lazy">
+        <img src="${escapeHtml(avatar)}" alt="" data-avatar-name="${escapeHtml(entry.user.name)}" class="w-full h-full rounded-full object-cover border-2 border-[var(--sy-bg)] bg-zinc-900" loading="lazy">
       </div>
       <span class="text-[10px] font-bold truncate w-full text-center">${escapeHtml(entry.user.name.split(' ')[0])}</span>
     </button>`;
@@ -884,16 +921,33 @@ export async function loadStoriesBar(forceRefresh = false): Promise<void> {
       if (stories.length === 0) return null;
       const syncHit =
         appState.myData?.uid === uid ? appState.myData : appState.usersCache.get(uid) || null;
-      const needsFreshAvatar = Boolean(syncHit && !sanitizeCacheableImageUrl(syncHit.pfp));
-      const fetched = !syncHit || needsFreshAvatar ? await getCachedUserProfile(uid) : null;
+      const needsFreshAvatar = Boolean(syncHit && !sanitizeCacheableImageUrl(syncHit.pfp, 65_000));
+      const fetched =
+        !syncHit || needsFreshAvatar
+          ? await getCachedUserProfile(uid, { forceRefresh: needsFreshAvatar })
+          : null;
       const resolved = fetched
-        ? { ...syncHit, ...fetched, pfp: sanitizeCacheableImageUrl(fetched.pfp) || syncHit?.pfp || '' }
+        ? {
+            ...syncHit,
+            ...fetched,
+            pfp:
+              sanitizeCacheableImageUrl(fetched.pfp, 65_000) ||
+              sanitizeCacheableImageUrl(syncHit?.pfp, 65_000) ||
+              '',
+          }
         : syncHit;
       const cleanName = (resolved?.name || '').trim();
       if (!resolved || !cleanName || ['syphra user', 'user', 'none', 'null', 'undefined'].includes(cleanName.toLowerCase())) {
         return null;
       }
-      return { uid, user: resolved, stories };
+      return {
+        uid,
+        user: {
+          ...resolved,
+          pfp: sanitizeUrl(resolved.pfp, buildAvatarFallback(cleanName)),
+        },
+        stories,
+      };
     };
 
     // Phase 1: Load priority first 3 stories concurrently & render immediately + prewarm first slide images
@@ -953,7 +1007,7 @@ export async function loadStoriesBar(forceRefresh = false): Promise<void> {
           const startIdx = appState.allUsersStoriesChain.length;
           appState.allUsersStoriesChain.push(...uniqueBatch);
 
-          // Append smoothly to expanded list without disrupting compact header circles
+          // Append smoothly to expanded list and keep snapshot + compact circles updated
           const listEl = document.getElementById('chats-stories-expanded-list');
           if (listEl) {
             const extraHtml = uniqueBatch
@@ -961,6 +1015,8 @@ export async function loadStoriesBar(forceRefresh = false): Promise<void> {
               .join('');
             listEl.insertAdjacentHTML('beforeend', extraHtml);
           }
+          renderCompactStoryCircles(appState.allUsersStoriesChain, myUid);
+          writeStoriesSnapshot(myUid, appState.allUsersStoriesChain);
           uniqueBatch.slice(0, 3).forEach((entry) => preloadStoryAsset(entry.stories[0]?.[1]));
         }
       })();
@@ -1052,9 +1108,9 @@ export async function openStoryByTarget(ownerUid: string, storyId?: string): Pro
   if (!ownerUid) return;
   const myUid = appState.myData?.uid;
   if (myUid && ownerUid !== myUid) {
-    const allowed = await canCurrentUserViewStoryOwner(myUid, ownerUid);
-    if (!allowed) {
-      showToast('This story is only visible to contacts and followers.', 'info');
+    const blocked = await isPairBlocked(myUid, ownerUid);
+    if (blocked) {
+      showToast('This story is unavailable.', 'info');
       return;
     }
   }
@@ -1375,7 +1431,11 @@ export function playActiveStoryChainIndex(): void {
     activeStoryFillEl = document.getElementById(`story-progress-fill-${appState.currentStorySubIndex}`);
   }
 
-  if (pfpEl) pfpEl.src = sanitizeUrl(chainUser.user.pfp, buildAvatarFallback(chainUser.user.name));
+  if (pfpEl) {
+    pfpEl.dataset.avatarName = chainUser.user.name;
+    pfpEl.dataset.avatarFallbackApplied = '';
+    pfpEl.src = sanitizeUrl(chainUser.user.pfp, buildAvatarFallback(chainUser.user.name));
+  }
   if (nameEl) {
     nameEl.innerHTML = `${escapeHtml(chainUser.user.name)}${chainUser.user.isVerified ? getVerifiedBadgeMarkup(13) : ''}`;
   }
@@ -1409,9 +1469,10 @@ export function playActiveStoryChainIndex(): void {
     updateStoryMuteButtonUI(true);
 
     if (mediaContainer) {
-      mediaContainer.innerHTML = `<video src="${escapeHtml(safeMedia)}" autoplay playsinline preload="auto" class="relative z-10 w-full h-full object-cover" style="filter:${escapeHtml(effectCss)}"></video>`;
+      mediaContainer.innerHTML = `<video src="${escapeHtml(safeMedia)}" autoplay playsinline webkit-playsinline preload="auto" class="relative z-10 w-full h-full object-cover" style="filter:${escapeHtml(effectCss)}"></video>`;
       const vid = mediaContainer.querySelector('video');
       if (vid) {
+        vid.volume = 1;
         vid.muted = isStoryMuted;
         activeStoryVideoEl = vid;
         vid.addEventListener('loadedmetadata', () => {
@@ -1429,6 +1490,20 @@ export function playActiveStoryChainIndex(): void {
           }
         });
         vid.addEventListener('ended', () => nextStorySlide());
+        void vid.play().catch(() => {
+          // If browser blocks unmuted autoplay before gesture, play muted immediately and unmute on next tap
+          vid.muted = true;
+          void vid.play().catch(() => undefined);
+          if (!isStoryMuted) {
+            const unmuteOnce = () => {
+              if (activeStoryVideoEl === vid && !isStoryMuted) {
+                vid.muted = false;
+                vid.volume = 1;
+              }
+            };
+            document.addEventListener('pointerdown', unmuteOnce, { once: true, capture: true });
+          }
+        });
         startStoryProgressClock();
       }
     }
@@ -1440,11 +1515,13 @@ export function playActiveStoryChainIndex(): void {
     updateStoryMuteButtonUI(Boolean(safeMusic));
 
     if (mediaContainer) {
-      mediaContainer.innerHTML = `<img src="${escapeHtml(safeMedia)}" alt="" class="relative z-10 w-full h-full object-cover" style="filter:${escapeHtml(effectCss)}">`;
+      mediaContainer.innerHTML = `<img src="${escapeHtml(safeMedia)}" alt="" decoding="async" class="relative z-10 w-full h-full object-cover" style="filter:${escapeHtml(effectCss)}">`;
     }
 
     if (safeMusic) {
       storyAudioPlayer = new Audio(safeMusic);
+      storyAudioPlayer.preload = 'auto';
+      storyAudioPlayer.volume = 1;
       storyAudioPlayer.loop = false;
       storyAudioPlayer.muted = isStoryMuted;
       storyAudioPlayer.addEventListener('loadedmetadata', () => {
@@ -1455,10 +1532,45 @@ export function playActiveStoryChainIndex(): void {
           }) * 1000;
         }
       });
-      void storyAudioPlayer.play().catch(() => undefined);
+      void storyAudioPlayer.play().catch(() => {
+        const player = storyAudioPlayer;
+        if (!player) return;
+        const resumeAudio = () => {
+          if (storyAudioPlayer === player && !isStoryMuted && !isStoryPaused) {
+            player.muted = false;
+            void player.play().catch(() => undefined);
+          }
+        };
+        document.addEventListener('pointerdown', resumeAudio, { once: true, capture: true });
+      });
     }
 
     startStoryProgressClock();
+  }
+
+  // Preload next story slide in the background to eliminate first-frame stutter
+  try {
+    const nextEntry = chainUser.stories?.[appState.currentStorySubIndex + 1];
+    const nextStory = nextEntry?.[1];
+    const nextUrl = nextStory ? sanitizeUrl(nextStory.url) : '';
+    if (nextUrl && nextStory?.type === 'image' && typeof Image !== 'undefined') {
+      const preloadImg = new Image();
+      preloadImg.src = nextUrl;
+    } else if (nextUrl && nextStory?.type === 'video' && typeof document !== 'undefined') {
+      const existing = document.getElementById('sy-story-preload-link') as HTMLLinkElement | null;
+      if (existing) {
+        existing.href = nextUrl;
+      } else {
+        const link = document.createElement('link');
+        link.id = 'sy-story-preload-link';
+        link.rel = 'preload';
+        link.as = 'video';
+        link.href = nextUrl;
+        document.head?.appendChild(link);
+      }
+    }
+  } catch {
+    // ignore preload errors
   }
 
   renderStoryViewerOverlays(story);
@@ -1758,13 +1870,13 @@ export async function sendStoryPrivateReply(): Promise<void> {
       await Promise.all([
         update(ref(rtdb, `user_chats/${myUser.uid}/${ownerUid}`), {
           name: chainUser?.user.name || '',
-          pfp: chainUser?.user.pfp || '',
+          pfp: sanitizeCacheableImageUrl(chainUser?.user.pfp, 65_000),
           lastMsg: `Replied to story: ${text}`,
           time: now,
         }),
         update(ref(rtdb, `user_chats/${ownerUid}/${myUser.uid}`), {
           name: myUser.name,
-          pfp: myUser.pfp,
+          pfp: sanitizeCacheableImageUrl(myUser.pfp, 65_000),
           lastMsg: `Replied to your story: ${text}`,
           time: now,
         }),
@@ -2181,7 +2293,7 @@ export function triggerStoryCreatorPicker(kind: 'image' | 'video' | 'all' = 'all
   const input = document.getElementById('story-file-input') as HTMLInputElement | null;
   if (!input) return;
   input.accept = kind === 'image' ? 'image/*' : kind === 'video' ? 'video/*' : 'image/*,video/*';
-  input.click();
+  openSafeFilePicker(input);
 }
 
 function applyStoryCanvasMediaFilter(): void {
@@ -2964,7 +3076,7 @@ export async function shareStoryFromCreator(): Promise<void> {
       });
       await loadStoriesBar(true);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Story upload failed.', 'error');
+      showToast(formatFriendlyError(err, 'Story upload failed. Please try again.'), 'error');
     } finally {
       if (shareBtn) {
         shareBtn.disabled = false;

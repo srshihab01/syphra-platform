@@ -132,10 +132,9 @@ export function computeItemAIScore(
   const isFollowing = Boolean(options.followingSet?.has(item.authorUid));
   const isVideoOrReel = item.type === 'video' || Boolean(item.isReel);
   const isOwnItem = Boolean(options.myUid && item.authorUid === options.myUid);
-  // Don't boost user's own videos/Reels to the top of discovery feeds — keep them on Profile
-  const isOwnRecent = isOwnItem && !isVideoOrReel && ageHours < 2;
-  const authorAffinity = (profile.authorScores[item.authorUid] || 0) * 1.4;
-  const affinityBoost = (isFollowing ? 14 : 0) + (isOwnRecent ? 18 : 0) + Math.min(28, authorAffinity);
+  // Never boost user's own posts/videos/Reels in discovery feeds — own content belongs on Profile
+  const authorAffinity = isOwnItem ? 0 : (profile.authorScores[item.authorUid] || 0) * 1.4;
+  const affinityBoost = (isFollowing ? 14 : 0) + Math.min(28, authorAffinity);
 
   // 3. Topic/hashtag interest match
   const tokens = extractContentTokens(item.caption);
@@ -149,15 +148,15 @@ export function computeItemAIScore(
   const formatKey = item.isReel ? 'reel' : item.type || 'text';
   const formatBoost = Math.min(10, (profile.typeScores[formatKey] || 0) * 0.25);
 
-  // 5. Penalties: seen penalty on Reels + heavy demotion for own videos/Reels when few alternatives exist
+  // 5. Penalties: seen penalty on Reels + heavy demotion for own items if only own items exist
   const seenPenalty = mode === 'reels' && profile.recentSeen.includes(item.postId) ? 0.52 : 1;
-  const ownVideoPenalty = isOwnItem && isVideoOrReel ? 0.18 : 1;
+  const ownPenalty = isOwnItem ? (isVideoOrReel ? 0.12 : 0.2) : 1;
 
   // 6. Smooth freshness gravity decay
   const decayPower = mode === 'reels' ? 1.15 : 1.35;
   const rawScore = (engagement + affinityBoost + topicBoost + formatBoost + 10) / Math.pow(ageHours + 2, decayPower);
 
-  return rawScore * seenPenalty * ownVideoPenalty;
+  return rawScore * seenPenalty * ownPenalty;
 }
 
 function seededHash(str: string, seed: number): number {
@@ -191,16 +190,19 @@ export function rankFeedItemsWithAI<T extends RankablePost>(
   const useVariety = Boolean(options.shuffleVariety || (mode === 'reels' && options.sessionSeed !== undefined));
   const seed = options.sessionSeed ?? 0.5;
 
-  // Suppress user's own videos/Reels when the community already has >= 5 other videos/Reels
+  // Exclude user's own posts/videos/Reels from Home & Reels discovery feeds whenever other creators' items exist
   let workingItems = items;
   if (options.myUid) {
-    const otherVideosCount = items.filter(
-      (item) => (item.type === 'video' || Boolean(item.isReel)) && item.authorUid !== options.myUid,
-    ).length;
-    if (otherVideosCount >= 5) {
-      workingItems = items.filter(
-        (item) => !(item.authorUid === options.myUid && (item.type === 'video' || Boolean(item.isReel))),
-      );
+    if (mode === 'reels') {
+      const otherReels = items.filter((item) => item.authorUid !== options.myUid);
+      if (otherReels.length > 0) {
+        workingItems = otherReels;
+      }
+    } else {
+      const otherPosts = items.filter((item) => item.authorUid !== options.myUid);
+      if (otherPosts.length > 0) {
+        workingItems = otherPosts;
+      }
     }
   }
   if (workingItems.length <= 1) return [...workingItems];

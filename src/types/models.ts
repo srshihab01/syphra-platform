@@ -162,12 +162,23 @@ export interface ChatSummary {
   unread?: boolean;
 }
 
+export type RichChatMediaType =
+  | 'image'
+  | 'video'
+  | 'audio'
+  | 'file'
+  | 'sticker'
+  | 'gif'
+  | 'location'
+  | 'article'
+  | 'contact';
+
 export interface MessageReplyPreview {
   key: string;
   senderUid: string;
   senderName: string;
   text: string;
-  mediaType?: 'image' | 'video' | 'audio';
+  mediaType?: RichChatMediaType;
 }
 
 export interface ChatMessage {
@@ -179,7 +190,23 @@ export interface ChatMessage {
   callMode?: 'audio' | 'video';
   callDurationSec?: number;
   mediaUrl?: string | null;
-  mediaType?: 'image' | 'video' | 'audio' | null;
+  mediaType?: RichChatMediaType | null;
+  fileName?: string | null;
+  fileSize?: number | null;
+  fileExt?: string | null;
+  articleTitle?: string | null;
+  articleBody?: string | null;
+  locationLat?: number | null;
+  locationLng?: number | null;
+  locationLabel?: string | null;
+  contactUid?: string | null;
+  contactName?: string | null;
+  contactPhone?: string | null;
+  contactPfp?: string | null;
+  stickerEmoji?: string | null;
+  stickerLabel?: string | null;
+  gifId?: string | null;
+  gifLabel?: string | null;
   time: number;
   status: 'sent' | 'delivered' | 'seen';
   reactions?: Record<string, string>;

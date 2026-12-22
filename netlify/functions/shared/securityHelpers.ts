@@ -44,20 +44,25 @@ export async function verifyCaller(req: Request, checkRevoked = true): Promise<C
   const decoded = await getAdminAuth().verifyIdToken(token, checkRevoked);
   const uid = decoded.email === 'admin@nexgen.com' ? 'nexgen_officials' : decoded.uid;
 
-  // Enforce server-side account disable/suspension checks
-  const userSnap = await getAdminRtdb().ref(`users/${uid}`).get();
-  if (userSnap.exists()) {
-    const u = userSnap.val() as { permanentlyDisabled?: boolean; blocked_until?: number; lastProcessedSuspension?: number };
+  // Enforce server-side account disable/suspension checks (bounded timeout prevents 502 hangs)
+  try {
+    const userSnap = await withServerTimeout(getAdminRtdb().ref(`users/${uid}`).get(), 3500);
+    if (userSnap.exists()) {
+      const u = userSnap.val() as { permanentlyDisabled?: boolean; blocked_until?: number; lastProcessedSuspension?: number };
     if (uid !== 'nexgen_officials') {
       if (u.permanentlyDisabled === true) {
         throw new HttpError(403, 'Account is permanently disabled.');
       }
       const blockedUntil = Number(u.blocked_until) || 0;
       const lastProcessed = Number(u.lastProcessedSuspension) || 0;
-      if (blockedUntil > Date.now() && blockedUntil > lastProcessed) {
-        throw new HttpError(403, 'Account is temporarily suspended.');
+        if (blockedUntil > Date.now() && blockedUntil > lastProcessed) {
+          throw new HttpError(403, 'Account is temporarily suspended.');
+        }
       }
     }
+  } catch (err) {
+    if (err instanceof HttpError) throw err;
+    console.error('verifyCaller user status check failed:', err);
   }
 
   return {
@@ -96,7 +101,7 @@ export function verifySecretPassword(password: string, storedHash: string): bool
 
 let ephemeralFallbackSecret: string | null = null;
 
-function getSessionSecret(): string {
+export function getSessionSecret(): string {
   const secret = process.env.SYPHRA_SESSION_SECRET?.trim();
   if (secret && secret.length >= 16) return secret;
   // Deterministic fallback derived from Firebase Admin secret env vars if SYPHRA_SESSION_SECRET is unset
@@ -187,10 +192,44 @@ export async function parseJsonBody<T>(req: Request): Promise<T> {
   }
 }
 
+export function withServerTimeout<T>(promise: Promise<T>, ms = 4500): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new HttpError(503, 'Server problem. Please try again later.'));
+    }, ms);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
+export function verifyCookieOrigin(req: Request): boolean {
+  const origin = req.headers.get('origin');
+  if (!origin) return true;
+  try {
+    const originHost = new URL(origin).host.toLowerCase();
+    const expectedHost = (req.headers.get('x-forwarded-host') || req.headers.get('host') || '')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    if (!expectedHost) return true;
+    return originHost === expectedHost;
+  } catch {
+    return false;
+  }
+}
+
 export function handleFunctionError(err: unknown): Response {
   if (err instanceof HttpError) {
     return jsonResponse(err.status, { error: err.message });
   }
   console.error('Netlify function error:', err);
-  return jsonResponse(500, { error: 'Internal server error' });
+  return jsonResponse(503, { error: 'Server problem. Please try again later.', code: 'SERVER_UNAVAILABLE' });
 }

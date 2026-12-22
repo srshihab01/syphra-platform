@@ -34,6 +34,8 @@ export const POST_FEELING_OPTIONS: ReadonlyArray<PostFeelingOption> = [
   { label: 'Traveling', icon: 'fas fa-plane text-sky-500' },
   { label: 'Listening', icon: 'fas fa-headphones text-indigo-500' },
   { label: 'Tired', icon: 'fas fa-moon text-slate-400' },
+  { label: 'Sad', icon: 'fas fa-sad-tear text-sky-500' },
+  { label: 'Emotional', icon: 'fas fa-sad-cry text-indigo-400' },
 ];
 
 export function stripFeelingEmoji(raw: string): string {

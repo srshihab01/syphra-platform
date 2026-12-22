@@ -9,6 +9,7 @@ import {
   parseJsonBody,
   verifyCaller,
   verifySecretPassword,
+  withServerTimeout,
 } from './shared/securityHelpers.ts';
 
 const TwoFASchema = z.discriminatedUnion('action', [
@@ -31,7 +32,11 @@ export default async function handler(req: Request): Promise<Response> {
 
   try {
     if (!isAdminConfigured()) {
-      return jsonResponse(503, { error: 'Server security credentials are not configured yet.', configured: false });
+      return jsonResponse(503, {
+        error: 'Server security credentials are not configured yet.',
+        configured: false,
+        code: 'ADMIN_UNAVAILABLE',
+      });
     }
 
     const caller = await verifyCaller(req, true);
@@ -40,7 +45,10 @@ export default async function handler(req: Request): Promise<Response> {
     const rtdbUserRef = getAdminRtdb().ref(`users/${caller.uid}`);
 
     if (body.action === 'status') {
-      const [secSnap, legacySnap] = await Promise.all([secretRef.get(), rtdbUserRef.child('two_factor_pass').get()]);
+      const [secSnap, legacySnap] = await withServerTimeout(
+        Promise.all([secretRef.get(), rtdbUserRef.child('two_factor_pass').get()]),
+        4500,
+      );
       const data = secSnap.data() as { twoFactorEnabled?: boolean } | undefined;
       return jsonResponse(200, {
         enabled: Boolean(data?.twoFactorEnabled || legacySnap.exists()),
@@ -49,42 +57,53 @@ export default async function handler(req: Request): Promise<Response> {
 
     if (body.action === 'enable') {
       const hash = hashSecretPassword(body.passcode);
-      await Promise.all([
-        secretRef.set(
-          {
-            uid: caller.uid,
-            twoFactorEnabled: true,
-            twoFactorHash: hash,
-            updatedAt: Date.now(),
-          },
-          { merge: true },
-        ),
-        rtdbUserRef.update({ twoFactorEnabled: true, two_factor_pass: null }),
-      ]);
-      await logSecurityEvent(caller.uid, '2fa_changed', 'Two-Factor Authentication enabled');
+      await withServerTimeout(
+        Promise.all([
+          secretRef.set(
+            {
+              uid: caller.uid,
+              twoFactorEnabled: true,
+              twoFactorHash: hash,
+              updatedAt: Date.now(),
+            },
+            { merge: true },
+          ),
+          rtdbUserRef.update({ twoFactorEnabled: true, two_factor_pass: null }),
+        ]),
+        4500,
+      );
+      void logSecurityEvent(caller.uid, '2fa_changed', 'Two-Factor Authentication enabled');
       return jsonResponse(200, { enabled: true });
     }
 
     if (body.action === 'disable') {
-      await Promise.all([
-        secretRef.set(
-          {
-            uid: caller.uid,
-            twoFactorEnabled: false,
-            twoFactorHash: null,
-            updatedAt: Date.now(),
-          },
-          { merge: true },
-        ),
-        rtdbUserRef.update({ twoFactorEnabled: false, two_factor_pass: null }),
-      ]);
-      await logSecurityEvent(caller.uid, '2fa_changed', 'Two-Factor Authentication disabled');
+      await withServerTimeout(
+        Promise.all([
+          secretRef.set(
+            {
+              uid: caller.uid,
+              twoFactorEnabled: false,
+              twoFactorHash: null,
+              updatedAt: Date.now(),
+            },
+            { merge: true },
+          ),
+          rtdbUserRef.update({ twoFactorEnabled: false, two_factor_pass: null }),
+        ]),
+        4500,
+      );
+      void logSecurityEvent(caller.uid, '2fa_changed', 'Two-Factor Authentication disabled');
       return jsonResponse(200, { enabled: false });
     }
 
     // verify (+ lazy migration from legacy plaintext users/{uid}/two_factor_pass)
-    await enforceRateLimit(`2fa_verify_${caller.uid}`, 8, 10 * 60 * 1000);
-    const [secSnap, legacySnap] = await Promise.all([secretRef.get(), rtdbUserRef.child('two_factor_pass').get()]);
+    await withServerTimeout(enforceRateLimit(`2fa_verify_${caller.uid}`, 8, 10 * 60 * 1000), 4000).catch(
+      () => undefined,
+    );
+    const [secSnap, legacySnap] = await withServerTimeout(
+      Promise.all([secretRef.get(), rtdbUserRef.child('two_factor_pass').get()]),
+      4500,
+    );
     const data = secSnap.data() as { twoFactorEnabled?: boolean; twoFactorHash?: string | null } | undefined;
 
     if (data?.twoFactorEnabled && data.twoFactorHash) {

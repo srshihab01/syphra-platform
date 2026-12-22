@@ -39,6 +39,7 @@ import {
   captureVideoThumbnail,
   MAX_POST_VIDEO_DURATION_SEC,
   MAX_REEL_VIDEO_DURATION_SEC,
+  openSafeFilePicker,
   readMediaDurationSec,
   uploadMediaFile,
 } from '../utils/media';
@@ -48,6 +49,7 @@ import { attachAutoGrowTextarea, autoGrowTextarea } from '../utils/textarea';
 import {
   buildAvatarFallback,
   escapeHtml,
+  formatFriendlyError,
   formatRichPostText,
   getRelativeTimeString,
   getVerifiedBadgeMarkup,
@@ -677,6 +679,7 @@ export function pauseAllFeedVideos(): void {
 }
 
 const recordedPostViewsSet = new Set<string>();
+const pendingPostViewsSet = new Set<string>();
 const LOCAL_VIEWED_STORAGE_KEY = 'syphra_viewed_posts_v1';
 
 function readLocalViewedKeys(): Set<string> {
@@ -703,13 +706,21 @@ function saveLocalViewedKey(dedupeKey: string): void {
   }
 }
 
-export function getEffectivePostViewCount(compositeKey: string, serverCount: number): number {
+export function getEffectivePostViewCount(
+  compositeKey: string,
+  serverCount: number,
+  likesCount = 0,
+): number {
   const myUid = appState.myData?.uid || '';
   const hasLocal = myUid
     ? recordedPostViewsSet.has(`${myUid}:${compositeKey}`) ||
       readLocalViewedKeys().has(`${myUid}:${compositeKey}`)
     : false;
-  return Math.max(Math.max(0, Number(serverCount) || 0), hasLocal ? 1 : 0);
+  return Math.max(
+    Math.max(0, Number(serverCount) || 0),
+    Math.max(0, Number(likesCount) || 0),
+    hasLocal ? 1 : 0,
+  );
 }
 
 function formatCompactFeedViews(count: number): string {
@@ -722,9 +733,7 @@ function formatCompactFeedViews(count: number): string {
 function bumpDisplayedViewCounts(compositeKey: string): void {
   const formatted = formatCompactFeedViews(getEffectivePostViewCount(compositeKey, 0));
   document
-    .querySelectorAll<HTMLElement>(
-      `[data-prof-views="${compositeKey}"], [data-feed-views="${compositeKey}"], [data-reel-views="${compositeKey}"]`,
-    )
+    .querySelectorAll<HTMLElement>(`[data-prof-views="${compositeKey}"]`)
     .forEach((el) => {
       const current = parseInt((el.textContent || '0').replace(/[^0-9]/g, ''), 10) || 0;
       if (current < 1) {
@@ -738,14 +747,22 @@ export function recordPostView(postId: string, authorUid: string): void {
   if (!myUid || !postId || !authorUid) return;
   const compositeKey = `${authorUid}_${postId}`;
   const dedupeKey = `${myUid}:${compositeKey}`;
-  const alreadyLocal = recordedPostViewsSet.has(dedupeKey) || readLocalViewedKeys().has(dedupeKey);
+  const confirmedLocal = readLocalViewedKeys().has(dedupeKey);
   recordedPostViewsSet.add(dedupeKey);
-  saveLocalViewedKey(dedupeKey);
   bumpDisplayedViewCounts(compositeKey);
-  if (alreadyLocal || !rtdb) return;
-  void set(ref(rtdb, `post_views/${compositeKey}/${myUid}`), true).catch((err) => {
-    console.warn('Unable to record view count:', err);
-  });
+  if (confirmedLocal || pendingPostViewsSet.has(dedupeKey) || !rtdb) return;
+
+  pendingPostViewsSet.add(dedupeKey);
+  void set(ref(rtdb, `post_views/${compositeKey}/${myUid}`), true)
+    .then(() => {
+      saveLocalViewedKey(dedupeKey);
+    })
+    .catch((err) => {
+      console.warn('Unable to record view count (will retry):', err);
+    })
+    .finally(() => {
+      pendingPostViewsSet.delete(dedupeKey);
+    });
 }
 
 function syncFeedMuteButtonUi(videoEl: HTMLVideoElement, muteBtn: HTMLButtonElement | null): void {
@@ -784,7 +801,7 @@ function setupVideoViewportObserver(): void {
         const video = entry.target as HTMLVideoElement;
         const host = video.closest('[data-feed-video-host]');
         const muteBtn = host?.querySelector<HTMLButtonElement>('[data-feed-mute-btn]') || null;
-        if (entry.isIntersecting && entry.intersectionRatio >= 0.65) {
+        if (entry.isIntersecting && entry.intersectionRatio >= 0.5) {
           const preferUnmuted = video.dataset.userMuted !== 'true';
           video.muted = !preferUnmuted;
           syncFeedMuteButtonUi(video, muteBtn);
@@ -804,7 +821,7 @@ function setupVideoViewportObserver(): void {
         }
       });
     },
-    { threshold: [0.35, 0.65] },
+    { threshold: [0.35, 0.5] },
   );
 
   document.querySelectorAll<HTMLVideoElement>('video.sy-feed-video').forEach((v) => {
@@ -879,7 +896,7 @@ export async function fetchRawPostsResult(forceRefresh = false): Promise<RawPost
     return inFlightRawPostsPromise;
   }
   if (!rtdb) {
-    return { status: 'error', error: 'Database unavailable' };
+    return { status: 'error', error: 'Server problem. Please try again later.' };
   }
 
   const pending = (async (): Promise<RawPostsFetchResult> => {
@@ -923,9 +940,8 @@ export async function fetchRawPostsResult(forceRefresh = false): Promise<RawPost
       if (cachedRawPostsMap) {
         return { status: 'ok', data: cachedRawPostsMap };
       }
-      const msg = err instanceof Error ? err.message : String(err || 'Failed to load posts');
       console.warn('fetchRawPostsResult error:', err);
-      return { status: 'error', error: msg };
+      return { status: 'error', error: formatFriendlyError(err, 'Server problem. Please try again later.') };
     } finally {
       inFlightRawPostsPromise = null;
     }
@@ -1356,21 +1372,24 @@ function buildFeedCardElement(item: EnrichedFeedPost, myUid: string): HTMLElemen
   }
 
   const rawCaption = (item.caption || '').trim();
-  const isLongCaption = rawCaption.length > 155;
-  const previewCaption = isLongCaption ? `${rawCaption.slice(0, 152).trimEnd()}...` : rawCaption;
+  const captionLines = rawCaption.split('\n');
+  const isLongCaption = rawCaption.length > 82 || captionLines.length > 2;
   const captionTextClass = safeMediaUrl
     ? 'text-[12px] leading-relaxed font-medium break-words whitespace-pre-wrap text-[var(--sy-text)]'
     : 'text-[12.5px] leading-relaxed font-medium break-words whitespace-pre-wrap text-[var(--sy-text)]';
+
+  const collapsedCaptionHtml = formatCaptionWithHashtags(rawCaption);
+  const expandedCaptionHtml = `${formatCaptionWithHashtags(rawCaption)}<button type="button" data-feed-see-more aria-expanded="true" class="inline ml-1.5 text-[12px] font-semibold text-[var(--sy-text-muted)] hover:underline cursor-pointer">See less</button>`;
 
   const captionMarkup = rawCaption
     ? `
       <div class="px-4 pb-3 flex items-stretch gap-3">
         <span data-caption-accent-bar class="w-[3px] shrink-0 rounded-full bg-[var(--sy-caption-bar)] my-0.5"></span>
-        <div class="flex-1 min-w-0">
-          <p data-feed-caption-text class="${captionTextClass}">${formatCaptionWithHashtags(previewCaption)}</p>
+        <div class="flex-1 min-w-0 relative" data-feed-caption-wrap>
+          <p data-feed-caption-text class="${captionTextClass}${isLongCaption ? ' line-clamp-2' : ''}">${collapsedCaptionHtml}</p>
           ${
             isLongCaption
-              ? `<button type="button" data-feed-see-more class="mt-1 text-[12px] font-bold text-blue-500 hover:underline">See more</button>`
+              ? `<button type="button" data-feed-see-more data-feed-see-more-inline aria-expanded="false" class="absolute bottom-0 right-0 pl-8 bg-gradient-to-l from-[var(--sy-surface)] via-[var(--sy-surface)] via-75% to-transparent text-[12px] leading-relaxed font-semibold text-[var(--sy-text-muted)] hover:opacity-80 cursor-pointer">... see more</button>`
               : ''
           }
         </div>
@@ -1446,38 +1465,11 @@ function buildFeedCardElement(item: EnrichedFeedPost, myUid: string): HTMLElemen
         <button type="button" onclick="openSharePostSheet('${escapeHtml(item.postId)}','${escapeHtml(item.authorUid)}')" class="px-3.5 py-1.5 rounded-full bg-[var(--sy-surface-muted)] hover:bg-blue-600/10 flex items-center gap-1.5 transition active:scale-95">
           <i class="fas fa-share-alt text-[11px]"></i> <span>Share</span>
         </button>
-        ${
-          item.type === 'video' && !isReelPost(item)
-            ? `<span class="px-2.5 py-1.5 rounded-full bg-[var(--sy-surface-muted)] text-[var(--sy-text-secondary)] flex items-center gap-1 tabular-nums" aria-label="Views"><i class="far fa-eye text-[11px]"></i> <span data-feed-views="${escapeHtml(`${item.authorUid}_${item.postId}`)}">${Number((item as { viewsCount?: number }).viewsCount || 0)}</span></span>`
-            : ''
-        }
       </div>
       <button type="button" data-feed-bookmark="${escapeHtml(item.postId)}" aria-label="Save post" class="w-9 h-9 rounded-full bg-[var(--sy-surface-muted)] hover:bg-blue-600/10 flex items-center justify-center transition active:scale-90 ${isSaved ? 'text-blue-500' : ''}">
         <i class="${isSaved ? 'fas' : 'far'} fa-bookmark text-xs"></i>
       </button>
     </div>`;
-
-  if (item.type === 'video' && !isReelPost(item)) {
-    const viewKey = `${item.authorUid}_${item.postId}`;
-    const initialEff = getEffectivePostViewCount(viewKey, Number((item as { viewsCount?: number }).viewsCount || 0));
-    if (initialEff > 0) {
-      card.querySelectorAll<HTMLElement>(`[data-feed-views="${viewKey}"]`).forEach((el) => {
-        el.textContent = formatCompactFeedViews(initialEff);
-      });
-    }
-    if (rtdb) {
-      void get(ref(rtdb, `post_views/${viewKey}`))
-        .then((snap) => {
-          const serverCount = snap.exists() ? Object.keys(snap.val() || {}).length : 0;
-          const count = getEffectivePostViewCount(viewKey, serverCount);
-          const formatted = formatCompactFeedViews(count);
-          card.querySelectorAll<HTMLElement>(`[data-feed-views="${viewKey}"]`).forEach((el) => {
-            el.textContent = formatted;
-          });
-        })
-        .catch(() => undefined);
-    }
-  }
 
   const followBtn = card.querySelector<HTMLButtonElement>(`[data-feed-follow-uid="${item.authorUid}"]`);
   if (followBtn) {
@@ -1487,15 +1479,19 @@ function buildFeedCardElement(item: EnrichedFeedPost, myUid: string): HTMLElemen
     });
   }
 
-  const seeMoreBtn = card.querySelector<HTMLButtonElement>('[data-feed-see-more]');
+  const captionWrap = card.querySelector<HTMLElement>('[data-feed-caption-wrap]');
   const captionEl = card.querySelector<HTMLElement>('[data-feed-caption-text]');
-  if (seeMoreBtn && captionEl && isLongCaption) {
+  const inlineMoreBtn = card.querySelector<HTMLButtonElement>('[data-feed-see-more-inline]');
+  if (captionWrap && captionEl && isLongCaption) {
     let expanded = false;
-    seeMoreBtn.addEventListener('click', (ev) => {
+    captionWrap.addEventListener('click', (ev) => {
+      const target = ev.target as HTMLElement | null;
+      if (!target?.closest('[data-feed-see-more]')) return;
       ev.stopPropagation();
       expanded = !expanded;
-      captionEl.innerHTML = formatCaptionWithHashtags(expanded ? rawCaption : previewCaption);
-      seeMoreBtn.textContent = expanded ? 'See less' : 'See more';
+      captionEl.classList.toggle('line-clamp-2', !expanded);
+      captionEl.innerHTML = expanded ? expandedCaptionHtml : collapsedCaptionHtml;
+      inlineMoreBtn?.classList.toggle('hidden', expanded);
     });
   }
 
@@ -1835,7 +1831,19 @@ export async function loadHomeFeed(forceRefresh = false, options?: { silent?: bo
       }
       setupVideoViewportObserver();
     } else if (!hasVisibleFeedCards) {
-      container.innerHTML = `<div class="py-10 text-center text-xs font-bold text-[var(--sy-text-muted)]"><i class="fas fa-spinner fa-spin mr-1.5"></i> Loading feed...</div>`;
+      const skelCard = `
+        <div class="bg-[var(--sy-surface)] border-y border-[var(--sy-border)] py-3.5 px-4 space-y-3">
+          <div class="flex items-center gap-3">
+            <div class="w-10 h-10 rounded-full sy-skeleton shrink-0"></div>
+            <div class="space-y-1.5 flex-1">
+              <div class="h-3 w-32 rounded-full sy-skeleton"></div>
+              <div class="h-2.5 w-20 rounded-full sy-skeleton"></div>
+            </div>
+          </div>
+          <div class="h-3 w-4/5 rounded-full sy-skeleton"></div>
+          <div class="h-52 w-full rounded-xl sy-skeleton"></div>
+        </div>`;
+      container.innerHTML = `<div class="space-y-2.5">${skelCard}${skelCard}</div>`;
     }
   }
 
@@ -2024,6 +2032,7 @@ export async function togglePostReaction(
       }
     } else {
       await set(rxRef, emoji);
+      recordPostView(postId, authorUid);
       const postMeta = appState.postsRegistry[`${authorUid}_${postId}`];
       recordFeedInteraction({
         postId,
@@ -2572,7 +2581,7 @@ export function triggerPostMediaPicker(appendMode = false): void {
       : activeCreateMode === 'video' || activeCreateMode === 'reel'
         ? 'video/*'
         : 'image/*,video/*';
-  input.click();
+  openSafeFilePicker(input);
 }
 
 export function handlePostFileSelected(event: Event): void {
@@ -2930,7 +2939,7 @@ export async function submitUnifiedPost(): Promise<void> {
         });
       }
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to publish post.', 'error');
+      showToast(formatFriendlyError(err, 'Unable to publish post right now.'), 'error');
     } finally {
       progWrap?.classList.add('hidden');
       if (progBar) progBar.style.width = '0%';
@@ -3146,6 +3155,7 @@ export async function submitPostComment(): Promise<void> {
         isVerified: Boolean(user.isVerified),
         time: Date.now(),
       });
+      recordPostView(postId, authorUid);
       if (input) {
         input.value = '';
         autoGrowTextarea(input, 110);

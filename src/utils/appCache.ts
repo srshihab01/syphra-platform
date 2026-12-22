@@ -53,6 +53,12 @@ export function sanitizeCacheableImageUrl(
   url: unknown,
   maxDataUriLen = MAX_CACHE_DATA_URI_LEN,
 ): string {
+  if (typeof url === 'string') {
+    const raw = url.trim().toLowerCase();
+    if (!raw || raw === 'none' || raw === 'null' || raw === 'undefined' || raw === 'about:blank') {
+      return '';
+    }
+  }
   const clean = sanitizeUrl(url);
   if (!clean) return '';
   if (clean.startsWith('data:image/svg+xml')) return '';

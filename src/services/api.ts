@@ -44,6 +44,7 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
     response = await fetch(path, {
       ...init,
       headers,
+      credentials: init.credentials ?? 'same-origin',
       signal: controller.signal,
     });
   } catch (err) {
@@ -63,14 +64,19 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
   const payload = contentType.includes('application/json') ? await response.json() : await response.text();
 
   if (!response.ok) {
+    const isGatewayErr = response.status === 502 || response.status === 503 || response.status === 504;
     const msg =
       typeof payload === 'object' && payload && 'error' in payload
         ? String((payload as { error: unknown }).error)
-        : `Request failed (${response.status})`;
+        : isGatewayErr
+          ? 'Server problem. Please try again later.'
+          : `Unable to complete request. Please try again.`;
     const code =
       typeof payload === 'object' && payload && 'code' in payload
         ? String((payload as { code: unknown }).code)
-        : undefined;
+        : isGatewayErr
+          ? 'SERVER_UNAVAILABLE'
+          : undefined;
     throw new ApiError(msg, response.status, code);
   }
 

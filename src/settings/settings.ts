@@ -23,6 +23,7 @@ import { syncSavedAccountsBadge } from '../auth/accounts';
 import type { ProfileVisibility, ThemeMode } from '../types/models';
 import { clearAllAppCaches, writeMeCache } from '../utils/appCache';
 import { requireOnline, runLockedAction } from '../utils/network';
+import { getPublicEmail } from '../utils/sanitize';
 
 export type SettingsSubPageId =
   | 'screen-settings-account'
@@ -33,6 +34,8 @@ export type SettingsSubPageId =
   | 'screen-settings-storage'
   | 'screen-settings-collections'
   | 'screen-settings-accounts'
+  | 'screen-settings-chatlock'
+  | 'screen-settings-2fa'
   | 'screen-settings-faq';
 
 export const SETTINGS_SUBPAGE_IDS: SettingsSubPageId[] = [
@@ -44,6 +47,8 @@ export const SETTINGS_SUBPAGE_IDS: SettingsSubPageId[] = [
   'screen-settings-storage',
   'screen-settings-collections',
   'screen-settings-accounts',
+  'screen-settings-chatlock',
+  'screen-settings-2fa',
   'screen-settings-faq',
 ];
 
@@ -68,7 +73,7 @@ export function syncTelegramSettingsOverview(overrideTheme?: ThemeMode): void {
     if (accName) accName.textContent = user.name || 'Not set';
     if (accUsername) accUsername.textContent = user.username ? `@${user.username}` : 'Not set';
     const resolvedPhone = (user.phone || auth?.currentUser?.phoneNumber || '').trim();
-    const resolvedEmail = (user.email || auth?.currentUser?.email || '').trim();
+    const resolvedEmail = getPublicEmail(user.email) || getPublicEmail(auth?.currentUser?.email);
     if (accPhone) accPhone.textContent = resolvedPhone || 'Not set';
     if (accEmail) accEmail.textContent = resolvedEmail || 'Not set';
     if (accBio) accBio.textContent = user.bio || 'No bio added yet.';
@@ -169,7 +174,11 @@ export function openSettingsSubPage(id: SettingsSubPageId): void {
             return '';
           };
           const phone = pick(raw.phone, raw.phoneNumber, raw.mobile, auth?.currentUser?.phoneNumber, user.phone);
-          const email = pick(raw.email, raw.userEmail, auth?.currentUser?.email, user.email);
+          const email =
+            getPublicEmail(raw.email) ||
+            getPublicEmail(raw.userEmail) ||
+            getPublicEmail(auth?.currentUser?.email) ||
+            getPublicEmail(user.email);
           const bio = pick(raw.bio, user.bio);
           const name = pick(raw.name, user.name);
           const username = pick(raw.username, user.username);

@@ -1,5 +1,5 @@
 import { createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, type User } from 'firebase/auth';
-import { get, onDisconnect, onValue, ref, set } from 'firebase/database';
+import { get, onDisconnect, onValue, ref, set, update } from 'firebase/database';
 import { appState, BRAND_FALLBACK_ICON, DEFAULT_BROADCAST_CONFIG } from '../app/state';
 import { closeBottomSheet, openBottomSheet } from '../components/bottomSheet';
 import { openConfirmSheet } from '../components/confirmModal';
@@ -18,7 +18,14 @@ import {
   writeMeCache,
 } from '../utils/appCache';
 import { requireOnline, runLockedAction } from '../utils/network';
-import { buildAvatarFallback, escapeHtml, getVerifiedBadgeMarkup, sanitizeUrl } from '../utils/sanitize';
+import {
+  buildAvatarFallback,
+  escapeHtml,
+  formatFriendlyError,
+  getPublicEmail,
+  getVerifiedBadgeMarkup,
+  sanitizeUrl,
+} from '../utils/sanitize';
 import {
   doesCountryUseTrunkZero,
   findCountryByCode,
@@ -105,7 +112,6 @@ export function selectSignupCountry(codeOrDial: string): void {
   const flagEl = document.getElementById('auth-country-flag');
   const dialEl = document.getElementById('auth-country-dial');
   const phoneInput = document.getElementById('auth-phone') as HTMLInputElement | null;
-  const hintEl = document.getElementById('auth-phone-hint');
 
   if (codeInput) {
     codeInput.value = country.dial;
@@ -114,48 +120,16 @@ export function selectSignupCountry(codeOrDial: string): void {
   if (flagEl) flagEl.textContent = country.flag;
   if (dialEl) dialEl.textContent = country.dial;
   if (phoneInput) phoneInput.placeholder = country.example;
-  if (hintEl) {
-    hintEl.textContent = '';
-    hintEl.className = 'text-[11px] text-red-500 hidden font-semibold pl-1';
-  }
   document.getElementById('auth-phone-row')?.classList.remove('border-red-500');
   document.getElementById('auth-error-signup')?.classList.add('hidden');
-  handleSignupPhoneInput();
 
   closeBottomSheet('sheet-country-picker');
 }
 
 export function handleSignupPhoneInput(): void {
-  const phoneInput = document.getElementById('auth-phone') as HTMLInputElement | null;
-  const hintEl = document.getElementById('auth-phone-hint');
   const phoneRow = document.getElementById('auth-phone-row');
-  if (!phoneInput || !hintEl) return;
-
-  const country = getSelectedSignupCountry();
-  const raw = phoneInput.value.trim();
-
-  if (!raw) {
-    hintEl.textContent = '';
-    hintEl.className = 'text-[11px] text-red-500 hidden font-semibold pl-1';
-    phoneRow?.classList.remove('border-red-500');
-    return;
-  }
-
-  const formatted = parseAndFormatSignUpPhone(raw, country.code);
-  if (formatted) {
-    hintEl.textContent = '';
-    hintEl.className = 'text-[11px] text-red-500 hidden font-semibold pl-1';
-    phoneRow?.classList.remove('border-red-500');
-    document.getElementById('auth-error-signup')?.classList.add('hidden');
-  } else if (raw.replace(/\D/g, '').length >= 4 || /[a-zA-Z]/.test(raw)) {
-    hintEl.textContent = `Invalid ${country.name} (${country.dial}) number, e.g. ${country.example}`;
-    hintEl.className = 'text-[11px] font-semibold text-red-500 pl-1';
-    phoneRow?.classList.add('border-red-500');
-  } else {
-    hintEl.textContent = '';
-    hintEl.className = 'text-[11px] text-red-500 hidden font-semibold pl-1';
-    phoneRow?.classList.remove('border-red-500');
-  }
+  phoneRow?.classList.remove('border-red-500');
+  document.getElementById('auth-error-signup')?.classList.add('hidden');
 }
 
 export function togglePasswordVisibility(inputId: string, btnEl?: HTMLElement | null): void {
@@ -243,7 +217,6 @@ export function toggleAuthMode(): void {
   document.getElementById('auth-error-email')?.classList.add('hidden');
   document.getElementById('auth-error-pass')?.classList.add('hidden');
   document.getElementById('auth-error-signup')?.classList.add('hidden');
-  document.getElementById('auth-phone-hint')?.classList.add('hidden');
   document.getElementById('auth-phone-row')?.classList.remove('border-red-500');
 
   appState.isSignUpMode = !appState.isSignUpMode;
@@ -272,6 +245,108 @@ export function toggleAuthMode(): void {
     confPassGroup?.classList.add('hidden');
     emailGroup?.classList.remove('hidden');
     if (passInput) passInput.placeholder = 'Password';
+  }
+}
+
+export function normalizeLoginPhoneCandidates(raw: string): string[] {
+  const normalized = raw.replace(/[\s\-()]/g, '');
+  if (!/^\+?[0-9]{7,15}$/.test(normalized)) return [];
+  const candidates: string[] = [];
+  const push = (val: string) => {
+    if (val && !candidates.includes(val)) candidates.push(val);
+  };
+
+  if (normalized.startsWith('+')) {
+    push(normalized);
+  } else if (normalized.startsWith('00')) {
+    push(`+${normalized.slice(2)}`);
+  } else if (/^01[3-9]\d{8}$/.test(normalized)) {
+    // Bangladesh local 11-digit number e.g. 01712345678
+    push(`+880${normalized.slice(1)}`);
+  } else if (/^1[3-9]\d{8}$/.test(normalized)) {
+    // Bangladesh 10-digit number without leading zero e.g. 1712345678
+    push(`+880${normalized}`);
+    push(`+${normalized}`);
+  } else if (/^8801[3-9]\d{8}$/.test(normalized)) {
+    push(`+${normalized}`);
+  } else {
+    push(`+${normalized}`);
+  }
+  return candidates;
+}
+
+export async function resolveLoginEmailFromIdentifier(
+  rawIdentifier: string,
+): Promise<{ ok: true; loginEmail: string } | { ok: false; error: string }> {
+  const identifier = (rawIdentifier || '').trim();
+  if (!identifier) {
+    return { ok: false, error: 'Please enter email address, phone number, or username.' };
+  }
+  if (identifier.includes('@') && !identifier.startsWith('@')) {
+    return { ok: true, loginEmail: identifier.toLowerCase() };
+  }
+
+  const normalizedRaw = identifier.replace(/[\s\-()]/g, '');
+  const isPhone = /^\+?[0-9]{7,15}$/.test(normalizedRaw);
+  if (isPhone) {
+    const candidates = normalizeLoginPhoneCandidates(normalizedRaw);
+    const primaryPhone = candidates[0] || `+${normalizedRaw.replace(/^\+/, '')}`;
+    let sawPermissionDenied = false;
+
+    for (const formattedPhone of candidates) {
+      const defaultPhoneEmail = `user_${formattedPhone.replace('+', '')}@nexagen.com`;
+      try {
+        const phoneSnap = await get(ref(rtdb, `phone_index/${formattedPhone}`));
+        if (phoneSnap.exists()) {
+          const uid = String(phoneSnap.val());
+          try {
+            const userSnap = await get(ref(rtdb, `users/${uid}`));
+            const userObj = userSnap.val() as UserProfile | null;
+            const resolvedEmail =
+              userObj?.email && userObj.email.includes('@')
+                ? userObj.email.toLowerCase()
+                : defaultPhoneEmail;
+            return { ok: true, loginEmail: resolvedEmail };
+          } catch {
+            return { ok: true, loginEmail: defaultPhoneEmail };
+          }
+        }
+      } catch {
+        sawPermissionDenied = true;
+      }
+    }
+
+    if (sawPermissionDenied) {
+      return { ok: true, loginEmail: `user_${primaryPhone.replace('+', '')}@nexagen.com` };
+    }
+    return {
+      ok: false,
+      error: 'Phone number not registered. Include country code (e.g. +8801... or +1...).',
+    };
+  }
+
+  const cleanUsername = identifier.replace(/^@+/, '').trim().toLowerCase();
+  if (!cleanUsername) {
+    return { ok: false, error: 'Please enter a valid username.' };
+  }
+  try {
+    const usernameSnap = await get(ref(rtdb, `username_index/${cleanUsername}`));
+    if (!usernameSnap.exists()) {
+      return { ok: false, error: 'Username is not registered on the system.' };
+    }
+    const uid = String(usernameSnap.val());
+    const userSnap = await get(ref(rtdb, `users/${uid}`));
+    const userObj = userSnap.val() as UserProfile | null;
+    if (userObj?.email && userObj.email.includes('@')) {
+      return { ok: true, loginEmail: userObj.email.toLowerCase() };
+    }
+    const digits = (userObj?.phone || '').replace(/\D/g, '');
+    if (digits) {
+      return { ok: true, loginEmail: `user_${digits}@nexagen.com` };
+    }
+    return { ok: false, error: 'Account login email is not configured.' };
+  } catch {
+    return { ok: false, error: 'Server problem. Please try again later.' };
   }
 }
 
@@ -377,7 +452,7 @@ export async function handleAuthAction(): Promise<void> {
             signupErr.classList.remove('hidden');
           }
         } else if (signupErr) {
-          signupErr.textContent = err instanceof Error ? err.message : 'Unable to create account. Please try again.';
+          signupErr.textContent = formatFriendlyError(err, 'Unable to create account. Please try again.');
           signupErr.classList.remove('hidden');
         }
         appState.isSigningUp = false;
@@ -403,9 +478,12 @@ export async function handleAuthAction(): Promise<void> {
         warning: null,
       };
 
-      await set(ref(rtdb, `users/${user.uid}`), profile);
-      await set(ref(rtdb, `phone_index/${fullPhone}`), user.uid);
-      await set(ref(rtdb, `username_index/${username}`), user.uid);
+      const updates: Record<string, unknown> = {
+        [`users/${user.uid}`]: profile,
+        [`phone_index/${fullPhone}`]: user.uid,
+        [`username_index/${username}`]: user.uid,
+      };
+      await update(ref(rtdb), updates);
 
       appState.myData = profile;
       appState.isSigningUp = false;
@@ -428,61 +506,15 @@ export async function handleAuthAction(): Promise<void> {
       return;
     }
 
-    let loginEmail = identifier.toLowerCase();
-    if (!identifier.includes('@')) {
-      const normalizedRaw = identifier.replace(/[\s\-()]/g, '');
-      const isPhone = /^\+?[0-9]{7,15}$/.test(normalizedRaw);
-      if (isPhone) {
-        let formattedPhone = '';
-        if (normalizedRaw.startsWith('+')) {
-          formattedPhone = normalizedRaw;
-        } else if (normalizedRaw.startsWith('01') && normalizedRaw.length === 11) {
-          formattedPhone = `+880${normalizedRaw.slice(1)}`;
-        } else if (normalizedRaw.startsWith('8801') && normalizedRaw.length === 13) {
-          formattedPhone = `+${normalizedRaw}`;
-        } else {
-          formattedPhone = `+${normalizedRaw}`;
-        }
-
-        const defaultPhoneEmail = `user_${formattedPhone.replace('+', '')}@nexagen.com`;
-        try {
-          const phoneSnap = await get(ref(rtdb, `phone_index/${formattedPhone}`));
-          if (!phoneSnap.exists()) {
-            if (emailErr) {
-              emailErr.textContent = 'Phone number not registered. Include country code (e.g. +8801... or +1...).';
-              emailErr.classList.remove('hidden');
-            }
-            return;
-          }
-          const uid = String(phoneSnap.val());
-          const userSnap = await get(ref(rtdb, `users/${uid}`));
-          const userObj = userSnap.val() as UserProfile | null;
-          loginEmail =
-            userObj?.email && userObj.email.includes('@')
-              ? userObj.email.toLowerCase()
-              : defaultPhoneEmail;
-        } catch {
-          // Under hardened rules, an existing phone_index entry rejects unauthenticated reads with PERMISSION_DENIED
-          loginEmail = defaultPhoneEmail;
-        }
-      } else {
-        const usernameSnap = await get(ref(rtdb, `username_index/${identifier.toLowerCase()}`));
-        if (!usernameSnap.exists()) {
-          if (emailErr) {
-            emailErr.textContent = 'Username is not registered on the system.';
-            emailErr.classList.remove('hidden');
-          }
-          return;
-        }
-        const uid = String(usernameSnap.val());
-        const userSnap = await get(ref(rtdb, `users/${uid}`));
-        const userObj = userSnap.val() as UserProfile | null;
-        loginEmail =
-          userObj?.email && userObj.email.includes('@')
-            ? userObj.email.toLowerCase()
-            : `user_${(userObj?.phone || '').replace('+', '')}@nexagen.com`;
+    const resolved = await resolveLoginEmailFromIdentifier(identifier);
+    if (!resolved.ok) {
+      if (emailErr) {
+        emailErr.textContent = resolved.error;
+        emailErr.classList.remove('hidden');
       }
+      return;
     }
+    const loginEmail = resolved.loginEmail;
 
     // Optional server-side rate-limit pre-check
     try {
@@ -513,11 +545,12 @@ export async function handleAuthAction(): Promise<void> {
           passErr.classList.remove('hidden');
         }
       } else if (emailErr) {
-        emailErr.textContent = err instanceof Error ? err.message : 'Sign in failed.';
+        emailErr.textContent = formatFriendlyError(err, 'Server problem. Please try again later.');
         emailErr.classList.remove('hidden');
       }
     }
     } finally {
+      appState.isSigningUp = false;
       if (authBtn) {
         authBtn.disabled = false;
         authBtn.textContent = appState.isSignUpMode ? 'Complete Sign Up' : 'Sign In';
@@ -575,6 +608,14 @@ export async function checkUser(user: User): Promise<void> {
     const isAdminAccount = user.email === 'admin@nexgen.com';
     const targetUid = isAdminAccount ? 'nexgen_officials' : user.uid;
 
+    // Clear previous user's listeners & lock state when switching accounts
+    if (appState.myData?.uid && appState.myData.uid !== targetUid) {
+      appState.listeners.clearAll();
+      appState.isChatUnlocked = false;
+      appState.chatLockToken = null;
+      appState.currentChatWithId = null;
+    }
+
     // Instant 0ms cold launch when a slim cached profile is already available
     const cachedMe = readMeDisplayCache(targetUid);
     if (cachedMe) {
@@ -583,6 +624,10 @@ export async function checkUser(user: User): Promise<void> {
       void ensureBroadcastChatNode(cachedMe.uid);
       setupPresence(cachedMe.uid);
       initNotificationsListener(cachedMe.uid);
+      void apiFetch('/api/security-accounts', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'link' }),
+      }).catch(() => undefined);
       showMain();
 
       void Promise.all([
@@ -605,7 +650,11 @@ export async function checkUser(user: User): Promise<void> {
             ...cachedMe,
             ...(rawFresh as unknown as UserProfile),
             phone: pickImg(rawFresh.phone, rawFresh.phoneNumber, rawFresh.mobile, user.phoneNumber, cachedMe.phone),
-            email: pickImg(rawFresh.email, rawFresh.userEmail, user.email, cachedMe.email),
+            email:
+              getPublicEmail(rawFresh.email) ||
+              getPublicEmail(rawFresh.userEmail) ||
+              getPublicEmail(user.email) ||
+              getPublicEmail(cachedMe.email),
             pfp: sanitizeUrl(
               pickImg(
                 rawFresh.pfp,
@@ -680,7 +729,7 @@ export async function checkUser(user: User): Promise<void> {
       const profile = {
         ...(rawInit as unknown as UserProfile),
         phone: pickImg(rawInit.phone, rawInit.phoneNumber, rawInit.mobile, user.phoneNumber),
-        email: pickImg(rawInit.email, rawInit.userEmail, user.email),
+        email: getPublicEmail(rawInit.email) || getPublicEmail(rawInit.userEmail) || getPublicEmail(user.email),
         pfp: sanitizeUrl(
           pickImg(
             rawInit.pfp,
@@ -807,6 +856,10 @@ export async function checkUser(user: User): Promise<void> {
       setupPresence(profile.uid);
       initNotificationsListener(profile.uid);
       void registerActiveSession();
+      void apiFetch('/api/security-accounts', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'link' }),
+      }).catch(() => undefined);
       void apiFetch('/api/auth-login-check', {
         method: 'POST',
         body: JSON.stringify({ phase: 'success' }),
@@ -952,8 +1005,30 @@ export function showMain(): void {
   document.getElementById('screen-welcome')?.classList.add('hidden');
   document.getElementById('screen-auth')?.classList.add('hidden');
   document.getElementById('screen-main')?.classList.remove('hidden');
-  syncNavActiveIndicator(appState.currentTab);
 
+  // Always start fresh on Home with overlays closed
+  [
+    'chat-room',
+    'screen-other-profile',
+    'screen-group-chat',
+    'screen-create-post',
+    'screen-story-viewer',
+    'screen-notifications',
+    'screen-security-center',
+    'screen-settings-account',
+    'screen-settings-accounts',
+    'screen-settings-chatlock',
+    'screen-settings-2fa',
+    'screen-settings-privacy',
+    'screen-chat-bubble-themes',
+    'profile-accounts-popover',
+  ].forEach((id) => document.getElementById(id)?.classList.add('hidden'));
+  appState.currentChatWithId = null;
+
+  const homeTab = document.getElementById('tab-home');
+  if (homeTab) homeTab.scrollTop = 0;
+
+  syncNavActiveIndicator('home');
   applyMyProfileToShellUI(user);
   void switchTab('home');
   authHooks.onShowMain?.();

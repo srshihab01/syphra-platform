@@ -13,11 +13,12 @@ import {
   sanitizeCacheableImageUrl,
   writeCachedChatMessages,
 } from '../utils/appCache';
-import { uploadMediaFile } from '../utils/media';
+import { openSafeFilePicker, uploadMediaFile } from '../utils/media';
 import { requireOnline, runLockedAction } from '../utils/network';
 import {
   buildAvatarFallback,
   escapeHtml,
+  formatFriendlyError,
   formatLastSeenString,
   getRelativeTimeString,
   getVerifiedBadgeMarkup,
@@ -26,6 +27,8 @@ import {
 } from '../utils/sanitize';
 import { attachAutoGrowTextarea, autoGrowTextarea } from '../utils/textarea';
 import { getBubbleThemeCornerSvg, getSavedChatBubbleThemeId } from './bubbleThemes';
+import { closeChatAttachSheet, closeChatEmojiDrawer, recordSessionGalleryItem } from './chatComposer';
+import { applyChatRoomThemeToContainer, renderChatThemeSheetGrid } from './chatThemes';
 
 export interface ChatHooks {
   onOpenUserProfile?: (uid: string) => void;
@@ -873,21 +876,9 @@ export async function openChat(partnerUid: string, partnerName: string, partnerP
     }).catch(() => undefined);
   }
 
-  // Apply saved theme backdrop
+  // Apply saved room theme (27 illustrated presets or custom image/color)
   const savedBg = localStorage.getItem(`syphra_chat_theme_${appState.activeChatId}`);
-  if (msgContainer) {
-    if ((savedBg && savedBg.startsWith('data:')) || savedBg?.startsWith('http')) {
-      msgContainer.style.backgroundImage = `url('${savedBg}')`;
-      msgContainer.style.backgroundSize = 'cover';
-      msgContainer.style.backgroundColor = '';
-    } else if (savedBg) {
-      msgContainer.style.backgroundImage = '';
-      msgContainer.style.backgroundColor = savedBg;
-    } else {
-      msgContainer.style.backgroundImage = '';
-      msgContainer.style.backgroundColor = '';
-    }
-  }
+  applyChatRoomThemeToContainer(savedBg);
 
   if (isBroadcast) {
     if (statusEl) statusEl.textContent = 'official announcement channel';
@@ -994,6 +985,8 @@ export function closeChat(): void {
   activeChatSessionToken += 1;
   cancelActiveVoiceRecording();
   stopAllVoiceNotePlayback();
+  closeChatEmojiDrawer();
+  closeChatAttachSheet();
   document.getElementById('chat-room')?.classList.add('hidden');
   closeChatsDropdownMenus();
   toggleInChatSearch(false);
@@ -1413,8 +1406,101 @@ function renderMessageBubble(key: string, msg: ChatMessage, myUid: string): stri
     ? `<p class="text-[9px] uppercase tracking-wider opacity-75 font-bold mb-0.5"><i class="fas fa-share mr-1"></i>Forwarded</p>`
     : '';
 
+  // Rich Telegram-style attachments (sticker, gif, file, location, article, contact)
+  const formatFileBytes = (bytes?: number | null): string => {
+    if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return '';
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  };
+  const getExtBadgeBg = (ext: string): string => {
+    const e = ext.toLowerCase();
+    if (['mp4', 'mov', 'webm', 'mkv'].includes(e)) return 'bg-emerald-500';
+    if (e === 'pdf') return 'bg-red-500';
+    if (['apk', 'zip', 'rar'].includes(e)) return 'bg-blue-500';
+    if (['mp3', 'wav', 'm4a'].includes(e)) return 'bg-violet-500';
+    return 'bg-amber-500';
+  };
+
+  let richCardHtml = '';
+  let hideDefaultText = false;
+  let isBorderlessSticker = false;
+
+  if (!msg.isDeleted) {
+    if (msg.mediaType === 'sticker' && msg.stickerEmoji) {
+      isBorderlessSticker = true;
+      hideDefaultText = true;
+      richCardHtml = `<div class="text-[68px] leading-none py-1 select-none drop-shadow-md">${escapeHtml(msg.stickerEmoji)}</div>`;
+    } else if (msg.mediaType === 'gif') {
+      hideDefaultText = true;
+      richCardHtml = `
+        <div class="w-[180px] h-[112px] rounded-xl bg-gradient-to-br from-fuchsia-600 via-violet-600 to-blue-600 flex flex-col items-center justify-center gap-1.5 text-white shadow-inner mb-1">
+          <span class="text-4xl leading-none sy-gif-bounce">${escapeHtml(msg.stickerEmoji || '✨')}</span>
+          <span class="text-[11px] font-black tracking-wide uppercase">${escapeHtml(msg.gifLabel || msg.text || 'GIF')}</span>
+        </div>`;
+    } else if (msg.mediaType === 'file') {
+      hideDefaultText = true;
+      const ext = (msg.fileExt || (msg.fileName || '').split('.').pop() || 'file').slice(0, 4).toLowerCase();
+      const name = msg.fileName || msg.text || 'Document';
+      const sizeStr = formatFileBytes(msg.fileSize);
+      const hrefAttr = safeUrl ? `href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer"` : '';
+      const tagOpen = safeUrl ? `<a ${hrefAttr} onclick="event.stopPropagation()"` : '<div';
+      const tagClose = safeUrl ? '</a>' : '</div>';
+      richCardHtml = `
+        ${tagOpen} class="flex items-center gap-3 min-w-[205px] max-w-[250px] py-1">
+          <span class="w-11 h-11 rounded-xl ${getExtBadgeBg(ext)} text-white text-[10.5px] font-black uppercase flex items-center justify-center shrink-0 shadow-sm">${escapeHtml(ext)}</span>
+          <div class="min-w-0 flex-1">
+            <p class="text-[13px] font-bold truncate">${escapeHtml(name)}</p>
+            <p class="text-[10.5px] opacity-75 uppercase">${escapeHtml(ext)}${sizeStr ? ` • ${escapeHtml(sizeStr)}` : ''}</p>
+          </div>
+          ${safeUrl ? '<i class="fas fa-download text-xs opacity-75 shrink-0"></i>' : ''}
+        ${tagClose}`;
+    } else if (msg.mediaType === 'location' && typeof msg.locationLat === 'number' && typeof msg.locationLng === 'number') {
+      hideDefaultText = true;
+      const lat = msg.locationLat.toFixed(5);
+      const lng = msg.locationLng.toFixed(5);
+      const label = msg.locationLabel || msg.text || 'Location';
+      const mapsUrl = `https://www.google.com/maps?q=${encodeURIComponent(`${lat},${lng}`)}`;
+      richCardHtml = `
+        <a href="${mapsUrl}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()" class="block min-w-[205px] max-w-[245px] rounded-xl overflow-hidden bg-black/20 border border-white/10">
+          <div class="h-20 bg-gradient-to-br from-emerald-800/70 via-teal-900/70 to-slate-900 flex items-center justify-center relative">
+            <span class="w-9 h-9 rounded-full bg-rose-500 text-white flex items-center justify-center shadow-lg"><i class="fas fa-map-marker-alt text-sm"></i></span>
+          </div>
+          <div class="px-3 py-2">
+            <p class="text-[12.5px] font-extrabold truncate">${escapeHtml(label)}</p>
+            <p class="text-[10px] opacity-75 tabular-nums">${escapeHtml(lat)}, ${escapeHtml(lng)} • Open Maps</p>
+          </div>
+        </a>`;
+    } else if (msg.mediaType === 'article') {
+      hideDefaultText = true;
+      const artTitle = msg.articleTitle || msg.text || 'Article';
+      const artBody = msg.articleBody || '';
+      richCardHtml = `
+        <div class="min-w-[215px] max-w-[265px] space-y-1.5 py-0.5">
+          <div class="flex items-center gap-1.5 text-[9.5px] uppercase tracking-wider font-extrabold opacity-70">
+            <i class="far fa-newspaper"></i><span>Article</span>
+          </div>
+          <h4 class="font-serif text-[16px] font-bold leading-snug break-words">${escapeHtml(artTitle)}</h4>
+          ${artBody ? `<div class="h-[1px] bg-current opacity-15"></div><p class="text-[12.5px] leading-relaxed break-words whitespace-pre-wrap opacity-95">${linkifyText(artBody, { linkClass: isMe ? 'underline text-blue-100 break-all' : 'underline text-blue-400 break-all' })}</p>` : ''}
+        </div>`;
+    } else if (msg.mediaType === 'contact' && msg.contactUid) {
+      hideDefaultText = true;
+      const cName = msg.contactName || msg.text || 'Contact';
+      const cAvatar = sanitizeUrl(msg.contactPfp, buildAvatarFallback(cName));
+      richCardHtml = `
+        <div class="flex items-center gap-3 min-w-[205px] max-w-[245px] py-0.5">
+          <img src="${escapeHtml(cAvatar)}" alt="" class="w-10 h-10 rounded-full object-cover shrink-0 border border-white/15">
+          <div class="min-w-0 flex-1">
+            <p class="text-[13px] font-bold truncate">${escapeHtml(cName)}</p>
+            <p class="text-[10px] opacity-75">Syphra Contact</p>
+          </div>
+          <button type="button" onclick="event.stopPropagation(); viewUserProfile('${escapeHtml(msg.contactUid)}')" class="px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-[10.5px] font-bold shrink-0 transition">View</button>
+        </div>`;
+    }
+  }
+
   let mediaHtml = '';
-  if (!msg.isDeleted && safeUrl) {
+  if (!msg.isDeleted && safeUrl && !richCardHtml) {
     if (msg.mediaType === 'image') {
       mediaHtml = `<img src="${escapeHtml(safeUrl)}" alt="" loading="lazy" onclick="event.stopPropagation(); openChatMediaFullview('image','${escapeHtml(safeUrl)}')" class="rounded-xl max-w-[230px] max-h-[240px] object-cover mb-1 cursor-pointer">`;
     } else if (msg.mediaType === 'video') {
@@ -1468,7 +1554,8 @@ function renderMessageBubble(key: string, msg: ChatMessage, myUid: string): stri
     }
   }
 
-  const cleanText = msg.mediaType === 'audio' && msg.text?.trim() === 'Voice note' ? '' : msg.text;
+  const cleanText =
+    hideDefaultText || (msg.mediaType === 'audio' && msg.text?.trim() === 'Voice note') ? '' : msg.text;
   const linkClass = isMe
     ? 'underline underline-offset-2 text-blue-100 hover:text-white break-all'
     : 'text-blue-500 underline underline-offset-2 hover:text-blue-400 break-all';
@@ -1487,7 +1574,10 @@ function renderMessageBubble(key: string, msg: ChatMessage, myUid: string): stri
 
   const activeBubbleTheme = getSavedChatBubbleThemeId();
   const mascotSide: 'out' | 'in' = isMe ? 'out' : 'in';
-  const mascotSvg = getBubbleThemeCornerSvg(activeBubbleTheme, mascotSide);
+  const mascotSvg = isBorderlessSticker ? '' : getBubbleThemeCornerSvg(activeBubbleTheme, mascotSide);
+  const bubbleShellClass = isBorderlessSticker
+    ? 'relative max-w-[78%] px-1 py-0.5 cursor-pointer transition active:scale-[0.97]'
+    : `relative max-w-[78%] px-3.5 py-2 ${bubbleClass} shadow-sm cursor-pointer transition active:scale-[0.99]`;
 
   return `
     <div id="chat-msg-${escapeHtml(key)}" data-bubble-theme-row="1" class="flex flex-col ${alignClass} group sy-msg-enter">
@@ -1497,14 +1587,15 @@ function renderMessageBubble(key: string, msg: ChatMessage, myUid: string): stri
         data-chat-msg-sender="${escapeHtml(msg.sender)}"
         onclick="openMessageReactionPanel('${escapeHtml(key)}', '${escapeHtml(msg.sender)}')"
         ondblclick="quickHeartMessage('${escapeHtml(key)}')"
-        class="relative max-w-[78%] px-3.5 py-2 ${bubbleClass} shadow-sm cursor-pointer transition active:scale-[0.99]"
+        class="${bubbleShellClass}"
       >
-        <span data-chat-bubble-mascot-slot="${mascotSide}" class="pointer-events-none">${mascotSvg}</span>
+        ${isBorderlessSticker ? '' : `<span data-chat-bubble-mascot-slot="${mascotSide}" class="pointer-events-none">${mascotSvg}</span>`}
         ${forwardedHtml}
         ${replyHtml}
+        ${richCardHtml}
         ${mediaHtml}
         ${textHtml}
-        <p class="text-[9px] opacity-70 mt-1 text-right">${escapeHtml(timeStr)}</p>
+        <p class="text-[9px] ${isBorderlessSticker ? 'text-white/80 bg-black/40 inline-block px-1.5 py-0.5 rounded-full mt-0.5 float-right' : 'opacity-70 mt-1 text-right'}">${escapeHtml(timeStr)}</p>
       </div>
       ${reactionsBadge}
     </div>`;
@@ -1811,6 +1902,106 @@ export async function openReactionDetailsModal(msgKey: string): Promise<void> {
     .join('');
 }
 
+export async function sendRichChatMessage(
+  extra: Partial<ChatMessage> & { text: string },
+): Promise<void> {
+  if (!requireOnline()) return;
+  const activeId = appState.activeChatId;
+  const partnerId = appState.currentChatWithId;
+  const myData = appState.myData;
+  if (!activeId || !partnerId || !myData) return;
+
+  await runLockedAction(`chat:send:${activeId}`, async () => {
+    const isGroup = partnerId.startsWith('-');
+    const isBroadcast = partnerId === 'nexgen_broadcast';
+    const msgPath = isBroadcast
+      ? 'chats/nexgen_broadcast/messages'
+      : isGroup
+        ? `group_messages/${partnerId}`
+        : `chats/${activeId}/messages`;
+
+    const selfDestruct = localStorage.getItem('syphra_secure_destruct') === 'true';
+    const payload: ChatMessage = {
+      ...extra,
+      sender: myData.uid,
+      text: extra.text || '',
+      mediaUrl: extra.mediaUrl ?? null,
+      mediaType: extra.mediaType ?? null,
+      time: Date.now(),
+      status: 'sent',
+      replyTo: appState.replyingToMessage || null,
+      ...(selfDestruct ? { expiresAt: Date.now() + 24 * 60 * 60 * 1000 } : {}),
+    };
+
+    try {
+      await push(ref(rtdb, msgPath), payload);
+
+      const previewSummary =
+        extra.mediaType === 'sticker'
+          ? `${extra.stickerEmoji || ''} Sticker`.trim()
+          : extra.mediaType === 'gif'
+            ? `GIF: ${extra.gifLabel || extra.text || 'Animation'}`
+            : extra.mediaType === 'file'
+              ? `File: ${extra.fileName || extra.text || 'Document'}`
+              : extra.mediaType === 'location'
+                ? `Location: ${extra.locationLabel || extra.text || 'Pinned'}`
+                : extra.mediaType === 'article'
+                  ? `Article: ${extra.articleTitle || extra.text || 'Note'}`
+                  : extra.mediaType === 'contact'
+                    ? `Contact: ${extra.contactName || extra.text || 'User'}`
+                    : extra.text || 'Message';
+
+      if (!isBroadcast && !isGroup) {
+        await Promise.all([
+          update(ref(rtdb, `user_chats/${myData.uid}/${partnerId}`), {
+            name: appState.currentChatWithName,
+            pfp: appState.currentChatWithPfp,
+            lastMsg: previewSummary,
+            time: Date.now(),
+            unread: false,
+          }),
+          update(ref(rtdb, `user_chats/${partnerId}/${myData.uid}`), {
+            name: myData.name,
+            pfp: myData.pfp,
+            lastMsg: previewSummary,
+            time: Date.now(),
+            unread: true,
+          }),
+        ]);
+      } else if (isGroup) {
+        const grpSnap = await get(ref(rtdb, `groups/${partnerId}`));
+        if (grpSnap.exists()) {
+          const grp = grpSnap.val() as GroupRecord;
+          const members = Object.keys(grp.members || {});
+          const nowTs = Date.now();
+          const isGroupAdmin = grp.owner === myData.uid || Boolean(grp.admins?.[myData.uid]);
+          const updates: Record<string, unknown> = {};
+          if (isGroupAdmin) {
+            updates[`groups/${partnerId}/lastMsg`] = previewSummary;
+            updates[`groups/${partnerId}/time`] = nowTs;
+          }
+          members.forEach((mUid) => {
+            updates[`user_chats/${mUid}/${partnerId}`] = {
+              name: grp.name,
+              pfp: grp.pfp,
+              lastMsg: previewSummary,
+              time: nowTs,
+              unread: mUid !== myData.uid,
+            };
+          });
+          if (Object.keys(updates).length > 0) {
+            await update(ref(rtdb), updates);
+          }
+        }
+      }
+      clearReplyPreview();
+    } catch (err) {
+      console.warn('[RTDB denied] sendRichChatMessage:', err);
+      showToast('Unable to send message right now.', 'error');
+    }
+  });
+}
+
 export async function sendMessage(overrideMedia?: { url: string; type: 'image' | 'video' | 'audio'; caption?: string }): Promise<void> {
   if (!requireOnline()) return;
   const activeId = appState.activeChatId;
@@ -1968,32 +2159,22 @@ export async function toggleBlockUser(): Promise<void> {
 
 export function openChatThemeModal(): void {
   document.getElementById('chat-dropdown-menu')?.classList.add('hidden');
+  renderChatThemeSheetGrid(appState.activeChatId);
   openBottomSheet('sheet-chat-theme');
 }
 
 export function setChatTheme(colorOrUrl: string): void {
   if (!appState.activeChatId) return;
   localStorage.setItem(`syphra_chat_theme_${appState.activeChatId}`, colorOrUrl);
-  const msgContainer = document.getElementById('messages-container');
-  if (msgContainer) {
-    if (colorOrUrl.startsWith('#')) {
-      msgContainer.style.backgroundImage = '';
-      msgContainer.style.backgroundColor = colorOrUrl;
-    } else {
-      msgContainer.style.backgroundImage = `url('${colorOrUrl}')`;
-      msgContainer.style.backgroundSize = 'cover';
-    }
-  }
+  applyChatRoomThemeToContainer(colorOrUrl);
+  renderChatThemeSheetGrid(appState.activeChatId);
   closeBottomSheet('sheet-chat-theme');
   showToast('Chat theme updated', 'success');
 }
 
 export function triggerThemeGallery(): void {
   const input = document.getElementById('theme-gallery-input') as HTMLInputElement | null;
-  if (input) {
-    input.value = '';
-    input.click();
-  }
+  openSafeFilePicker(input);
 }
 
 let mediaModalCleanup: (() => void) | null = null;
@@ -2396,11 +2577,12 @@ export function setupChatInputAndMediaHandlers(): void {
           try {
             const kind = pendingChatMediaFile.type.startsWith('video/') ? 'video' : 'image';
             const res = await uploadMediaFile(pendingChatMediaFile, kind, { folder: 'syphra/chat' });
+            recordSessionGalleryItem(res.url, kind, pendingChatMediaFile.name);
             await sendMessage({ url: res.url, type: kind, caption: capInput?.value.trim() || '' });
             pendingChatMediaFile = null;
             closeBottomSheet('sheet-captured-preview');
           } catch (err) {
-            showToast(err instanceof Error ? err.message : 'Media upload failed.', 'error');
+            showToast(formatFriendlyError(err, 'Media upload failed. Please try again.'), 'error');
           } finally {
             overlay?.classList.add('hidden');
           }
@@ -2409,6 +2591,48 @@ export function setupChatInputAndMediaHandlers(): void {
     }
 
     openBottomSheet('sheet-captured-preview');
+  });
+
+  // Generic file picker (PDF, APK, ZIP, documents, uncompressed media)
+  const genericFileInput = document.getElementById('chat-generic-file-input') as HTMLInputElement | null;
+  genericFileInput?.addEventListener('change', async (ev) => {
+    const file = (ev.target as HTMLInputElement).files?.[0];
+    genericFileInput.value = '';
+    if (!file || !requireOnline()) return;
+    const ext = (file.name.split('.').pop() || 'file').slice(0, 6).toLowerCase();
+    const isMedia = file.type.startsWith('image/') || file.type.startsWith('video/');
+    const overlay = document.getElementById('upload-progress-overlay');
+    overlay?.classList.remove('hidden');
+    try {
+      const uploadKind = file.type.startsWith('video/')
+        ? 'video'
+        : file.type.startsWith('audio/')
+          ? 'audio'
+          : isMedia
+            ? 'image'
+            : 'image';
+      let uploadedUrl = '';
+      if (isMedia || file.type.startsWith('audio/')) {
+        const res = await uploadMediaFile(file, uploadKind, { folder: 'syphra/chat' });
+        uploadedUrl = res.url;
+        if (isMedia) {
+          recordSessionGalleryItem(res.url, file.type.startsWith('video/') ? 'video' : 'image', file.name);
+        }
+      }
+      await sendRichChatMessage({
+        text: file.name,
+        mediaUrl: uploadedUrl || null,
+        mediaType: 'file',
+        fileName: file.name,
+        fileSize: file.size,
+        fileExt: ext,
+      });
+      showToast('File sent!', 'success');
+    } catch (err) {
+      showToast(formatFriendlyError(err, 'File upload failed. Please try again.'), 'error');
+    } finally {
+      overlay?.classList.add('hidden');
+    }
   });
 
   // Theme gallery picker
@@ -2518,7 +2742,7 @@ export function setupChatInputAndMediaHandlers(): void {
             });
             await sendMessage({ url: uploaded.url, type: 'audio', caption: '' });
           } catch (err) {
-            showToast(err instanceof Error ? err.message : 'Failed to upload voice note.', 'error');
+            showToast(formatFriendlyError(err, 'Failed to upload voice note.'), 'error');
           }
         };
 

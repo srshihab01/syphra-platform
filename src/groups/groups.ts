@@ -7,9 +7,16 @@ import { pushAppNotification } from '../notifications/notifications';
 import { extractModerationFrames, scheduleThreePassSafetyCheck } from '../moderation/safetyGuard';
 import { getCachedUserProfile } from '../posts/posts';
 import type { ChatMessage, GroupRecord, UserProfile } from '../types/models';
-import { uploadMediaFile } from '../utils/media';
+import { openSafeFilePicker, uploadMediaFile } from '../utils/media';
 import { requireOnline, runLockedAction } from '../utils/network';
-import { buildAvatarFallback, escapeHtml, getVerifiedBadgeMarkup, linkifyText, sanitizeUrl } from '../utils/sanitize';
+import {
+  buildAvatarFallback,
+  escapeHtml,
+  formatFriendlyError,
+  getVerifiedBadgeMarkup,
+  linkifyText,
+  sanitizeUrl,
+} from '../utils/sanitize';
 
 let groupProfileToken = 0;
 let groupListToken = 0;
@@ -45,7 +52,7 @@ export async function verifyGroupAuthority(
   const myUid = appState.myData?.uid;
   if (!myUid || !groupId) return null;
   if (!rtdb) {
-    showToast('Database connection unavailable.', 'error');
+    showToast('Server problem. Please try again later.', 'error');
     return null;
   }
   const snap = await get(ref(rtdb, `groups/${groupId}`));
@@ -183,6 +190,7 @@ export function openGroupProfile(groupId: string): void {
 
   if (!rtdb) return;
 
+  let mediaRequestedForToken = false;
   const unsub = onValue(ref(rtdb, `groups/${groupId}`), async (snap) => {
     if (token !== groupProfileToken || !snap.exists()) return;
     const grp = { id: groupId, ...(snap.val() as Omit<GroupRecord, 'id'>) };
@@ -197,13 +205,27 @@ export function openGroupProfile(groupId: string): void {
     if (adminsEl) adminsEl.textContent = String(grp.admins ? Object.keys(grp.admins).length : 0);
     applyGroupProfileRoleVisibility(grp, myUid);
 
+    if (!mediaRequestedForToken) {
+      mediaRequestedForToken = true;
+      const isMember = Boolean(grp.owner === myUid || grp.members?.[myUid] || grp.admins?.[myUid]);
+      if (isMember) {
+        void loadGroupMediaGrids(groupId, token);
+      } else {
+        if (photosGrid) {
+          photosGrid.innerHTML = `<p class="col-span-3 text-center text-xs text-slate-400 py-8">Only group members can view shared photos.</p>`;
+        }
+        if (videosGrid) {
+          videosGrid.innerHTML = `<p class="col-span-3 text-center text-xs text-slate-400 py-8">Only group members can view shared videos.</p>`;
+        }
+      }
+    }
+
     const owner = await getCachedUserProfile(grp.owner);
     if (token !== groupProfileToken) return;
     if (ownerEl) ownerEl.textContent = `Owner: ${owner?.name || 'Group Creator'}`;
   });
 
   appState.listeners.register('group:profile', unsub);
-  void loadGroupMediaGrids(groupId, token);
 }
 
 async function loadGroupMediaGrids(groupId: string, expectedToken: number): Promise<void> {
@@ -211,7 +233,21 @@ async function loadGroupMediaGrids(groupId: string, expectedToken: number): Prom
   const videosGrid = document.getElementById('gp-videos-grid');
   if (!photosGrid || !videosGrid || !rtdb) return;
 
-  const snap = await get(ref(rtdb, `group_messages/${groupId}`));
+  let snap;
+  try {
+    snap = await get(ref(rtdb, `group_messages/${groupId}`));
+  } catch (err) {
+    if (expectedToken !== groupProfileToken) return;
+    const raw = String((err as { code?: string; message?: string })?.code || (err instanceof Error ? err.message : '')).toLowerCase();
+    const isPermDenied = raw.includes('permission') || raw.includes('denied');
+    const msg = isPermDenied
+      ? 'Only group members can view shared media.'
+      : 'Shared media is unavailable right now.';
+    photosGrid.innerHTML = `<p class="col-span-3 text-center text-xs text-slate-400 py-8">${escapeHtml(msg)}</p>`;
+    videosGrid.innerHTML = `<p class="col-span-3 text-center text-xs text-slate-400 py-8">${escapeHtml(msg)}</p>`;
+    return;
+  }
+
   if (expectedToken !== groupProfileToken) return;
   if (!snap.exists()) {
     photosGrid.innerHTML = `<p class="col-span-3 text-center text-xs text-slate-400 py-8">No shared photos yet.</p>`;
@@ -756,17 +792,11 @@ export async function toggleGroupSecureOnServer(): Promise<void> {
   });
 }
 
-export async function triggerGroupPfpUpload(): Promise<void> {
+export function triggerGroupPfpUpload(): void {
   const groupId = appState.activeGroupId;
   if (!groupId || !requireOnline()) return;
-  const grp = await verifyGroupAuthority(groupId, 'admin');
-  if (!grp) return;
-
   const input = document.getElementById('group-pfp-file-input') as HTMLInputElement | null;
-  if (input) {
-    input.value = '';
-    input.click();
-  }
+  openSafeFilePicker(input);
 }
 
 export async function syncGroupAvatarEverywhere(
@@ -852,7 +882,7 @@ export function setupGroupPfpHandler(): void {
           },
         });
       } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Group upload failed.', 'error');
+        showToast(formatFriendlyError(err, 'Group upload failed. Please try again.'), 'error');
       }
     });
   });

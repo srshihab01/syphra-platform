@@ -171,8 +171,8 @@
     "group_messages": {
       "$groupId": {
         ".indexOn": ["time"],
-        ".read": "auth != null && root.child('groups/' + $groupId + '/members/' + auth.uid).exists()",
-        ".write": "auth != null && root.child('groups/' + $groupId + '/members/' + auth.uid).exists()"
+        ".read": "auth != null && (root.child('groups/' + $groupId + '/members/' + auth.uid).exists() || root.child('groups/' + $groupId + '/owner').val() === auth.uid || root.child('groups/' + $groupId + '/admins/' + auth.uid).val() === true)",
+        ".write": "auth != null && (root.child('groups/' + $groupId + '/members/' + auth.uid).exists() || root.child('groups/' + $groupId + '/owner').val() === auth.uid || root.child('groups/' + $groupId + '/admins/' + auth.uid).val() === true)"
       }
     },
 
@@ -271,6 +271,13 @@
         "$notifId": {
           ".write": "auth != null && (auth.uid == $uid || (!data.exists() && newData.child('actorUid').val() === auth.uid && newData.child('recipientUid').val() === $uid))"
         }
+      }
+    },
+
+    "user_security": {
+      "$uid": {
+        ".read": "auth != null && auth.uid == $uid",
+        ".write": "auth != null && auth.uid == $uid"
       }
     }
   }

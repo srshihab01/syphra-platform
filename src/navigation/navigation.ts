@@ -1,5 +1,7 @@
 import { appState } from '../app/state';
 import { closeBottomSheet, getTopBottomSheetId, isAnyBottomSheetOpen } from '../components/bottomSheet';
+import { openConfirmSheet } from '../components/confirmModal';
+import { showToast } from '../components/toast';
 import { SETTINGS_SUBPAGE_IDS } from '../settings/settings';
 import type { MainTab, SubPage } from '../types/models';
 import { buildAvatarFallback, getVerifiedBadgeMarkup, sanitizeUrl } from '../utils/sanitize';
@@ -172,9 +174,14 @@ export function closeAllSubPages(): void {
 export async function switchTab(tab: MainTab): Promise<void> {
   if (tab === 'chats' && navHooks.onRequireChatUnlock) {
     let unlocked = false;
-    await navHooks.onRequireChatUnlock(() => {
+    try {
+      await navHooks.onRequireChatUnlock(() => {
+        unlocked = true;
+      });
+    } catch (err) {
+      console.warn('onRequireChatUnlock failed, opening Inbox safely:', err);
       unlocked = true;
-    });
+    }
     if (!unlocked) return;
   }
 
@@ -215,6 +222,7 @@ export async function switchTab(tab: MainTab): Promise<void> {
   }
 
   appState.currentTab = tab;
+  document.body.classList.toggle('is-reels-active', tab === 'reels');
   setBottomNavScrollHidden(false);
   updateFloatingNavActiveState(tab);
 
@@ -421,7 +429,16 @@ export function setupNavigationInteractions(): void {
     // ignore history restriction
   }
 
+  let lastRootBackAt = 0;
+
   window.addEventListener('popstate', () => {
+    const popover = document.getElementById('profile-accounts-popover');
+    if (popover && !popover.classList.contains('hidden')) {
+      popover.classList.add('hidden');
+      window.history.pushState({ syphraRoot: true }, '');
+      return;
+    }
+
     if (appState.isDrawerOpen) {
       closeDrawer();
       window.history.pushState({ syphraRoot: true }, '');
@@ -433,6 +450,16 @@ export function setupNavigationInteractions(): void {
       closeBottomSheet(topSheet);
       window.history.pushState({ syphraRoot: true }, '');
       return;
+    }
+
+    const mediaModals = ['modal-chat-media-fullview', 'modal-avatar-crop', 'modal-cover-crop'];
+    for (const modalId of mediaModals) {
+      const m = document.getElementById(modalId);
+      if (m && !m.classList.contains('hidden')) {
+        m.classList.add('hidden');
+        window.history.pushState({ syphraRoot: true }, '');
+        return;
+      }
     }
 
     if (!document.getElementById('modal-story-creator')?.classList.contains('hidden')) {
@@ -472,6 +499,8 @@ export function setupNavigationInteractions(): void {
       'screen-report',
       'screen-info-page',
       'screen-security-center',
+      'screen-chat-bubble-themes',
+      'screen-settings-accounts',
       ...SETTINGS_SUBPAGE_IDS,
       'modal-user-profile',
       'modal-group-profile',
@@ -488,8 +517,43 @@ export function setupNavigationInteractions(): void {
     }
 
     if (appState.currentTab !== 'home') {
+      lastRootBackAt = 0;
       void switchTab('home');
+      window.history.pushState({ syphraRoot: true }, '');
+      return;
     }
+
+    // Double-back exit confirmation when already on Home root
+    const now = Date.now();
+    if (now - lastRootBackAt < 2200) {
+      lastRootBackAt = 0;
+      window.history.pushState({ syphraRoot: true }, '');
+      void openConfirmSheet({
+        title: 'Exit Syphra?',
+        message: 'Are you sure you want to close the app?',
+        confirmLabel: 'Exit',
+        danger: true,
+      }).then((confirmed) => {
+        if (!confirmed) return;
+        const win = window as unknown as {
+          Android?: { exitApp?: () => void };
+          AndroidInterface?: { exitApp?: () => void };
+          SyphraApp?: { exitApp?: () => void };
+          Capacitor?: { Plugins?: { App?: { exitApp?: () => void } } };
+        };
+        const nav = navigator as unknown as { app?: { exitApp?: () => void } };
+        if (win.Android?.exitApp) win.Android.exitApp();
+        else if (win.AndroidInterface?.exitApp) win.AndroidInterface.exitApp();
+        else if (win.SyphraApp?.exitApp) win.SyphraApp.exitApp();
+        else if (win.Capacitor?.Plugins?.App?.exitApp) win.Capacitor.Plugins.App.exitApp();
+        else if (nav.app?.exitApp) nav.app.exitApp();
+        else window.close();
+      });
+      return;
+    }
+
+    lastRootBackAt = now;
+    showToast('Press back again to exit', 'info', { durationMs: 2200 });
     window.history.pushState({ syphraRoot: true }, '');
   });
 

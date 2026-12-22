@@ -148,11 +148,12 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
     expect(document.getElementById('screen-admin-panel')).toBeNull();
   });
 
-  it('renders Chat Lock setup with regular password inputs (no maxlength, no PIN numeric restriction)', () => {
-    const setupSheet = document.getElementById('sheet-chat-lock-setup');
+  it('renders Chat Lock setup as full sub-page with regular password inputs (no maxlength, no PIN numeric restriction)', () => {
+    const setupPage = document.getElementById('screen-settings-chatlock');
     const passInput = document.getElementById('setup-chatlock-pass') as HTMLInputElement | null;
     const confirmInput = document.getElementById('setup-chatlock-conf') as HTMLInputElement | null;
-    expect(setupSheet).not.toBeNull();
+    expect(setupPage).not.toBeNull();
+    expect(document.getElementById('screen-settings-2fa')).not.toBeNull();
     expect(passInput?.type).toBe('password');
     expect(confirmInput?.type).toBe('password');
     expect(passInput?.hasAttribute('maxlength')).toBe(false);
@@ -634,11 +635,11 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
     await switchTab('chats');
     expect(document.body.classList.contains('scroll-hide-nav')).toBe(false);
 
-    // Reels tab adapts to active theme tokens (not hardcoded bg-black / text-white)
+    // Reels tab is always dark theme regardless of Light/Dark preference
     const reelsTab = document.getElementById('tab-reels');
-    expect(reelsTab?.className).toContain('bg-[var(--sy-bg)]');
-    expect(reelsTab?.className).toContain('text-[var(--sy-text)]');
-    expect(reelsTab?.className).not.toContain('bg-black');
+    expect(reelsTab?.className).toContain('bg-black');
+    expect(reelsTab?.className).toContain('text-white');
+    expect(reelsTab?.getAttribute('data-reels-dark')).toBe('true');
 
     // Outer Settings rows omit Standard/On/Protected/Daylight labels while sub-pages keep them
     expect(document.getElementById('settings-sub-verified')).toBeNull();
@@ -2388,7 +2389,7 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
     expect(postsSrc).toContain('fa-globe-americas');
     expect(postsSrc).not.toContain('formatPostVisibilityLabel(item.visibility)');
 
-    // 3. Strict story visibility filter (self + contacts + followed, never strangers or blocked)
+    // 3. Strict story visibility filter for Home/Chats bar (self + chat-list contacts ONLY, never followers-only, strangers, or blocked)
     const contacts = new Set(['contact_1']);
     const following = new Set(['follow_1']);
     const blocked = new Set(['blocked_1']);
@@ -2418,7 +2419,7 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
         followingUidSet: following,
         blockedUidSet: blocked,
       }),
-    ).toBe(true);
+    ).toBe(false);
     expect(
       isAllowedStoryOwner({
         ownerUid: 'stranger_99',
@@ -2616,9 +2617,9 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
       setReelsQueueForTest([reelPost]);
       appendNextReelsBatch(4);
 
-      // Theme-adaptive Reels container (never hardcoded bg-black in Light Theme)
-      expect(reelsContainer.className).toContain('bg-[var(--sy-bg)]');
-      expect(reelsContainer.className).not.toContain('bg-black');
+      // Always-dark Reels container and slide
+      expect(reelsContainer.className).toContain('bg-black');
+      expect(reelsContainer.className).toContain('text-white');
 
       // NO mute/unmute button in Reels UI
       expect(document.getElementById('reels-top-mute-btn')).toBeNull();
@@ -2628,7 +2629,7 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
       expect(slide).not.toBeNull();
       expect(slide?.className).toContain('w-full');
       expect(slide?.className).toContain('h-full');
-      expect(slide?.className).toContain('bg-[var(--sy-bg)]');
+      expect(slide?.className).toContain('bg-black');
       expect(slide?.className).not.toContain('rounded-3xl');
 
       // No expensive backdrop-blur on Reel action buttons
@@ -3025,7 +3026,7 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
     expect(templateSrc).toContain('longer than 10 seconds');
     expect(templateSrc).toContain('id="sheet-create-post-tool"');
     expect(templateSrc).toContain('id="auth-phone-row"');
-    expect(templateSrc).toContain('id="auth-phone-hint" class="text-[11px] text-red-500 hidden font-semibold pl-1"></p>');
+    expect(templateSrc).not.toContain('id="auth-phone-hint"');
 
     const authSrc = readFileSync('src/auth/auth.ts', 'utf8');
     expect(authSrc).toContain('auth/email-already-in-use');
@@ -3407,7 +3408,8 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
     expect(reelsSrc).not.toContain('data-reel-views=');
     expect(profileSrc).toContain('sy-keep-white');
     expect(profileSrc).toContain('data-prof-views=');
-    expect(postsSrc).toContain('data-feed-views=');
+    expect(postsSrc).not.toContain('data-feed-views=');
+    expect(postsSrc).toContain('recordPostView');
 
     // 6. Multi-account switcher (max 3 accounts, no plaintext passwords persisted)
     expect(MAX_SAVED_ACCOUNTS).toBe(3);
@@ -3496,7 +3498,7 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
     const groupsSrc = readFileSync('src/groups/groups.ts', 'utf8');
     expect(groupsSrc).toContain('if (grp.owner !== myUid) return null;');
     const settingsSrc = readFileSync('src/settings/settings.ts', 'utf8');
-    expect(settingsSrc).toContain('auth?.currentUser?.email');
+    expect(settingsSrc).toContain('getPublicEmail');
     expect(settingsSrc).toContain('auth?.currentUser?.phoneNumber');
 
     // 4. Optimistic persistent view counts
@@ -3504,11 +3506,13 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
     expect(getEffectivePostViewCount('author_other_p_reel_test', 0)).toBe(1);
     expect(getEffectivePostViewCount('author_other_p_reel_test', 12)).toBe(12);
 
-    // 5. Reels 2-line caption See more / See less & BottomSheet auto-resume
+    // 5. Reels 1-line inline ... more / less caption toggle & BottomSheet auto-resume
     const reelsSrc = readFileSync('src/reels/reels.ts', 'utf8');
     expect(reelsSrc).toContain('data-reel-see-more');
-    expect(reelsSrc).toContain('line-clamp-2');
-    expect(reelsSrc).toContain('See less');
+    expect(reelsSrc).toContain('... more');
+    expect(reelsSrc).toContain("reelSeeMoreBtn.textContent = ' less'");
+    expect(reelsSrc).toContain('data-reel-author-audio');
+    expect(reelsSrc).toContain("getVerifiedBadgeMarkup(14, 'white')");
     const bottomSheetSrc = readFileSync('src/components/bottomSheet.ts', 'utf8');
     expect(bottomSheetSrc).toContain('resumeActiveReelIfVisible');
 
@@ -3551,5 +3555,165 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
     const postsSrc = readFileSync('src/posts/posts.ts', 'utf8');
     expect(postsSrc).toContain('homeFeedSessionSeed = Math.random()');
     expect(postsSrc).toContain('parseCandidatePosts(rawResult.data, 120)');
+  });
+
+  it('hides synthetic internal auth emails, maps raw database/auth errors to friendly copy, raises Reels progress bar, clamps inline See more, shows @username under account names, and removes Share-row view pill', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { formatFriendlyError, getPublicEmail, isSyntheticAuthEmail } = await import('../src/utils/sanitize');
+    const {
+      registerCurrentAccountInSwitcher,
+      renderSavedAccountsList,
+      SAVED_ACCOUNTS_STORAGE_KEY,
+    } = await import('../src/auth/accounts');
+
+    // 1. Synthetic auth email filtering
+    expect(isSyntheticAuthEmail('user_8801700000000@nexagen.com')).toBe(true);
+    expect(isSyntheticAuthEmail('user_12345@example.com')).toBe(true);
+    expect(isSyntheticAuthEmail('real.user@gmail.com')).toBe(false);
+    expect(getPublicEmail('user_8801700000000@nexagen.com')).toBe('');
+    expect(getPublicEmail('real.user@gmail.com')).toBe('real.user@gmail.com');
+
+    // 2. Friendly error mapping
+    expect(formatFriendlyError({ code: 'auth/wrong-password', message: 'Firebase: Error (auth/wrong-password).' }))
+      .toBe('Incorrect password or login details. Please try again.');
+    expect(formatFriendlyError(new Error('PERMISSION_DENIED: Permission denied at /posts')))
+      .toBe('Server problem. Please try again later.');
+    expect(formatFriendlyError(new Error('Database unavailable')))
+      .toBe('Server problem. Please try again later.');
+    expect(formatFriendlyError(new Error('Connection timed out')))
+      .toBe('Connection is slow. Please try again.');
+
+    // 3. Raised Reels progress bar & inline 1-line ... more threshold + blue/white verified badge
+    const css = readFileSync('src/styles/syphra.css', 'utf8');
+    expect(css).toContain('bottom: calc(68px + env(safe-area-inset-bottom));');
+    const reelsSrc = readFileSync('src/reels/reels.ts', 'utf8');
+    expect(reelsSrc).toContain('rawCaption.length > 42');
+    expect(reelsSrc).toContain('... more');
+    const postsSrc = readFileSync('src/posts/posts.ts', 'utf8');
+    expect(postsSrc).toContain('... see more');
+    const { getVerifiedBadgeMarkup } = await import('../src/utils/sanitize');
+    expect(getVerifiedBadgeMarkup(14, 'blue')).toContain('#0866ff');
+    expect(getVerifiedBadgeMarkup(14, 'white')).toContain('#ffffff');
+    const { POST_FEELING_OPTIONS } = await import('../src/posts/postCreatorConfig');
+    expect(POST_FEELING_OPTIONS.some((f) => f.label === 'Sad')).toBe(true);
+    expect(POST_FEELING_OPTIONS.some((f) => f.label === 'Emotional')).toBe(true);
+    expect(document.getElementById('screen-settings-account')?.textContent || '').not.toContain('Everyone can see your bio');
+
+    // 4. Saved accounts show mobile number under display name and never expose synthetic email
+    localStorage.removeItem(SAVED_ACCOUNTS_STORAGE_KEY);
+    registerCurrentAccountInSwitcher({
+      uid: 'phone_acc_1',
+      name: 'Phone User',
+      username: 'phone_handle',
+      email: 'user_8801711111111@nexagen.com',
+      phone: '+8801711111111',
+      bio: '',
+      pfp: '',
+      joined: Date.now(),
+    });
+    renderSavedAccountsList();
+    const listText = document.getElementById('saved-accounts-list')?.textContent || '';
+    expect(listText).toContain('+8801711111111');
+    expect(listText).not.toContain('@phone_handle');
+    expect(listText).not.toContain('nexagen.com');
+  });
+
+  it('removes inline signup phone error, supports username/email/phone & passwordless switch, PBKDF2 fallback, Syphra App device label, safe gallery picker, double-back exit, and avatar none rejection', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { normalizeLoginPhoneCandidates } = await import('../src/auth/auth');
+    const { sanitizeCacheableImageUrl } = await import('../src/utils/appCache');
+
+    // 1. Template checks: no #auth-phone-hint, sr-only file inputs, type="text" Add Account input
+    const templateSrc = readFileSync('src/app/template.ts', 'utf8');
+    expect(templateSrc).not.toContain('id="auth-phone-hint"');
+    expect(templateSrc).toContain('id="pfp-file-input" accept="image/*" class="sr-only"');
+    expect(templateSrc).toContain('id="add-account-email" type="text" autocomplete="username" placeholder="Email, username, or phone number"');
+
+    // 2. BD 10-digit phone normalization maps 17xxxxxxxx to +88017xxxxxxxx first
+    const bd10 = normalizeLoginPhoneCandidates('1712345678');
+    expect(bd10[0]).toBe('+8801712345678');
+    expect(normalizeLoginPhoneCandidates('01834566397')[0]).toBe('+8801834566397');
+    expect(normalizeLoginPhoneCandidates('008801712345678')[0]).toBe('+8801712345678');
+
+    // 3. Literal none/null/undefined rejected by avatar cache sanitizer
+    expect(sanitizeCacheableImageUrl('none')).toBe('');
+    expect(sanitizeCacheableImageUrl('null')).toBe('');
+    expect(sanitizeCacheableImageUrl('undefined')).toBe('');
+    expect(sanitizeCacheableImageUrl('https://res.cloudinary.com/demo/image/upload/v1/a.jpg')).toContain('res.cloudinary.com');
+
+    // 4. PBKDF2 fallback + Syphra App WebView detection present in security.ts
+    const securitySrc = readFileSync('src/security/security.ts', 'utf8');
+    expect(securitySrc).toContain('hashSecretClient');
+    expect(securitySrc).toContain('user_security/');
+    expect(securitySrc).toContain("return 'Syphra App';");
+
+    // 5. Passwordless switch endpoint uses HttpOnly Secure SameSite=None Partitioned cookie
+    const accountsApiSrc = readFileSync('netlify/functions/security-accounts.ts', 'utf8');
+    expect(accountsApiSrc).toContain('HttpOnly');
+    expect(accountsApiSrc).toContain('SameSite=None');
+    expect(accountsApiSrc).toContain('Partitioned');
+    expect(accountsApiSrc).toContain('createCustomToken');
+
+    // 6. Hardware back button double-back exit confirmation present in navigation.ts
+    const navSrc = readFileSync('src/navigation/navigation.ts', 'utf8');
+    expect(navSrc).toContain('Press back again to exit');
+    expect(navSrc).toContain('Exit Syphra?');
+
+    // 7. Groups picker opens synchronously with openSafeFilePicker (no await before click)
+    const groupsSrc = readFileSync('src/groups/groups.ts', 'utf8');
+    expect(groupsSrc).toContain('export function triggerGroupPfpUpload(): void');
+    expect(groupsSrc).toContain('openSafeFilePicker(input)');
+
+    // 8. Global avatar error handler & reopen-on-Home reset present in bootstrap.ts
+    const bootstrapSrc = readFileSync('src/app/bootstrap.ts', 'utf8');
+    expect(bootstrapSrc).toContain('avatarFallbackApplied');
+    expect(bootstrapSrc).toContain('resetAppToFreshHome');
+    expect(bootstrapSrc).toContain('wasFilePickerRecentlyOpened');
+  });
+
+  it('provides 27 chat themes, Telegram composer/emoji/attach sheet without premium icons, and profile story ring hydration', async () => {
+    const { readFileSync } = await import('node:fs');
+    const html = renderAppShellHtml();
+    const themesSrc = readFileSync('src/chat/chatThemes.ts', 'utf8');
+    const themeCardMatches = themesSrc.match(/id:\s*'/g) || [];
+    expect(themeCardMatches.length).toBe(27);
+    expect(themesSrc).toContain('Upload an image');
+
+    // Bottom sheet theme picker has 3-column grid and no Quick reaction / Word effects tabs
+    const themeSheetIdx = html.indexOf('id="sheet-chat-theme"');
+    const themeSheetEnd = html.indexOf('id="sheet-chat-attach"');
+    expect(themeSheetIdx).toBeGreaterThan(-1);
+    expect(themeSheetEnd).toBeGreaterThan(themeSheetIdx);
+    const themeSheetHtml = html.slice(themeSheetIdx, themeSheetEnd);
+    expect(themeSheetHtml).toContain('id="chat-theme-sheet-grid"');
+    expect(themeSheetHtml).toContain('grid-cols-3');
+    expect(themeSheetHtml).not.toContain('Quick reaction');
+    expect(themeSheetHtml).not.toContain('Word effects');
+
+    // Telegram input bar & Emoji/GIFs/Stickers drawer (no lock/star icons)
+    expect(html).toContain('id="btn-chat-emoji"');
+    expect(html).toContain('id="btn-chat-attach"');
+    expect(html).toContain('placeholder="Message"');
+    expect(html).toContain('id="chat-emoji-drawer"');
+    expect(html).toContain('data-emoji-drawer-tab="emoji"');
+    expect(html).toContain('data-emoji-drawer-tab="gifs"');
+    expect(html).toContain('data-emoji-drawer-tab="stickers"');
+
+    // Attach sheet has 5 tabs (Gallery, File, Location, Article, Contact) with no lock/star/AI buttons
+    const attachEnd = html.indexOf('id="sheet-challenge-password"');
+    const attachHtml = html.slice(themeSheetEnd, attachEnd);
+    expect(attachHtml).toContain('data-attach-nav="gallery"');
+    expect(attachHtml).toContain('data-attach-nav="file"');
+    expect(attachHtml).toContain('data-attach-nav="location"');
+    expect(attachHtml).toContain('data-attach-nav="article"');
+    expect(attachHtml).toContain('data-attach-nav="contact"');
+    expect(attachHtml).toContain('id="chat-gallery-expanded-header"');
+    expect(attachHtml).not.toContain('fa-lock');
+    expect(attachHtml).not.toContain('fa-star');
+    expect(attachHtml).not.toContain('>Ai<');
+
+    // Profile story ring hydrates directly from RTDB for non-chat-list users
+    const profileSrc = readFileSync('src/profile/profile.ts', 'utf8');
+    expect(profileSrc).toContain('hydrateProfileStoryRing');
   });
 });

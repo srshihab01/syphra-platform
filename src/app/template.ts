@@ -81,16 +81,17 @@ export function renderAppShellHtml(): string {
     </div>
   </div>
 
-  <!-- Hidden File Inputs -->
-  <input type="file" id="pfp-file-input" accept="image/*" class="hidden">
-  <input type="file" id="cover-file-input" accept="image/*" class="hidden">
-  <input type="file" id="post-file-input" accept="image/*,video/*" class="hidden">
-  <input type="file" id="story-file-input" accept="image/*,video/*" class="hidden">
-  <input type="file" id="story-music-input" accept="audio/*" class="hidden">
-  <input type="file" id="chat-file-input" accept="image/*,video/*" class="hidden">
-  <input type="file" id="theme-gallery-input" accept="image/*" class="hidden">
-  <input type="file" id="thumbnail-file-input" accept="image/*" class="hidden">
-  <input type="file" id="group-pfp-file-input" accept="image/*" class="hidden">
+  <!-- Hidden File Inputs (sr-only keeps click activation reliable on Android WebView) -->
+  <input type="file" id="pfp-file-input" accept="image/*" class="sr-only" tabindex="-1">
+  <input type="file" id="cover-file-input" accept="image/*" class="sr-only" tabindex="-1">
+  <input type="file" id="post-file-input" accept="image/*,video/*" class="sr-only" tabindex="-1">
+  <input type="file" id="story-file-input" accept="image/*,video/*" class="sr-only" tabindex="-1">
+  <input type="file" id="story-music-input" accept="audio/*" class="sr-only" tabindex="-1">
+  <input type="file" id="chat-file-input" accept="image/*,video/*" class="sr-only" tabindex="-1">
+  <input type="file" id="chat-generic-file-input" accept="*/*" class="sr-only" tabindex="-1">
+  <input type="file" id="theme-gallery-input" accept="image/*" class="sr-only" tabindex="-1">
+  <input type="file" id="thumbnail-file-input" accept="image/*" class="sr-only" tabindex="-1">
+  <input type="file" id="group-pfp-file-input" accept="image/*" class="sr-only" tabindex="-1">
 
   <!-- LOADER SCREEN -->
   <div id="screen-loading" class="fixed inset-0 z-[100] bg-[var(--sy-bg)] flex flex-col items-center justify-center text-[var(--sy-text)] transition-opacity duration-300 px-6">
@@ -156,7 +157,6 @@ export function renderAppShellHtml(): string {
             <div class="h-5 w-[1px] bg-[var(--sy-border)]"></div>
             <input id="auth-phone" type="tel" inputmode="tel" autocomplete="tel-national" oninput="handleSignupPhoneInput()" placeholder="01712345678" class="flex-1 bg-transparent p-3.5 outline-none text-sm font-semibold">
           </div>
-          <p id="auth-phone-hint" class="text-[11px] text-red-500 hidden font-semibold pl-1"></p>
           <p id="auth-error-signup" class="text-red-500 text-[11px] hidden font-semibold pl-1">Invalid signup details.</p>
         </div>
 
@@ -333,8 +333,8 @@ export function renderAppShellHtml(): string {
         <div id="chats-list" class="flex-1 overflow-y-auto divide-y divide-[var(--sy-border)] bg-[var(--sy-bg)] pb-32" style="touch-action: pan-y;"></div>
       </section>
 
-      <!-- REELS TAB (Edge-to-Edge Full-Width Vertical Snap Player, Sound ON by Default, No Mute Button) -->
-      <section id="tab-reels" class="tab-content hidden h-full overflow-hidden bg-[var(--sy-bg)] text-[var(--sy-text)] relative">
+      <!-- REELS TAB (Always Dark Theme, Edge-to-Edge Full-Width Vertical Snap Player, Sound ON by Default) -->
+      <section id="tab-reels" data-reels-dark="true" class="tab-content hidden h-full overflow-hidden bg-black text-white relative">
         <div id="reels-top-bar" class="absolute top-0 left-0 right-0 z-30 flex items-center justify-between px-3.5 pt-3 pb-4 pointer-events-none">
           <button type="button" onclick="switchTab('home')" aria-label="Back to Home" class="pointer-events-auto w-9 h-9 rounded-full bg-black/55 hover:bg-black/70 border border-white/15 flex items-center justify-center text-white transition active:scale-90">
             <i class="fas fa-arrow-left text-sm"></i>
@@ -348,7 +348,7 @@ export function renderAppShellHtml(): string {
         <button id="reels-clear-mode-exit" type="button" onclick="toggleReelClearMode(false)" aria-label="Exit clear mode" class="hidden absolute bottom-[80px] right-4 z-30 px-3 py-1.5 rounded-full bg-black/65 hover:bg-black/80 border border-white/20 text-white text-[11px] font-bold flex items-center gap-1.5 transition active:scale-95">
           <i class="fas fa-compress-alt text-[10px]"></i> Exit
         </button>
-        <div id="reels-feed-container" class="h-full w-full overflow-y-auto overscroll-y-contain snap-y snap-mandatory hide-scrollbar bg-[var(--sy-bg)] text-[var(--sy-text)]" style="touch-action: pan-y; -webkit-overflow-scrolling: touch;"></div>
+        <div id="reels-feed-container" class="h-full w-full overflow-y-auto overscroll-y-contain snap-y snap-mandatory hide-scrollbar bg-black text-white" style="touch-action: pan-y; -webkit-overflow-scrolling: touch;"></div>
       </section>
 
       <!-- TIKTOK-STYLE PROFILE TAB (Pic 1 with Blurred Cover Fade / Pic 2 Clean Compact Without Cover, No 3-line Menu) -->
@@ -1021,7 +1021,6 @@ export function renderAppShellHtml(): string {
           <p id="set-acc-bio" class="text-sm font-medium leading-relaxed whitespace-pre-wrap break-words">No bio added yet.</p>
         </button>
       </section>
-      <p class="px-4 pt-1.5 text-[11px] font-semibold text-[var(--sy-text-muted)]">Everyone can see your bio. <button type="button" onclick="openEditInfoModal()" class="text-blue-500 font-bold hover:underline">Change &gt;</button></p>
 
       <!-- Your Info -->
       <section class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)]">
@@ -1452,8 +1451,8 @@ export function renderAppShellHtml(): string {
           <button type="button" onclick="hideAddAccountForm()" class="text-xs font-bold text-[var(--sy-text-muted)] hover:text-[var(--sy-text)]">Cancel</button>
         </div>
         <div class="space-y-2.5">
-          <input id="add-account-email" type="email" autocomplete="username" placeholder="Email address" class="w-full px-3.5 py-3 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] text-sm font-semibold focus:outline-none focus:border-blue-500">
-          <input id="add-account-password" type="password" autocomplete="current-password" placeholder="Password" class="w-full px-3.5 py-3 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] text-sm font-semibold focus:outline-none focus:border-blue-500">
+          <input id="add-account-email" type="text" autocomplete="username" placeholder="Email, username, or phone number" class="w-full px-3.5 py-3 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] text-sm font-semibold focus:outline-none focus:border-blue-500">
+          <input id="add-account-password" type="password" autocomplete="current-password" placeholder="Password" onkeydown="if(event.key==='Enter')submitAddOrSwitchAccount()" class="w-full px-3.5 py-3 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] text-sm font-semibold focus:outline-none focus:border-blue-500">
         </div>
         <p id="add-account-error" class="hidden text-xs font-bold text-red-500"></p>
         <button id="btn-submit-add-account" type="button" onclick="submitAddOrSwitchAccount()" class="w-full py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold active:scale-[0.98] transition">Continue</button>
@@ -1661,8 +1660,8 @@ export function renderAppShellHtml(): string {
       <button type="button" onclick="clearReplyPreview()" class="text-[var(--sy-text-muted)] hover:text-red-500 p-1"><i class="fas fa-times"></i></button>
     </div>
 
-    <div id="chat-input-row" class="px-3 py-2.5 pb-safe bg-[var(--sy-surface)] border-t border-[var(--sy-border)] flex gap-2 items-center relative font-semibold shrink-0">
-      <div id="voice-recording-overlay" class="absolute inset-y-0 left-14 right-14 bg-[var(--sy-surface)] flex items-center justify-between px-3 hidden z-20">
+    <div id="chat-input-row" class="px-2.5 py-2 pb-safe bg-[var(--sy-surface)]/95 backdrop-blur-md border-t border-[var(--sy-border)] flex gap-2 items-end relative font-semibold shrink-0">
+      <div id="voice-recording-overlay" class="absolute inset-y-0 left-3 right-14 bg-[var(--sy-surface)] rounded-full flex items-center justify-between px-4 hidden z-20 border border-[var(--sy-border)]">
         <div class="flex items-center gap-2 text-red-500 font-semibold text-xs">
           <span class="w-2.5 h-2.5 bg-red-600 rounded-full animate-ping"></span>
           <span>Recording: <span id="voice-recording-timer">0:00</span></span>
@@ -1672,18 +1671,41 @@ export function renderAppShellHtml(): string {
         </div>
       </div>
 
-      <button type="button" onclick="promptStoragePermission('chat-media')" class="text-blue-500 hover:opacity-80 w-9 h-9 flex items-center justify-center text-lg shrink-0">
-        <i class="fas fa-camera"></i>
+      <!-- Telegram-style rounded pill input container -->
+      <div class="flex-1 min-w-0 flex items-end gap-1 bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-[24px] px-1.5 py-1 focus-within:border-blue-500/70 transition">
+        <button id="btn-chat-emoji" type="button" onclick="toggleChatEmojiDrawer()" aria-label="Emoji, GIFs and Stickers" class="w-9 h-9 rounded-full flex items-center justify-center text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] shrink-0 active:scale-90 transition">
+          <i id="chat-emoji-toggle-icon" class="far fa-smile text-[22px]"></i>
+        </button>
+        <textarea id="msg-input" rows="1" enterkeyhint="enter" placeholder="Message" class="flex-1 min-w-0 bg-transparent py-2 px-1 outline-none text-[15px] font-medium text-[var(--sy-text)] placeholder:text-[var(--sy-text-muted)] resize-none max-h-[110px] leading-snug hide-scrollbar overflow-y-hidden"></textarea>
+        <button id="btn-chat-attach" type="button" onclick="openChatAttachSheet('gallery')" aria-label="Attach media or file" class="w-9 h-9 rounded-full flex items-center justify-center text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] shrink-0 active:scale-90 transition -rotate-45">
+          <i class="fas fa-paperclip text-[19px]"></i>
+        </button>
+      </div>
+
+      <button id="btn-send-message" type="button" onclick="sendMessage()" aria-label="Send message" class="bg-[#4b7bec] hover:bg-blue-600 text-white w-11 h-11 rounded-full hidden flex items-center justify-center shadow shrink-0 active:scale-95 transition">
+        <i class="fas fa-paper-plane text-[15px]"></i>
       </button>
-      <textarea id="msg-input" rows="1" enterkeyhint="enter" placeholder="Message..." class="flex-1 bg-[var(--sy-bg)] border border-[var(--sy-border)] px-4 py-2.5 rounded-2xl outline-none text-sm font-semibold focus:border-blue-500 resize-none max-h-[110px] leading-snug hide-scrollbar overflow-y-hidden"></textarea>
-      <button id="btn-send-message" type="button" onclick="sendMessage()" class="bg-blue-600 text-white w-10 h-10 rounded-full hidden flex items-center justify-center shadow shrink-0 active:scale-95 transition">
-        <i class="fas fa-paper-plane text-sm"></i>
-      </button>
-      <button id="btn-record-voice" type="button" class="bg-blue-600 text-white w-10 h-10 rounded-full flex items-center justify-center shadow shrink-0 select-none touch-none active:scale-110 transition">
-        <i class="fas fa-microphone text-sm"></i>
+      <button id="btn-record-voice" type="button" aria-label="Record voice message" class="bg-[#4b7bec] hover:bg-blue-600 text-white w-11 h-11 rounded-full flex items-center justify-center shadow shrink-0 select-none touch-none active:scale-110 transition">
+        <i class="fas fa-microphone text-[17px]"></i>
       </button>
       <div id="voice-trash-visual-target" class="absolute bottom-16 left-6 w-12 h-12 bg-zinc-900 border border-red-800/50 text-red-500 rounded-full hidden flex items-center justify-center shadow-lg z-30">
         <i class="fas fa-trash-alt"></i>
+      </div>
+    </div>
+
+    <!-- Telegram-style Emoji / GIFs / Stickers drawer (NO locks or premium icons) -->
+    <div id="chat-emoji-drawer" class="hidden shrink-0 h-[270px] bg-[#14171c] text-white border-t border-white/10 flex flex-col relative select-none">
+      <div id="chat-emoji-category-bar" class="flex items-center gap-1.5 px-3 py-2 border-b border-white/10 overflow-x-auto no-scrollbar shrink-0"></div>
+      <div id="chat-emoji-drawer-body" class="flex-1 overflow-y-auto no-scrollbar pb-14"></div>
+      <div class="pointer-events-none absolute inset-x-0 bottom-3 flex items-center justify-center px-3">
+        <div class="pointer-events-auto flex items-center gap-1 bg-[#22262e]/95 backdrop-blur-md border border-white/10 rounded-full p-1 shadow-xl">
+          <button type="button" data-emoji-drawer-tab="emoji" onclick="switchEmojiDrawerTab('emoji')" class="px-4 py-1.5 rounded-full text-[12.5px] font-bold bg-white/15 text-white transition">Emoji</button>
+          <button type="button" data-emoji-drawer-tab="gifs" onclick="switchEmojiDrawerTab('gifs')" class="px-4 py-1.5 rounded-full text-[12.5px] font-bold text-zinc-400 hover:text-white transition">GIFs</button>
+          <button type="button" data-emoji-drawer-tab="stickers" onclick="switchEmojiDrawerTab('stickers')" class="px-4 py-1.5 rounded-full text-[12.5px] font-bold text-zinc-400 hover:text-white transition">Stickers</button>
+        </div>
+        <button type="button" onclick="backspaceChatInput()" aria-label="Backspace" class="pointer-events-auto absolute right-3 w-10 h-10 rounded-full bg-[#22262e]/95 border border-white/10 text-zinc-200 hover:text-white flex items-center justify-center shadow-lg active:scale-90 transition">
+          <i class="fas fa-backspace text-sm"></i>
+        </button>
       </div>
     </div>
   </div>
@@ -2511,19 +2533,150 @@ export function renderAppShellHtml(): string {
     </div>
   </div>
 
-  <!-- CHAT THEME SHEET -->
+  <!-- CHAT THEME BOTTOM SHEET (27 illustrated themes, 3-column grid, no reaction/effect tabs) -->
   <div id="sheet-chat-theme" data-bottom-sheet class="fixed inset-0 z-[120] bg-black/75 hidden flex items-end justify-center">
-    <div class="sy-sheet-panel w-full max-w-sm bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe space-y-4">
-      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab"></div>
-      <h3 class="font-black text-sm uppercase tracking-wider text-center">Select Chat Theme</h3>
-      <div class="grid grid-cols-4 gap-3 py-1 justify-items-center">
-        <button type="button" onclick="setChatTheme('#000000')" class="w-12 h-12 rounded-full border border-[var(--sy-border)] bg-[#000000]" title="OLED Black"></button>
-        <button type="button" onclick="setChatTheme('#111c2e')" class="w-12 h-12 rounded-full border border-[var(--sy-border)] bg-[#111c2e]" title="Slate Blue"></button>
-        <button type="button" onclick="setChatTheme('#0f172a')" class="w-12 h-12 rounded-full border border-[var(--sy-border)] bg-[#0f172a]" title="Midnight"></button>
-        <button type="button" onclick="setChatTheme('#16213e')" class="w-12 h-12 rounded-full border border-[var(--sy-border)] bg-[#16213e]" title="Deep Navy"></button>
+    <div class="sy-sheet-panel w-full max-w-md max-h-[82dvh] bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-4 pb-safe flex flex-col gap-3">
+      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab shrink-0"></div>
+      <div class="flex items-center justify-between px-1 shrink-0">
+        <h3 class="font-black text-base tracking-tight">Themes</h3>
+        <button type="button" onclick="closeBottomSheet('sheet-chat-theme')" class="text-xs font-bold text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] px-2.5 py-1 rounded-full bg-[var(--sy-surface-muted)]">Close</button>
       </div>
-      <button type="button" onclick="triggerThemeGallery()" class="w-full bg-blue-600/15 border border-blue-500/20 text-blue-500 font-extrabold py-3 rounded-xl text-xs flex items-center justify-center gap-1.5"><i class="fas fa-images"></i> Choose Wallpaper</button>
-      <button type="button" onclick="closeBottomSheet('sheet-chat-theme')" class="w-full bg-[var(--sy-surface-muted)] font-bold py-3 rounded-xl text-xs">Cancel</button>
+      <div id="chat-theme-sheet-grid" class="grid grid-cols-3 gap-2.5 overflow-y-auto no-scrollbar pb-2 flex-1"></div>
+    </div>
+  </div>
+
+  <!-- TELEGRAM-STYLE ATTACH BOTTOM SHEET (Gallery | File | Location | Article | Contact — NO locks/stars/AI) -->
+  <div id="sheet-chat-attach" data-bottom-sheet class="fixed inset-0 z-[125] bg-black/70 hidden flex items-end justify-center">
+    <div id="chat-attach-panel" class="sy-sheet-panel w-full max-w-md h-[68dvh] max-h-[92dvh] bg-[#171b22] text-white rounded-t-3xl border-t border-white/10 flex flex-col overflow-hidden relative">
+      <div id="chat-attach-drag-handle" data-sheet-handle class="w-10 h-1 rounded-full bg-white/25 mx-auto mt-2.5 mb-2 cursor-grab shrink-0"></div>
+
+      <!-- Expanded full-screen Gallery header (Pic 6) -->
+      <div id="chat-gallery-expanded-header" class="hidden flex items-center justify-between px-3 py-2.5 pt-safe border-b border-white/10 shrink-0 bg-[#171b22]">
+        <button type="button" onclick="setGalleryExpanded(false)" aria-label="Collapse gallery" class="w-9 h-9 rounded-full bg-white/10 flex items-center justify-center text-white active:scale-90 transition">
+          <i class="fas fa-arrow-left text-sm"></i>
+        </button>
+        <button type="button" onclick="triggerAttachGalleryPicker('image/*,video/*')" class="px-4 py-1.5 rounded-full bg-white/10 text-sm font-bold flex items-center gap-1.5">
+          <span>Gallery</span><i class="fas fa-chevron-down text-[10px]"></i>
+        </button>
+        <button type="button" onclick="triggerAttachGalleryPicker('image/*,video/*')" aria-label="Gallery options" class="w-9 h-9 rounded-full bg-white/10 flex items-center justify-center text-white active:scale-90 transition">
+          <i class="fas fa-ellipsis-v text-xs"></i>
+        </button>
+      </div>
+
+      <!-- Tab 1: Gallery -->
+      <div id="chat-attach-tab-gallery" class="flex-1 overflow-y-auto no-scrollbar px-2 pb-20">
+        <div id="chat-attach-gallery-grid" class="grid grid-cols-3 gap-1.5 pt-1"></div>
+      </div>
+
+      <!-- Tab 2: File (Pic 7) -->
+      <div id="chat-attach-tab-file" class="hidden flex-1 overflow-y-auto no-scrollbar px-3 pb-24 space-y-3 pt-1">
+        <div class="rounded-2xl bg-[#202630] border border-white/5 overflow-hidden divide-y divide-white/5">
+          <button type="button" onclick="triggerAttachGenericFilePicker('*/*')" class="w-full px-4 py-3 flex items-center gap-3.5 hover:bg-white/5 text-left transition">
+            <span class="w-10 h-10 rounded-full bg-blue-500 text-white flex items-center justify-center shrink-0"><i class="fas fa-folder text-sm"></i></span>
+            <div class="min-w-0 flex-1">
+              <p class="text-[14px] font-bold">Internal Storage</p>
+              <p class="text-[11.5px] text-zinc-400">Browse your device files</p>
+            </div>
+          </button>
+          <button type="button" onclick="triggerAttachGenericFilePicker('.pdf,.doc,.docx,.txt,.zip,.apk,*/*')" class="w-full px-4 py-3 flex items-center gap-3.5 hover:bg-white/5 text-left transition">
+            <span class="w-10 h-10 rounded-full bg-sky-500 text-white flex items-center justify-center shrink-0"><i class="fas fa-paper-plane text-sm"></i></span>
+            <div class="min-w-0 flex-1">
+              <p class="text-[14px] font-bold">Syphra</p>
+              <p class="text-[11.5px] text-zinc-400">Browse documents &amp; apps</p>
+            </div>
+          </button>
+          <button type="button" onclick="triggerAttachGenericFilePicker('image/*,video/*')" class="w-full px-4 py-3 flex items-center gap-3.5 hover:bg-white/5 text-left transition">
+            <span class="w-10 h-10 rounded-full bg-purple-500 text-white flex items-center justify-center shrink-0"><i class="far fa-images text-sm"></i></span>
+            <div class="min-w-0 flex-1">
+              <p class="text-[14px] font-bold">Gallery</p>
+              <p class="text-[11.5px] text-zinc-400">To send images without compression</p>
+            </div>
+          </button>
+        </div>
+
+        <div class="rounded-2xl bg-[#202630] border border-white/5 overflow-hidden">
+          <p class="px-4 pt-3 pb-1 text-[12px] font-extrabold text-sky-400">Recent files</p>
+          <div id="chat-attach-recent-files" class="divide-y divide-white/5"></div>
+        </div>
+      </div>
+
+      <!-- Tab 3: Location -->
+      <div id="chat-attach-tab-location" class="hidden flex-1 overflow-y-auto no-scrollbar px-3 pb-24 space-y-3 pt-1">
+        <div class="rounded-2xl bg-[#202630] border border-white/5 p-4 text-center space-y-3">
+          <span class="w-12 h-12 rounded-full bg-emerald-500/20 text-emerald-400 mx-auto flex items-center justify-center text-xl"><i class="fas fa-map-marker-alt"></i></span>
+          <div>
+            <p class="text-sm font-extrabold">Share Location</p>
+            <p class="text-xs text-zinc-400 mt-0.5">Send your live GPS coordinates or a nearby place</p>
+          </div>
+          <button id="btn-send-current-location" type="button" onclick="sendCurrentChatLocation()" class="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold active:scale-[0.98] transition">Send My Current Location</button>
+        </div>
+        <div class="rounded-2xl bg-[#202630] border border-white/5 overflow-hidden divide-y divide-white/5">
+          <button type="button" onclick="sendPresetChatLocation('Dhaka, Bangladesh', 23.8103, 90.4125)" class="w-full px-4 py-3 flex items-center gap-3 hover:bg-white/5 text-left transition">
+            <i class="fas fa-map-pin text-emerald-400 w-5 text-center"></i>
+            <div><p class="text-xs font-bold">Dhaka, Bangladesh</p><p class="text-[10.5px] text-zinc-400">23.8103, 90.4125</p></div>
+          </button>
+          <button type="button" onclick="sendPresetChatLocation('Chattogram, Bangladesh', 22.3569, 91.7832)" class="w-full px-4 py-3 flex items-center gap-3 hover:bg-white/5 text-left transition">
+            <i class="fas fa-map-pin text-emerald-400 w-5 text-center"></i>
+            <div><p class="text-xs font-bold">Chattogram, Bangladesh</p><p class="text-[10.5px] text-zinc-400">22.3569, 91.7832</p></div>
+          </button>
+          <button type="button" onclick="sendPresetChatLocation('Kolkata, India', 22.5726, 88.3639)" class="w-full px-4 py-3 flex items-center gap-3 hover:bg-white/5 text-left transition">
+            <i class="fas fa-map-pin text-emerald-400 w-5 text-center"></i>
+            <div><p class="text-xs font-bold">Kolkata, India</p><p class="text-[10.5px] text-zinc-400">22.5726, 88.3639</p></div>
+          </button>
+        </div>
+      </div>
+
+      <!-- Tab 4: Article (Pic 8 — styled Telegram article composer, NO AI button, NO locks/stars) -->
+      <div id="chat-attach-tab-article" class="hidden flex-1 flex flex-col px-4 pb-20 pt-1 overflow-hidden">
+        <div class="flex items-center justify-between mb-2 shrink-0">
+          <div class="flex items-center gap-2 bg-white/10 rounded-full px-2 py-1">
+            <button type="button" onclick="articleUndo()" aria-label="Undo" class="w-7 h-7 rounded-full hover:bg-white/10 flex items-center justify-center text-zinc-200"><i class="fas fa-undo text-xs"></i></button>
+            <button type="button" onclick="articleRedo()" aria-label="Redo" class="w-7 h-7 rounded-full hover:bg-white/10 flex items-center justify-center text-zinc-200"><i class="fas fa-redo text-xs"></i></button>
+          </div>
+          <span class="text-[11px] font-bold text-zinc-400 uppercase tracking-wider">Article</span>
+        </div>
+        <input id="chat-article-title" type="text" placeholder="Title" class="w-full bg-transparent text-2xl font-serif font-bold text-white placeholder:text-zinc-500 outline-none py-1.5 border-b border-white/10 shrink-0">
+        <textarea id="chat-article-body" oninput="trackArticleBodyHistory()" placeholder="Type something..." class="flex-1 w-full bg-transparent text-[15px] leading-relaxed text-zinc-100 placeholder:text-zinc-500 outline-none resize-none py-3 hide-scrollbar"></textarea>
+        <div class="flex items-center justify-between gap-2 pt-2 border-t border-white/10 shrink-0">
+          <div class="flex items-center gap-1 overflow-x-auto no-scrollbar">
+            <button type="button" onclick="applyArticleFormat('emoji')" aria-label="Insert emoji" class="w-9 h-9 rounded-full hover:bg-white/10 flex items-center justify-center text-zinc-300"><i class="far fa-smile text-base"></i></button>
+            <button type="button" onclick="applyArticleFormat('bold')" aria-label="Bold text" class="w-9 h-9 rounded-full hover:bg-white/10 flex items-center justify-center text-zinc-200 font-serif font-bold text-base">Aa</button>
+            <button type="button" onclick="applyArticleFormat('list')" aria-label="Bullet list" class="w-9 h-9 rounded-full hover:bg-white/10 flex items-center justify-center text-zinc-300"><i class="fas fa-list-ul text-sm"></i></button>
+            <button type="button" onclick="applyArticleFormat('quote')" aria-label="Quote block" class="w-9 h-9 rounded-full hover:bg-white/10 flex items-center justify-center text-zinc-300"><i class="fas fa-quote-left text-sm"></i></button>
+            <button type="button" onclick="applyArticleFormat('code')" aria-label="Code block" class="w-9 h-9 rounded-full hover:bg-white/10 flex items-center justify-center text-zinc-300"><i class="fas fa-code text-sm"></i></button>
+            <button type="button" onclick="switchChatAttachTab('file')" aria-label="Attach file" class="w-9 h-9 rounded-full hover:bg-white/10 flex items-center justify-center text-zinc-300 -rotate-45"><i class="fas fa-paperclip text-sm"></i></button>
+          </div>
+          <button type="button" onclick="sendChatArticle()" aria-label="Send article" class="w-10 h-10 rounded-full bg-[#4b7bec] hover:bg-blue-600 text-white flex items-center justify-center shadow-lg shrink-0 active:scale-95 transition">
+            <i class="fas fa-paper-plane text-sm"></i>
+          </button>
+        </div>
+      </div>
+
+      <!-- Tab 5: Contact -->
+      <div id="chat-attach-tab-contact" class="hidden flex-1 overflow-y-auto no-scrollbar px-2 pb-24 pt-1">
+        <div id="chat-attach-contacts-list" class="divide-y divide-white/5"></div>
+      </div>
+
+      <!-- Floating Telegram 5-tab bottom nav -->
+      <div id="chat-attach-bottom-nav" class="absolute inset-x-3 bottom-3 pb-safe pointer-events-none flex justify-center">
+        <div class="pointer-events-auto w-full bg-[#222832]/95 backdrop-blur-lg border border-white/10 rounded-full p-1 flex items-center justify-between gap-0.5 shadow-2xl">
+          <button type="button" data-attach-nav="gallery" onclick="switchChatAttachTab('gallery')" class="flex-1 py-2 rounded-full bg-blue-500/20 text-blue-400 flex flex-col items-center gap-0.5 text-[10px] font-bold transition">
+            <i class="far fa-image text-sm"></i><span>Gallery</span>
+          </button>
+          <button type="button" data-attach-nav="file" onclick="switchChatAttachTab('file')" class="flex-1 py-2 rounded-full text-zinc-300 flex flex-col items-center gap-0.5 text-[10px] font-bold transition">
+            <i class="far fa-file text-sm"></i><span>File</span>
+          </button>
+          <button type="button" data-attach-nav="location" onclick="switchChatAttachTab('location')" class="flex-1 py-2 rounded-full text-zinc-300 flex flex-col items-center gap-0.5 text-[10px] font-bold transition">
+            <i class="fas fa-map-marker-alt text-sm"></i><span>Location</span>
+          </button>
+          <button type="button" data-attach-nav="article" onclick="switchChatAttachTab('article')" class="flex-1 py-2 rounded-full text-zinc-300 flex flex-col items-center gap-0.5 text-[10px] font-bold transition">
+            <i class="far fa-newspaper text-sm"></i><span>Article</span>
+          </button>
+          <button type="button" data-attach-nav="contact" onclick="switchChatAttachTab('contact')" class="flex-1 py-2 rounded-full text-zinc-300 flex flex-col items-center gap-0.5 text-[10px] font-bold transition">
+            <i class="far fa-user text-sm"></i><span>Contact</span>
+          </button>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -2580,32 +2733,49 @@ export function renderAppShellHtml(): string {
     </div>
   </div>
 
-  <!-- CHAT LOCK SETUP SHEET (Regular Password: min 8 chars, NO max length, all characters supported) -->
-  <div id="sheet-chat-lock-setup" data-bottom-sheet class="fixed inset-0 z-[135] bg-black/75 hidden flex items-end justify-center">
-    <div class="sy-sheet-panel w-full max-w-sm bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe space-y-3">
-      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab"></div>
-      <h3 class="text-base font-black flex items-center gap-2"><i class="fas fa-key text-blue-500"></i> Chat Lock Password</h3>
-      <p class="text-xs text-[var(--sy-text-secondary)]">Use any strong password with letters, numbers, and symbols.</p>
-      <div class="space-y-2.5">
-        <div class="relative">
-          <input id="setup-chatlock-pass" type="password" autocomplete="new-password" placeholder="Enter Chat Lock password" class="w-full p-3 pr-11 bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-xl outline-none text-xs font-semibold focus:border-blue-500">
-          <button type="button" data-toggle-pass="setup-chatlock-pass" onclick="togglePasswordVisibility('setup-chatlock-pass', this)" aria-label="Show password" aria-pressed="false" class="absolute right-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] transition">
+  <!-- CHAT LOCK PASSWORD FULL SUB-PAGE (Edge-to-Edge Full Width, Telegram Style) -->
+  <div id="screen-settings-chatlock" class="fixed inset-0 z-[135] bg-[var(--sy-bg)] text-[var(--sy-text)] hidden flex flex-col">
+    <header class="glass sticky top-0 px-4 py-3 border-b border-[var(--sy-border)] flex items-center justify-between">
+      <div class="flex items-center gap-3">
+        <button type="button" onclick="closeSettingsSubPage('screen-settings-chatlock')" aria-label="Back" class="w-9 h-9 rounded-full bg-[var(--sy-surface-muted)] flex items-center justify-center text-[var(--sy-text)] hover:opacity-85 transition"><i class="fas fa-arrow-left text-sm"></i></button>
+        <h1 class="text-base font-black name-font">Chat Lock Password</h1>
+      </div>
+    </header>
+    <div class="flex-1 overflow-y-auto pb-12 w-full">
+      <section class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)] px-4 py-4 flex items-center gap-3.5">
+        <span class="w-10 h-10 rounded-full bg-blue-500/15 text-blue-500 flex items-center justify-center shrink-0"><i class="fas fa-key text-base"></i></span>
+        <div class="min-w-0">
+          <p class="text-sm font-bold text-[var(--sy-text)]">Protect your Chats</p>
+          <p class="text-xs text-[var(--sy-text-secondary)] leading-relaxed">Use any strong password with at least 8 characters (letters, numbers, and symbols supported).</p>
+        </div>
+      </section>
+
+      <section class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)] divide-y divide-[var(--sy-border)]">
+        <div class="relative px-4 py-3 flex items-center">
+          <input id="setup-chatlock-pass" type="password" autocomplete="new-password" placeholder="Enter Chat Lock password" class="w-full py-2 pr-10 bg-transparent outline-none text-sm font-semibold text-[var(--sy-text)] placeholder:text-[var(--sy-text-muted)]">
+          <button type="button" data-toggle-pass="setup-chatlock-pass" onclick="togglePasswordVisibility('setup-chatlock-pass', this)" aria-label="Show password" aria-pressed="false" class="absolute right-3 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] transition">
             <i class="far fa-eye text-xs"></i>
           </button>
         </div>
-        <div class="relative">
-          <input id="setup-chatlock-conf" type="password" autocomplete="new-password" placeholder="Confirm Chat Lock password" class="w-full p-3 pr-11 bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-xl outline-none text-xs font-semibold focus:border-blue-500">
-          <button type="button" data-toggle-pass="setup-chatlock-conf" onclick="togglePasswordVisibility('setup-chatlock-conf', this)" aria-label="Show password" aria-pressed="false" class="absolute right-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] transition">
+        <div class="relative px-4 py-3 flex items-center">
+          <input id="setup-chatlock-conf" type="password" autocomplete="new-password" placeholder="Confirm Chat Lock password" class="w-full py-2 pr-10 bg-transparent outline-none text-sm font-semibold text-[var(--sy-text)] placeholder:text-[var(--sy-text-muted)]">
+          <button type="button" data-toggle-pass="setup-chatlock-conf" onclick="togglePasswordVisibility('setup-chatlock-conf', this)" aria-label="Show password" aria-pressed="false" class="absolute right-3 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] transition">
             <i class="far fa-eye text-xs"></i>
           </button>
         </div>
-        <p id="setup-chatlock-error" class="hidden text-[11px] font-semibold text-rose-500 pl-1"></p>
-      </div>
-      <div class="flex gap-2 font-bold">
-        <button id="btn-save-chatlock" type="button" onclick="submitNewChatLockPassword()" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white py-3 rounded-xl text-xs">Enable / Update Lock</button>
-        <button id="btn-disable-chatlock" type="button" onclick="disableChatLock()" class="hidden px-4 bg-red-600/15 text-red-500 py-3 rounded-xl text-xs">Disable</button>
-      </div>
-      <button type="button" onclick="closeBottomSheet('sheet-chat-lock-setup')" class="w-full bg-[var(--sy-surface-muted)] py-2.5 rounded-xl text-xs font-bold">Cancel</button>
+      </section>
+      <p id="setup-chatlock-error" class="hidden px-4 pt-2 text-[11.5px] font-semibold text-rose-500"></p>
+
+      <section class="mt-4 bg-[var(--sy-surface)] border-y border-[var(--sy-border)] divide-y divide-[var(--sy-border)] font-bold">
+        <button id="btn-save-chatlock" type="button" onclick="submitNewChatLockPassword()" class="w-full min-h-[52px] px-4 py-3.5 text-left text-sm text-blue-500 hover:bg-[var(--sy-surface-muted)] flex items-center justify-between transition">
+          <span>Enable / Update Chat Lock</span>
+          <i class="fas fa-check text-xs"></i>
+        </button>
+        <button id="btn-disable-chatlock" type="button" onclick="disableChatLock()" class="hidden w-full min-h-[52px] px-4 py-3.5 text-left text-sm text-red-500 hover:bg-red-500/10 flex items-center justify-between transition">
+          <span>Disable Chat Lock</span>
+          <i class="fas fa-unlock text-xs"></i>
+        </button>
+      </section>
     </div>
   </div>
 
@@ -2662,40 +2832,57 @@ export function renderAppShellHtml(): string {
     </div>
   </div>
 
-  <!-- 2FA SETUP SHEET -->
-  <div id="sheet-2fa-setup" data-bottom-sheet class="fixed inset-0 z-[160] bg-black/80 hidden flex items-end justify-center">
-    <div class="sy-sheet-panel w-full max-w-sm bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe space-y-3">
-      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab"></div>
-      <h3 class="font-black text-sm uppercase tracking-wider text-center"><i class="fas fa-shield-alt text-blue-500 mr-1"></i> Two-Factor Auth (2FA)</h3>
-      <p class="text-xs text-[var(--sy-text-secondary)] text-center">Hashed server-side. Required after sign-in when active.</p>
-      <div class="space-y-2.5 text-xs font-semibold">
-        <div class="relative">
-          <input id="setup-2fa-current-pass" type="password" placeholder="Current Account Password" class="w-full p-3 pr-11 bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-xl outline-none">
-          <button type="button" data-toggle-pass="setup-2fa-current-pass" onclick="togglePasswordVisibility('setup-2fa-current-pass', this)" aria-label="Show password" aria-pressed="false" class="absolute right-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] transition">
+  <!-- 2FA PASSWORD FULL SUB-PAGE (Edge-to-Edge Full Width, Telegram Style) -->
+  <div id="screen-settings-2fa" class="fixed inset-0 z-[160] bg-[var(--sy-bg)] text-[var(--sy-text)] hidden flex flex-col">
+    <header class="glass sticky top-0 px-4 py-3 border-b border-[var(--sy-border)] flex items-center justify-between">
+      <div class="flex items-center gap-3">
+        <button type="button" onclick="closeSettingsSubPage('screen-settings-2fa')" aria-label="Back" class="w-9 h-9 rounded-full bg-[var(--sy-surface-muted)] flex items-center justify-center text-[var(--sy-text)] hover:opacity-85 transition"><i class="fas fa-arrow-left text-sm"></i></button>
+        <h1 class="text-base font-black name-font">Two-Factor Auth (2FA)</h1>
+      </div>
+    </header>
+    <div class="flex-1 overflow-y-auto pb-12 w-full">
+      <section class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)] px-4 py-4 flex items-center gap-3.5">
+        <span class="w-10 h-10 rounded-full bg-blue-500/15 text-blue-500 flex items-center justify-center shrink-0"><i class="fas fa-shield-alt text-base"></i></span>
+        <div class="min-w-0">
+          <p class="text-sm font-bold text-[var(--sy-text)]">Extra Login Security</p>
+          <p class="text-xs text-[var(--sy-text-secondary)] leading-relaxed">Required after sign-in when active. Stored securely as a cryptographic hash.</p>
+        </div>
+      </section>
+
+      <section class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)] divide-y divide-[var(--sy-border)]">
+        <div class="relative px-4 py-3 flex items-center">
+          <input id="setup-2fa-current-pass" type="password" placeholder="Current Account Password" class="w-full py-2 pr-10 bg-transparent outline-none text-sm font-semibold text-[var(--sy-text)] placeholder:text-[var(--sy-text-muted)]">
+          <button type="button" data-toggle-pass="setup-2fa-current-pass" onclick="togglePasswordVisibility('setup-2fa-current-pass', this)" aria-label="Show password" aria-pressed="false" class="absolute right-3 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] transition">
             <i class="far fa-eye text-xs"></i>
           </button>
         </div>
-        <div class="relative">
-          <input id="setup-2fa-new-pass" type="password" placeholder="New 2FA Passcode" class="w-full p-3 pr-11 bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-xl outline-none">
-          <button type="button" data-toggle-pass="setup-2fa-new-pass" onclick="togglePasswordVisibility('setup-2fa-new-pass', this)" aria-label="Show password" aria-pressed="false" class="absolute right-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] transition">
+        <div class="relative px-4 py-3 flex items-center">
+          <input id="setup-2fa-new-pass" type="password" placeholder="New 2FA Passcode" class="w-full py-2 pr-10 bg-transparent outline-none text-sm font-semibold text-[var(--sy-text)] placeholder:text-[var(--sy-text-muted)]">
+          <button type="button" data-toggle-pass="setup-2fa-new-pass" onclick="togglePasswordVisibility('setup-2fa-new-pass', this)" aria-label="Show password" aria-pressed="false" class="absolute right-3 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] transition">
             <i class="far fa-eye text-xs"></i>
           </button>
         </div>
-        <div class="relative">
-          <input id="setup-2fa-conf-pass" type="password" placeholder="Confirm 2FA Passcode" class="w-full p-3 pr-11 bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-xl outline-none">
-          <button type="button" data-toggle-pass="setup-2fa-conf-pass" onclick="togglePasswordVisibility('setup-2fa-conf-pass', this)" aria-label="Show password" aria-pressed="false" class="absolute right-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] transition">
+        <div class="relative px-4 py-3 flex items-center">
+          <input id="setup-2fa-conf-pass" type="password" placeholder="Confirm 2FA Passcode" class="w-full py-2 pr-10 bg-transparent outline-none text-sm font-semibold text-[var(--sy-text)] placeholder:text-[var(--sy-text-muted)]">
+          <button type="button" data-toggle-pass="setup-2fa-conf-pass" onclick="togglePasswordVisibility('setup-2fa-conf-pass', this)" aria-label="Show password" aria-pressed="false" class="absolute right-3 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] transition">
             <i class="far fa-eye text-xs"></i>
           </button>
         </div>
-        <p id="setup-2fa-error" class="hidden text-[11px] font-semibold text-rose-500 pl-1"></p>
-      </div>
-      <div class="flex gap-2 font-bold">
-        <button type="button" onclick="save2FASettings()" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white py-3 rounded-xl text-xs">Activate 2FA</button>
-        <button type="button" onclick="closeBottomSheet('sheet-2fa-setup')" class="flex-1 bg-[var(--sy-surface-muted)] py-3 rounded-xl text-xs">Cancel</button>
-      </div>
-      <div id="setup-2fa-disable-container" class="hidden pt-2 border-t border-[var(--sy-border)]">
-        <button type="button" onclick="disable2FA()" class="w-full py-2.5 bg-red-600/15 text-red-500 rounded-xl text-xs font-bold">Disable 2FA</button>
-      </div>
+      </section>
+      <p id="setup-2fa-error" class="hidden px-4 pt-2 text-[11.5px] font-semibold text-rose-500"></p>
+
+      <section class="mt-4 bg-[var(--sy-surface)] border-y border-[var(--sy-border)] divide-y divide-[var(--sy-border)] font-bold">
+        <button type="button" onclick="save2FASettings()" class="w-full min-h-[52px] px-4 py-3.5 text-left text-sm text-blue-500 hover:bg-[var(--sy-surface-muted)] flex items-center justify-between transition">
+          <span>Activate / Update 2FA</span>
+          <i class="fas fa-shield-alt text-xs"></i>
+        </button>
+        <div id="setup-2fa-disable-container" class="hidden">
+          <button type="button" onclick="disable2FA()" class="w-full min-h-[52px] px-4 py-3.5 text-left text-sm text-red-500 hover:bg-red-500/10 flex items-center justify-between transition">
+            <span>Disable 2FA</span>
+            <i class="fas fa-power-off text-xs"></i>
+          </button>
+        </div>
+      </section>
     </div>
   </div>
 

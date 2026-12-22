@@ -10,6 +10,7 @@ import {
   parseJsonBody,
   verifyCaller,
   verifySecretPassword,
+  withServerTimeout,
 } from './shared/securityHelpers.ts';
 
 const ChatLockSchema = z.discriminatedUnion('action', [
@@ -33,7 +34,11 @@ export default async function handler(req: Request): Promise<Response> {
 
   try {
     if (!isAdminConfigured()) {
-      return jsonResponse(503, { error: 'Server security credentials are not configured yet.', configured: false });
+      return jsonResponse(503, {
+        error: 'Server security credentials are not configured yet.',
+        configured: false,
+        code: 'ADMIN_UNAVAILABLE',
+      });
     }
 
     const caller = await verifyCaller(req, true);
@@ -41,7 +46,7 @@ export default async function handler(req: Request): Promise<Response> {
     const secretRef = getAdminFirestore().collection('user_security_secrets').doc(caller.uid);
 
     if (body.action === 'status') {
-      const snap = await secretRef.get();
+      const snap = await withServerTimeout(secretRef.get(), 4500);
       const data = snap.data() as { chatLockEnabled?: boolean } | undefined;
       return jsonResponse(200, {
         configured: true,
@@ -51,37 +56,45 @@ export default async function handler(req: Request): Promise<Response> {
 
     if (body.action === 'set') {
       const hash = hashSecretPassword(body.password);
-      await secretRef.set(
-        {
-          uid: caller.uid,
-          chatLockEnabled: true,
-          chatLockHash: hash,
-          updatedAt: Date.now(),
-        },
-        { merge: true },
+      await withServerTimeout(
+        secretRef.set(
+          {
+            uid: caller.uid,
+            chatLockEnabled: true,
+            chatLockHash: hash,
+            updatedAt: Date.now(),
+          },
+          { merge: true },
+        ),
+        4500,
       );
-      await logSecurityEvent(caller.uid, 'chat_lock_changed', 'Chat Lock password updated');
+      void logSecurityEvent(caller.uid, 'chat_lock_changed', 'Chat Lock password updated');
       const unlockToken = createUnlockToken(caller.uid);
       return jsonResponse(200, { enabled: true, unlockToken });
     }
 
     if (body.action === 'disable') {
-      await secretRef.set(
-        {
-          uid: caller.uid,
-          chatLockEnabled: false,
-          chatLockHash: null,
-          updatedAt: Date.now(),
-        },
-        { merge: true },
+      await withServerTimeout(
+        secretRef.set(
+          {
+            uid: caller.uid,
+            chatLockEnabled: false,
+            chatLockHash: null,
+            updatedAt: Date.now(),
+          },
+          { merge: true },
+        ),
+        4500,
       );
-      await logSecurityEvent(caller.uid, 'chat_lock_changed', 'Chat Lock disabled');
+      void logSecurityEvent(caller.uid, 'chat_lock_changed', 'Chat Lock disabled');
       return jsonResponse(200, { enabled: false });
     }
 
     // verify
-    await enforceRateLimit(`chatlock_verify_${caller.uid}`, 8, 10 * 60 * 1000);
-    const snap = await secretRef.get();
+    await withServerTimeout(enforceRateLimit(`chatlock_verify_${caller.uid}`, 8, 10 * 60 * 1000), 4000).catch(
+      () => undefined,
+    );
+    const snap = await withServerTimeout(secretRef.get(), 4500);
     const data = snap.data() as { chatLockEnabled?: boolean; chatLockHash?: string | null } | undefined;
 
     if (!data?.chatLockEnabled || !data.chatLockHash) {

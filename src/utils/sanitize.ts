@@ -173,9 +173,12 @@ export function buildAvatarFallback(name: unknown): string {
   }
 }
 
-export function getVerifiedBadgeMarkup(size = 16): string {
+export function getVerifiedBadgeMarkup(size = 16, variant: 'blue' | 'white' = 'blue'): string {
   const safeSize = Math.max(10, Math.min(32, Math.round(size)));
-  return `<svg class="inline-block shrink-0 align-middle ml-1 text-blue-500" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-label="Verified" style="width:${safeSize}px;height:${safeSize}px;min-width:${safeSize}px;min-height:${safeSize}px;vertical-align:middle;transform:translateY(-1px);margin-left:4px;"><path d="M23 12L20.56 10.35L20.79 7.42L17.88 6.96L16.49 4.36L13.85 5.61L11.19 4.3L9.4 6.7L6.47 6.4L5.34 9.1L2.5 9.77L3.09 12.68L1.03 14.79L3.09 16.9L2.86 19.83L5.77 20.29L7.16 22.89L9.8 21.64L12.46 22.95L14.25 20.55L17.18 20.85L18.31 18.15L21.15 17.48L20.56 14.57L23 12Z" fill="#00a3ff"/><path d="M9.6 16.5L6.3 13.2L7.7 11.8L9.6 13.7L15.4 7.9L16.8 9.3L9.6 16.5Z" fill="#ffffff"/></svg>`;
+  const fill = variant === 'white' ? '#ffffff' : '#0866ff';
+  const checkColor = variant === 'white' ? '#000000' : '#ffffff';
+  const colorClass = variant === 'white' ? 'text-white' : 'text-blue-500';
+  return `<svg class="inline-block shrink-0 align-middle ml-1 ${colorClass}" data-verified-variant="${variant}" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-label="Verified" style="width:${safeSize}px;height:${safeSize}px;min-width:${safeSize}px;min-height:${safeSize}px;vertical-align:middle;transform:translateY(-1px);margin-left:4px;"><path d="M3.85 8.62a4 4 0 0 1 4.78-4.77 4 4 0 0 1 6.74 0 4 4 0 0 1 4.78 4.78 4 4 0 0 1 0 6.74 4 4 0 0 1-4.77 4.78 4 4 0 0 1-6.75 0 4 4 0 0 1-4.78-4.77 4 4 0 0 1 0-6.76Z" fill="${fill}"/><path d="M8.7 12.3l2.2 2.2 4.5-4.8" stroke="${checkColor}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 }
 
 export function getRelativeTimeString(timestamp: unknown): string {
@@ -243,4 +246,64 @@ export function debounce<T extends (...args: never[]) => void>(fn: T, delayMs: n
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => fn(...args), delayMs);
   };
+}
+
+/** Detects internal synthetic emails generated for phone-number Firebase Auth accounts. */
+export function isSyntheticAuthEmail(email: unknown): boolean {
+  if (typeof email !== 'string') return false;
+  const clean = email.trim().toLowerCase();
+  if (!clean) return false;
+  return /@nexagen\.com$/i.test(clean) || /^user_\+?\d+@/i.test(clean);
+}
+
+/** Returns a real user-facing email address, hiding internal synthetic phone-auth emails. */
+export function getPublicEmail(email: unknown): string {
+  if (typeof email !== 'string') return '';
+  const clean = email.trim();
+  if (!clean || !clean.includes('@') || isSyntheticAuthEmail(clean)) return '';
+  return clean;
+}
+
+/** Maps raw Firebase / RTDB / network errors into clean, human-readable messages. */
+export function formatFriendlyError(err: unknown, fallback = 'Server problem. Please try again later.'): string {
+  const code = String((err as { code?: string })?.code || '').toLowerCase();
+  const rawMsg = String(err instanceof Error ? err.message : err || '').toLowerCase();
+  const combined = `${code} ${rawMsg}`;
+
+  if (code === 'auth/user-not-found') return 'Account not registered.';
+  if (code === 'auth/wrong-password' || code === 'auth/invalid-credential') {
+    return 'Incorrect password or login details. Please try again.';
+  }
+  if (code === 'auth/email-already-in-use') return 'This number or email is already registered.';
+  if (code === 'auth/invalid-email') return 'Please enter a valid email address.';
+  if (code === 'auth/weak-password') return 'Password must be at least 6 characters.';
+  if (code === 'auth/too-many-requests' || combined.includes('too many')) {
+    return 'Too many attempts. Please try again in a moment.';
+  }
+  if (code === 'auth/network-request-failed' || combined.includes('network') || combined.includes('offline')) {
+    return 'Connection problem. Please check your internet.';
+  }
+  if (combined.includes('timed out') || combined.includes('timeout')) {
+    return 'Connection is slow. Please try again.';
+  }
+  if (
+    combined.includes('permission_denied') ||
+    combined.includes('permission-denied') ||
+    combined.includes('permission denied') ||
+    combined.includes('database') ||
+    combined.includes('firebase') ||
+    combined.includes('rtdb') ||
+    combined.includes('auth/')
+  ) {
+    return fallback;
+  }
+
+  // Allow short, clean app-authored messages (like file-size validation) through safely
+  if (err instanceof Error) {
+    const clean = err.message.trim();
+    if (clean && clean.length <= 120 && !/[{}[\]<>]/.test(clean) && !/\b(error:|code:|firebase|rtdb|sql|database)\b/i.test(clean)) {
+      return clean;
+    }
+  }
+  return fallback;
 }
