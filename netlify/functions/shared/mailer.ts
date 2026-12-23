@@ -23,10 +23,18 @@ function escapeEmailHtml(raw: string): string {
     .replace(/'/g, '&#39;');
 }
 
+function stripEnv(raw: string | undefined): string {
+  const trimmed = (raw || '').trim();
+  if ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith("'") && trimmed.endsWith("'"))) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
 function getBrevoConfig(): { apiKey: string; fromEmail: string; fromName: string } | null {
-  const apiKey = (process.env.BREVO_API_KEY || '').trim();
-  const fromEmail = (process.env.MAIL_FROM_EMAIL || process.env.BREVO_SENDER_EMAIL || process.env.SMTP_USER || '').trim();
-  const fromName = (process.env.MAIL_FROM_NAME || 'Syphra').trim() || 'Syphra';
+  const apiKey = stripEnv(process.env.BREVO_API_KEY);
+  const fromEmail = stripEnv(process.env.MAIL_FROM_EMAIL) || stripEnv(process.env.BREVO_SENDER_EMAIL) || stripEnv(process.env.SMTP_USER);
+  const fromName = stripEnv(process.env.MAIL_FROM_NAME) || 'Syphra';
   if (!apiKey || !fromEmail) return null;
   return { apiKey, fromEmail, fromName };
 }
@@ -39,20 +47,20 @@ function getSmtpConfig(): {
   fromEmail: string;
   fromName: string;
 } | null {
-  const user = (process.env.SMTP_USER || '').trim();
-  const pass = (process.env.SMTP_PASS || '').replace(/\s+/g, '');
+  const user = stripEnv(process.env.SMTP_USER);
+  const pass = stripEnv(process.env.SMTP_PASS).replace(/\s+/g, '');
   if (!user || !pass) return null;
-  const host = (process.env.SMTP_HOST || 'smtp.gmail.com').trim();
-  const port = Number(process.env.SMTP_PORT || 465) || 465;
-  const fromEmail = (process.env.MAIL_FROM_EMAIL || user).trim() || user;
-  const fromName = (process.env.MAIL_FROM_NAME || 'Syphra').trim() || 'Syphra';
+  const host = stripEnv(process.env.SMTP_HOST) || 'smtp.gmail.com';
+  const port = Number(stripEnv(process.env.SMTP_PORT) || 465) || 465;
+  const fromEmail = stripEnv(process.env.MAIL_FROM_EMAIL) || user;
+  const fromName = stripEnv(process.env.MAIL_FROM_NAME) || 'Syphra';
   return { host, port, user, pass, fromEmail, fromName };
 }
 
 export function getMailerConfigStatus(): MailerConfigStatus {
   const hasBrevo = Boolean(getBrevoConfig());
   const hasSmtp = Boolean(getSmtpConfig());
-  const pref = (process.env.MAIL_PROVIDER || '').trim().toLowerCase();
+  const pref = stripEnv(process.env.MAIL_PROVIDER).toLowerCase();
   let primaryProvider: MailerConfigStatus['primaryProvider'] = 'none';
   if (pref === 'smtp' && hasSmtp) primaryProvider = 'smtp';
   else if (pref === 'brevo' && hasBrevo) primaryProvider = 'brevo';
@@ -97,6 +105,9 @@ async function sendViaSmtp(opts: SyphraMailOptions): Promise<void> {
     host: cfg.host,
     port: cfg.port,
     secure: cfg.port === 465,
+    connectionTimeout: 5000,
+    greetingTimeout: 5000,
+    socketTimeout: 7000,
     auth: {
       user: cfg.user,
       pass: cfg.pass,

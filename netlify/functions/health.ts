@@ -37,6 +37,13 @@ function isCloudinaryEnvPresent(): boolean {
 }
 
 export default async function handler(): Promise<Response> {
+  const hasBrevo = Boolean(
+    stripEnvValue(process.env.BREVO_API_KEY) &&
+      (stripEnvValue(process.env.MAIL_FROM_EMAIL) ||
+        stripEnvValue(process.env.BREVO_SENDER_EMAIL) ||
+        stripEnvValue(process.env.SMTP_USER)),
+  );
+  const hasSmtp = Boolean(stripEnvValue(process.env.SMTP_USER) && stripEnvValue(process.env.SMTP_PASS));
   return new Response(
     JSON.stringify({
       ok: true,
@@ -44,6 +51,9 @@ export default async function handler(): Promise<Response> {
       timestamp: Date.now(),
       firebaseAdminConfigured: isFirebaseAdminEnvPresent(),
       cloudinaryConfigured: isCloudinaryEnvPresent(),
+      mailerConfigured: hasBrevo || hasSmtp,
+      hasBrevo,
+      hasSmtp,
     }),
     {
       status: 200,

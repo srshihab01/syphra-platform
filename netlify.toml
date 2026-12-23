@@ -9,6 +9,7 @@
 
 [functions]
   node_bundler = "esbuild"
+  external_node_modules = ["firebase-admin", "nodemailer", "@google/genai", "google-auth-library"]
   included_files = ["netlify/functions/**"]
 
 [[redirects]]
