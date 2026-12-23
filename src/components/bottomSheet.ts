@@ -1,3 +1,5 @@
+import { applyTranslationsToDom } from '../i18n/i18n';
+
 const sheetStack: string[] = [];
 const closeCallbacks = new Map<string, () => void>();
 const closeTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -31,6 +33,7 @@ export function openBottomSheet(id: string): void {
 
   modal.classList.remove('hidden');
   modal.setAttribute('aria-hidden', 'false');
+  applyTranslationsToDom(modal);
 
   const panel = modal.querySelector<HTMLElement>('.sy-sheet-panel');
   if (panel) {

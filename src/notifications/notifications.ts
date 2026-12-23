@@ -13,10 +13,11 @@ import {
 import { appState, BRAND_FALLBACK_ICON } from '../app/state';
 import { showToast } from '../components/toast';
 import { firestore, rtdb } from '../firebase/client';
+import { t } from '../i18n/i18n';
 import { apiFetch } from '../services/api';
 import type { NotificationRecord } from '../types/models';
 import { isQuotaExceededError } from '../utils/quota';
-import { buildAvatarFallback, escapeHtml, getRelativeTimeString, sanitizeUrl } from '../utils/sanitize';
+import { buildAvatarFallback, escapeHtml, getRelativeTimeString, getVerifiedBadgeMarkup, sanitizeUrl } from '../utils/sanitize';
 
 export interface NotificationHooks {
   onOpenPost?: (postId: string, authorUid: string) => void;
@@ -120,6 +121,19 @@ function applyResolvedActorAvatar(actorUid: string, pfpUrl: string): void {
   });
 }
 
+const actorVerifiedCache = new Map<string, boolean>();
+
+function applyResolvedActorVerified(actorUid: string, isVerified: boolean): void {
+  if (!isVerified) return;
+  const container = document.getElementById('notifications-list-container');
+  if (!container) return;
+  container.querySelectorAll<HTMLElement>('[data-notif-title-uid]').forEach((titleEl) => {
+    if (titleEl.dataset.notifTitleUid !== actorUid) return;
+    if (titleEl.querySelector('.sy-verified-badge')) return;
+    titleEl.insertAdjacentHTML('beforeend', getVerifiedBadgeMarkup(12));
+  });
+}
+
 async function hydrateNotificationActorAvatars(uids: string[]): Promise<void> {
   if (!rtdb || uids.length === 0) return;
   const pending = uids.filter((uid) => uid && !inFlightAvatarLookups.has(uid));
@@ -129,13 +143,23 @@ async function hydrateNotificationActorAvatars(uids: string[]): Promise<void> {
   await Promise.allSettled(
     pending.map(async (uid) => {
       try {
-        const snap = await get(ref(rtdb, `users/${uid}/pfp`));
-        if (snap.exists()) {
-          const val = String(snap.val() || '');
+        const [pfpSnap, verifiedSnap] = await Promise.all([
+          get(ref(rtdb, `users/${uid}/pfp`)),
+          get(ref(rtdb, `users/${uid}/isVerified`)).catch(() => null),
+        ]);
+        if (pfpSnap.exists()) {
+          const val = String(pfpSnap.val() || '');
           if (isRenderableAvatarUrl(val)) {
             actorPfpCache.set(uid, val);
             applyResolvedActorAvatar(uid, val);
           }
+        }
+        if (verifiedSnap && verifiedSnap.exists()) {
+          const isVerified = Boolean(verifiedSnap.val());
+          actorVerifiedCache.set(uid, isVerified);
+          const cached = appState.usersCache.get(uid);
+          if (cached) cached.isVerified = isVerified;
+          if (isVerified) applyResolvedActorVerified(uid, true);
         }
       } catch {
         // ignore transient network/rule error; generated avatar fallback stays visible
@@ -189,17 +213,25 @@ function writeLocalNotifications(uid: string, items: NotificationRecord[]): void
 }
 
 function getMergedNotifications(): NotificationRecord[] {
-  const seen = new Set<string>();
+  const seenIds = new Set<string>();
+  const seenReactionKeys = new Set<string>();
   const combined: NotificationRecord[] = [];
-  for (const item of [...remoteNotifications, ...rtdbNotifications, ...localNotifications]) {
-    if (!item?.id || seen.has(item.id)) continue;
-    seen.add(item.id);
+  const raw = [...remoteNotifications, ...rtdbNotifications, ...localNotifications].sort(
+    (a, b) => toEpochMs(b.createdAt) - toEpochMs(a.createdAt),
+  );
+  for (const item of raw) {
+    if (!item?.id || seenIds.has(item.id)) continue;
+    seenIds.add(item.id);
+    if (item.type === 'reaction' && item.targetId && item.actorUid) {
+      const rKey = `${item.type}|${item.actorUid}|${item.targetId}`;
+      if (seenReactionKeys.has(rKey)) continue;
+      seenReactionKeys.add(rKey);
+    }
     combined.push({
       ...item,
       createdAt: toEpochMs(item.createdAt),
     });
   }
-  combined.sort((a, b) => toEpochMs(b.createdAt) - toEpochMs(a.createdAt));
   return combined;
 }
 
@@ -341,11 +373,17 @@ export async function pushAppNotification(params: {
     persistedRemote = false;
   }
 
-  // Path 2: Direct RTDB push so cross-user reaction/comment/share/reply/follow notifications work in real time
+  // Path 2: Direct RTDB write (deterministic key for reactions so updating a reaction replaces instead of duplicating)
   if (!persistedRemote && rtdb && myUid) {
     try {
-      const newRef = push(ref(rtdb, `user_notifications/${params.recipientUid}`));
-      await set(newRef, {
+      const safeTargetKey =
+        params.type === 'reaction' && targetId
+          ? `rx_${myUid}_${targetId}`.replace(/[.#$[\]/:\s]+/g, '_').slice(0, 140)
+          : '';
+      const targetRef = safeTargetKey
+        ? ref(rtdb, `user_notifications/${params.recipientUid}/${safeTargetKey}`)
+        : push(ref(rtdb, `user_notifications/${params.recipientUid}`));
+      await set(targetRef, {
         recipientUid: params.recipientUid,
         type: params.type,
         title,
@@ -441,9 +479,16 @@ export function renderNotificationsList(): void {
       const cachedLive = getCachedActorPfp(n.actorUid);
       const validStored = isRenderableAvatarUrl(n.actorPfp) ? sanitizeUrl(n.actorPfp) : '';
       const avatar = cachedLive || validStored || buildAvatarFallback(actorName);
-      if (n.actorUid && !cachedLive && (!validStored || validStored === BRAND_FALLBACK_ICON)) {
+      if (
+        n.actorUid &&
+        ((!cachedLive && (!validStored || validStored === BRAND_FALLBACK_ICON)) ||
+          !actorVerifiedCache.has(n.actorUid))
+      ) {
         uidsToHydrate.add(n.actorUid);
       }
+      const isActorVerified = Boolean(
+        n.actorUid && (actorVerifiedCache.get(n.actorUid) || appState.usersCache.get(n.actorUid)?.isVerified),
+      );
       const unreadClass = n.read ? 'opacity-80' : 'bg-blue-600/10 border-blue-500/35';
       const badge = getTypeBadgeStyle(n.type);
       return `
@@ -456,10 +501,10 @@ export function renderNotificationsList(): void {
           </div>
           <div class="flex-1 min-w-0">
             <div class="flex items-center justify-between gap-2">
-              <p class="text-xs font-bold text-[var(--sy-text)] truncate">${escapeHtml(n.title)}</p>
+              <p data-notif-title-uid="${escapeHtml(n.actorUid || '')}" class="text-xs font-bold text-[var(--sy-text)] inline-flex items-center min-w-0 max-w-full"><span class="truncate leading-tight">${escapeHtml(t(n.title))}</span>${isActorVerified ? getVerifiedBadgeMarkup(12) : ''}</p>
               <span class="text-[10px] text-[var(--sy-text-muted)] shrink-0">${escapeHtml(getRelativeTimeString(n.createdAt))}</span>
             </div>
-            <p class="text-xs text-[var(--sy-text-secondary)] mt-0.5 break-words">${escapeHtml(n.body)}</p>
+            <p class="text-xs text-[var(--sy-text-secondary)] mt-0.5 break-words">${escapeHtml(t(n.body))}</p>
           </div>
           ${n.read ? '' : '<span class="w-2 h-2 rounded-full bg-blue-500 shrink-0 mt-1.5"></span>'}
         </button>`;

@@ -173,6 +173,9 @@ export function renderAppShellHtml(): string {
             </button>
           </div>
           <p id="auth-error-pass" class="text-red-500 text-[11px] mt-1 hidden font-semibold pl-1">Please enter a valid password.</p>
+          <div id="auth-forgot-row" class="flex justify-end mt-1.5 px-0.5">
+            <button type="button" onclick="openForgotPasswordSheet()" class="text-[11px] font-bold text-blue-500 hover:underline">Forgot Password?</button>
+          </div>
         </div>
 
         <div id="auth-conf-pass-group" class="hidden">
@@ -497,10 +500,24 @@ export function renderAppShellHtml(): string {
 
         <div class="max-w-xl mx-auto pb-24">
 
-          <!-- Top Accounts Switcher (Telegram Style) -->
-          <div class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)]">
-            <p class="px-4 pt-3 pb-1.5 text-xs font-extrabold text-blue-500 tracking-wide">Accounts</p>
-            <div id="settings-top-accounts-list" class="divide-y divide-[var(--sy-border)]"></div>
+          <!-- Single-Account Profile Card (Clean Modern Settings Header) -->
+          <div id="settings-profile-card" class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)] px-4 py-4 flex items-center gap-3.5">
+            <button type="button" onclick="openSettingsSubPage('screen-settings-account')" class="relative shrink-0 rounded-full focus:outline-none">
+              <img id="settings-card-pfp" src="${BRAND_FALLBACK_ICON}" alt="Profile" class="w-14 h-14 rounded-full object-cover border border-[var(--sy-border)] bg-[var(--sy-surface-muted)]">
+              <span class="absolute bottom-0 right-0 w-3.5 h-3.5 rounded-full bg-emerald-500 border-2 border-[var(--sy-surface)]"></span>
+            </button>
+            <div class="flex-1 min-w-0">
+              <button type="button" onclick="openSettingsSubPage('screen-settings-account')" class="w-full text-left min-w-0">
+                <p id="settings-card-name" class="text-[15px] font-black text-[var(--sy-text)] inline-flex items-center min-w-0 max-w-full"><span class="truncate leading-tight">Syphra Member</span></p>
+                <p id="settings-card-sub" class="text-xs font-semibold text-[var(--sy-text-muted)] truncate mt-0.5">@user</p>
+              </button>
+            </div>
+            <div class="flex items-center gap-1.5 shrink-0">
+              <button type="button" onclick="openEditInfoModal()" class="px-3 py-1.5 rounded-full bg-[var(--sy-surface-muted)] hover:opacity-85 text-xs font-bold text-[var(--sy-text)] transition">Edit</button>
+              <button type="button" onclick="openSettingsSubPage('screen-settings-account')" aria-label="View account details" class="w-8 h-8 rounded-full bg-blue-500/10 text-blue-500 hover:bg-blue-500/20 flex items-center justify-center transition">
+                <i class="fas fa-user text-xs"></i>
+              </button>
+            </div>
           </div>
 
           <!-- Group 1: Account -->
@@ -572,6 +589,20 @@ export function renderAppShellHtml(): string {
                 </div>
               </div>
               <i class="fas fa-chevron-right text-xs text-[var(--sy-text-muted)] shrink-0"></i>
+            </button>
+
+            <button type="button" onclick="openLanguageSettingsPage()" class="w-full min-h-[56px] px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[var(--sy-surface-muted)] transition">
+              <div class="flex items-center gap-3.5 min-w-0">
+                <span class="w-9 h-9 rounded-xl bg-sky-500 text-white flex items-center justify-center shrink-0"><i class="fas fa-globe text-sm"></i></span>
+                <div class="min-w-0">
+                  <p class="text-sm font-bold truncate">Language</p>
+                  <p class="text-[11px] text-[var(--sy-text-muted)] truncate">App language & region</p>
+                </div>
+              </div>
+              <div class="flex items-center gap-2 shrink-0">
+                <span id="settings-language-label" data-i18n-skip class="text-[11.5px] font-bold text-blue-500 max-w-[120px] truncate">English</span>
+                <i class="fas fa-chevron-right text-xs text-[var(--sy-text-muted)] shrink-0"></i>
+              </div>
             </button>
 
             <button type="button" onclick="openSettingsSubPage('screen-settings-storage')" class="w-full min-h-[56px] px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[var(--sy-surface-muted)] transition">
@@ -808,7 +839,7 @@ export function renderAppShellHtml(): string {
             <span id="drawer-profile-online" class="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full border-2 border-[var(--sy-surface)] bg-emerald-500"></span>
           </div>
           <div class="min-w-0">
-            <p id="drawer-profile-name" class="text-xs font-black truncate flex items-center"></p>
+            <p id="drawer-profile-name" class="text-xs font-black inline-flex items-center min-w-0 max-w-full"></p>
             <p id="drawer-profile-username" class="text-[10px] text-[var(--sy-text-muted)] truncate"></p>
           </div>
         </button>
@@ -930,7 +961,7 @@ export function renderAppShellHtml(): string {
         <button type="button" onclick="closeSubPage('screen-security-center')" class="p-1.5 text-blue-600"><i class="fas fa-chevron-left text-base"></i></button>
         <h1 class="text-base font-black name-font truncate">Devices & Active Sessions</h1>
       </div>
-      <span class="px-3 py-1 rounded-full bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 text-[11px] font-bold shrink-0">Protected</span>
+      <span id="security-center-status-badge" class="px-3 py-1 rounded-full bg-[var(--sy-surface-muted)] text-[var(--sy-text-secondary)] text-[11px] font-bold shrink-0">Standard</span>
     </header>
     <div id="security-center-scroll" class="flex-1 overflow-y-auto w-full pb-12">
       <div class="mt-3 border-y border-[var(--sy-border)] bg-[var(--sy-surface)]">
@@ -945,14 +976,14 @@ export function renderAppShellHtml(): string {
       </div>
 
       <div class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)] divide-y divide-[var(--sy-border)]">
-        <button type="button" onclick="challengePasscodeSecurity()" class="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-[var(--sy-surface-muted)] transition">
+        <button type="button" onclick="openChatLockSetup()" class="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-[var(--sy-surface-muted)] transition">
           <div class="flex items-center gap-3.5 min-w-0">
             <div class="w-10 h-10 rounded-xl bg-blue-500/10 text-blue-600 flex items-center justify-center shrink-0">
               <i class="fas fa-lock text-base"></i>
             </div>
             <div class="min-w-0">
               <p class="text-sm font-extrabold">Chat Lock</p>
-              <p class="text-[11px] text-[var(--sy-text-muted)] font-medium">Password-protected chats</p>
+              <p class="text-[11px] text-[var(--sy-text-muted)] font-medium">Passcode, recovery email & auto-lock</p>
             </div>
           </div>
           <div class="flex items-center gap-2 shrink-0">
@@ -968,11 +999,11 @@ export function renderAppShellHtml(): string {
             </div>
             <div class="min-w-0">
               <p class="text-sm font-extrabold">2FA Protection</p>
-              <p class="text-[11px] text-[var(--sy-text-muted)] font-medium">Server-hashed passcode</p>
+              <p class="text-[11px] text-[var(--sy-text-muted)] font-medium">Server-hashed passcode & recovery</p>
             </div>
           </div>
           <div class="flex items-center gap-2 shrink-0">
-            <span id="security-2fa-pill" class="px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[11px] font-bold">Enabled</span>
+            <span id="security-2fa-pill" class="px-2.5 py-1 rounded-full bg-[var(--sy-surface-muted)] text-[var(--sy-text-secondary)] text-[11px] font-bold">Off</span>
             <i class="fas fa-chevron-right text-xs text-[var(--sy-text-muted)]"></i>
           </div>
         </button>
@@ -1064,13 +1095,18 @@ export function renderAppShellHtml(): string {
         </button>
       </section>
 
-      <!-- Accounts Group (Telegram Bottom Section) -->
-      <section class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)] divide-y divide-[var(--sy-border)]">
-        <button type="button" onclick="openAccountsSubPage(); showAddAccountForm();" class="w-full min-h-[52px] px-4 py-3 flex items-center gap-3.5 text-left hover:bg-[var(--sy-surface-muted)] transition">
-          <span class="w-8 h-8 rounded-full bg-blue-500/15 text-blue-500 flex items-center justify-center shrink-0"><i class="fas fa-plus text-xs"></i></span>
-          <span class="text-sm font-bold text-blue-500">Add Account</span>
+      <!-- Devices & Active Sessions (Single-Account Security Replacement) -->
+      <section class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)]">
+        <button type="button" onclick="openSecurityCenter()" class="w-full min-h-[56px] px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[var(--sy-surface-muted)] transition">
+          <div class="flex items-center gap-3.5 min-w-0">
+            <span class="w-8 h-8 rounded-full bg-emerald-500 text-white flex items-center justify-center shrink-0"><i class="fas fa-laptop-medical text-xs"></i></span>
+            <div class="min-w-0">
+              <p class="text-sm font-bold truncate">Devices & Active Sessions</p>
+              <p class="text-[11px] text-[var(--sy-text-muted)] truncate">Review logged-in devices & security events</p>
+            </div>
+          </div>
+          <i class="fas fa-chevron-right text-xs text-[var(--sy-text-muted)] shrink-0"></i>
         </button>
-        <div id="account-page-saved-list" class="divide-y divide-[var(--sy-border)]"></div>
       </section>
 
       <!-- Log Out -->
@@ -1306,6 +1342,21 @@ export function renderAppShellHtml(): string {
         </div>
       </div>
     </div>
+  </div>
+
+  <!-- Language & Region Sub-Page (35+ Countries / Languages) -->
+  <div id="screen-settings-language" class="fixed inset-0 z-[70] bg-[var(--sy-bg)] text-[var(--sy-text)] hidden flex flex-col">
+    <header class="glass sticky top-0 px-4 py-3 border-b border-[var(--sy-border)] flex items-center gap-3">
+      <button type="button" onclick="closeLanguageSettingsPage()" class="p-1.5 text-blue-500"><i class="fas fa-arrow-left text-lg"></i></button>
+      <h1 class="text-base font-black name-font">Language</h1>
+    </header>
+    <div class="p-3 bg-[var(--sy-surface)] border-b border-[var(--sy-border)]">
+      <div class="relative">
+        <i class="fas fa-search absolute left-3.5 top-1/2 -translate-y-1/2 text-xs text-[var(--sy-text-muted)]"></i>
+        <input id="settings-language-search" type="search" oninput="filterLanguageSettingsList(this.value)" placeholder="Search language or country..." class="w-full pl-9 pr-3 py-2.5 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] outline-none focus:border-blue-500 text-sm font-semibold">
+      </div>
+    </div>
+    <div id="settings-language-list" class="flex-1 overflow-y-auto divide-y divide-[var(--sy-border)] bg-[var(--sy-surface)] pb-12"></div>
   </div>
 
   <!-- 5. Appearance & Chat Settings Sub-Page (Edge-to-Edge Flat Design) -->
@@ -1593,7 +1644,7 @@ export function renderAppShellHtml(): string {
         <button type="button" onclick="closeChat()" class="p-1 text-blue-500"><i class="fas fa-arrow-left text-lg"></i></button>
         <img id="chat-with-img" src="" alt="" class="w-9 h-9 rounded-full object-cover cursor-pointer border border-[var(--sy-border)]" onclick="handleChatHeaderClick()">
         <div class="cursor-pointer min-w-0" onclick="handleChatHeaderClick()">
-          <h4 id="chat-with-name" class="font-black text-sm name-font flex items-center truncate">...</h4>
+          <h4 id="chat-with-name" class="font-black text-sm name-font inline-flex items-center min-w-0 max-w-full">...</h4>
           <p id="chat-status" class="text-[10px] text-[var(--sy-text-muted)] font-semibold truncate">offline</p>
         </div>
       </div>
@@ -1820,7 +1871,7 @@ export function renderAppShellHtml(): string {
       <div class="flex items-center gap-2.5 cursor-pointer min-w-0" id="story-viewer-profile-trigger">
         <img id="story-viewer-pfp" src="" alt="" class="w-9 h-9 rounded-full object-cover border border-white/80 shrink-0">
         <div class="min-w-0">
-          <h4 id="story-viewer-name" class="font-black text-xs text-white name-font flex items-center truncate">...</h4>
+          <h4 id="story-viewer-name" class="font-black text-xs text-white name-font inline-flex items-center min-w-0 max-w-full">...</h4>
           <span id="story-viewer-time" class="text-[10px] text-zinc-300 font-semibold font-sans block">...</span>
         </div>
       </div>
@@ -2383,7 +2434,7 @@ export function renderAppShellHtml(): string {
         <div class="flex items-center gap-3 min-w-0">
           <img id="pd-user-img" src="" alt="" class="w-8 h-8 rounded-full object-cover border border-[var(--sy-border)] shrink-0">
           <div class="min-w-0">
-            <h4 id="pd-user-name" class="font-black text-xs name-font flex items-center truncate">...</h4>
+            <h4 id="pd-user-name" class="font-black text-xs name-font inline-flex items-center min-w-0 max-w-full">...</h4>
             <span id="pd-time" class="text-[9px] text-[var(--sy-text-muted)] font-bold">...</span>
           </div>
         </div>
@@ -2497,8 +2548,12 @@ export function renderAppShellHtml(): string {
           <p id="edit-phone-error" class="text-red-500 text-[10px] mt-1 hidden"></p>
         </div>
         <div>
-          <label class="block text-[10px] text-[var(--sy-text-muted)] mb-1">Email</label>
-          <input id="edit-email-input" type="email" class="w-full p-3 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] outline-none font-semibold">
+          <div class="flex items-center justify-between mb-1">
+            <label class="block text-[10px] text-[var(--sy-text-muted)]">Email</label>
+            <button type="button" id="btn-remove-verified-email" onclick="removeVerifiedAccountEmail()" class="hidden text-[10px] font-bold text-rose-500 hover:underline">Remove</button>
+          </div>
+          <input id="edit-email-input" type="email" placeholder="name@gmail.com" class="w-full p-3 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] outline-none font-semibold">
+          <p class="text-[10px] text-[var(--sy-text-muted)] mt-1">New or changed emails must be verified with a 6-digit code sent by Syphra.</p>
           <p id="edit-email-error" class="text-red-500 text-[10px] mt-1 hidden"></p>
         </div>
       </div>
@@ -2692,6 +2747,7 @@ export function renderAppShellHtml(): string {
           <i class="far fa-eye text-xs"></i>
         </button>
       </div>
+      <p id="challenge-password-error" class="hidden text-[11px] font-semibold text-rose-500 text-center"></p>
       <div class="flex gap-2 font-bold">
         <button id="btn-challenge-verify" type="button" onclick="submitPasswordChallenge()" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white py-3 rounded-xl text-xs">Verify</button>
         <button type="button" onclick="closeBottomSheet('sheet-challenge-password')" class="flex-1 bg-[var(--sy-surface-muted)] py-3 rounded-xl text-xs">Cancel</button>
@@ -2733,49 +2789,171 @@ export function renderAppShellHtml(): string {
     </div>
   </div>
 
-  <!-- CHAT LOCK PASSWORD FULL SUB-PAGE (Edge-to-Edge Full Width, Telegram Style) -->
+  <!-- CHAT LOCK & SECURITY FULL SUB-PAGE (Multi-Step Telegram Design) -->
   <div id="screen-settings-chatlock" class="fixed inset-0 z-[135] bg-[var(--sy-bg)] text-[var(--sy-text)] hidden flex flex-col">
     <header class="glass sticky top-0 px-4 py-3 border-b border-[var(--sy-border)] flex items-center justify-between">
       <div class="flex items-center gap-3">
         <button type="button" onclick="closeSettingsSubPage('screen-settings-chatlock')" aria-label="Back" class="w-9 h-9 rounded-full bg-[var(--sy-surface-muted)] flex items-center justify-center text-[var(--sy-text)] hover:opacity-85 transition"><i class="fas fa-arrow-left text-sm"></i></button>
-        <h1 class="text-base font-black name-font">Chat Lock Password</h1>
+        <h1 class="text-base font-black name-font">Chat Lock & Security</h1>
       </div>
+      <span id="chatlock-header-pill" class="px-2.5 py-1 rounded-full bg-[var(--sy-surface-muted)] text-[var(--sy-text-muted)] text-[11px] font-bold">Off</span>
     </header>
     <div class="flex-1 overflow-y-auto pb-12 w-full">
-      <section class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)] px-4 py-4 flex items-center gap-3.5">
-        <span class="w-10 h-10 rounded-full bg-blue-500/15 text-blue-500 flex items-center justify-center shrink-0"><i class="fas fa-key text-base"></i></span>
-        <div class="min-w-0">
-          <p class="text-sm font-bold text-[var(--sy-text)]">Protect your Chats</p>
-          <p class="text-xs text-[var(--sy-text-secondary)] leading-relaxed">Use any strong password with at least 8 characters (letters, numbers, and symbols supported).</p>
-        </div>
-      </section>
+      <!-- Step 1: Account Password Verification Gate -->
+      <div id="chatlock-gate-view" class="hidden w-full">
+        <section class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)] px-4 py-6 flex flex-col items-center text-center">
+          <div class="w-16 h-16 rounded-2xl bg-blue-500/12 text-blue-500 flex items-center justify-center text-2xl mb-4">
+            <i class="fas fa-user-shield"></i>
+          </div>
+          <h2 class="text-base font-black name-font text-[var(--sy-text)]">Verify Account Password</h2>
+          <p class="text-xs text-[var(--sy-text-secondary)] leading-relaxed max-w-xs mt-1.5">
+            For your security, please enter your Syphra account password before accessing Chat Lock settings.
+          </p>
+        </section>
 
-      <section class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)] divide-y divide-[var(--sy-border)]">
-        <div class="relative px-4 py-3 flex items-center">
-          <input id="setup-chatlock-pass" type="password" autocomplete="new-password" placeholder="Enter Chat Lock password" class="w-full py-2 pr-10 bg-transparent outline-none text-sm font-semibold text-[var(--sy-text)] placeholder:text-[var(--sy-text-muted)]">
-          <button type="button" data-toggle-pass="setup-chatlock-pass" onclick="togglePasswordVisibility('setup-chatlock-pass', this)" aria-label="Show password" aria-pressed="false" class="absolute right-3 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] transition">
-            <i class="far fa-eye text-xs"></i>
+        <section class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)]">
+          <div class="relative px-4 py-3 flex items-center">
+            <input id="chatlock-gate-pass" type="password" autocomplete="current-password" placeholder="Account Password" class="w-full py-2 pr-10 bg-transparent outline-none text-sm font-semibold text-[var(--sy-text)] placeholder:text-[var(--sy-text-muted)]">
+            <button type="button" data-toggle-pass="chatlock-gate-pass" onclick="togglePasswordVisibility('chatlock-gate-pass', this)" aria-label="Show password" aria-pressed="false" class="absolute right-3 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] transition">
+              <i class="far fa-eye text-xs"></i>
+            </button>
+          </div>
+        </section>
+        <p id="chatlock-gate-error" class="hidden px-4 pt-2 text-[11.5px] font-semibold text-rose-500"></p>
+
+        <div class="px-4 mt-5 space-y-2.5">
+          <button id="btn-chatlock-gate-verify" type="button" onclick="verifyChatLockAccountGate()" class="w-full py-3.5 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-extrabold active:scale-[0.98] transition">Continue</button>
+          <button type="button" onclick="openForgotPasswordSheet()" class="w-full py-2.5 text-xs font-bold text-blue-500 hover:underline transition">Forgot Account Password?</button>
+        </div>
+      </div>
+
+      <!-- OFF State View -->
+      <div id="chatlock-off-view" class="w-full">
+        <div class="px-6 py-10 flex flex-col items-center text-center">
+          <div class="w-20 h-20 rounded-3xl bg-blue-500/12 text-blue-500 flex items-center justify-center text-3xl mb-5">
+            <i class="fas fa-lock"></i>
+          </div>
+          <h2 class="text-lg font-black name-font text-[var(--sy-text)]">Lock Your Chats</h2>
+          <p class="text-xs text-[var(--sy-text-secondary)] leading-relaxed max-w-xs mt-2">
+            Require a separate passcode whenever you open your Inbox. Protects private chats even if someone unlocks your phone.
+          </p>
+          <button type="button" onclick="showChatLockForm('setup')" class="mt-6 w-full max-w-xs py-3.5 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-extrabold active:scale-[0.98] transition shadow-sm">
+            Turn On Chat Lock
           </button>
         </div>
-        <div class="relative px-4 py-3 flex items-center">
-          <input id="setup-chatlock-conf" type="password" autocomplete="new-password" placeholder="Confirm Chat Lock password" class="w-full py-2 pr-10 bg-transparent outline-none text-sm font-semibold text-[var(--sy-text)] placeholder:text-[var(--sy-text-muted)]">
-          <button type="button" data-toggle-pass="setup-chatlock-conf" onclick="togglePasswordVisibility('setup-chatlock-conf', this)" aria-label="Show password" aria-pressed="false" class="absolute right-3 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] transition">
-            <i class="far fa-eye text-xs"></i>
-          </button>
-        </div>
-      </section>
-      <p id="setup-chatlock-error" class="hidden px-4 pt-2 text-[11.5px] font-semibold text-rose-500"></p>
 
-      <section class="mt-4 bg-[var(--sy-surface)] border-y border-[var(--sy-border)] divide-y divide-[var(--sy-border)] font-bold">
-        <button id="btn-save-chatlock" type="button" onclick="submitNewChatLockPassword()" class="w-full min-h-[52px] px-4 py-3.5 text-left text-sm text-blue-500 hover:bg-[var(--sy-surface-muted)] flex items-center justify-between transition">
-          <span>Enable / Update Chat Lock</span>
-          <i class="fas fa-check text-xs"></i>
-        </button>
-        <button id="btn-disable-chatlock" type="button" onclick="disableChatLock()" class="hidden w-full min-h-[52px] px-4 py-3.5 text-left text-sm text-red-500 hover:bg-red-500/10 flex items-center justify-between transition">
-          <span>Disable Chat Lock</span>
-          <i class="fas fa-unlock text-xs"></i>
-        </button>
-      </section>
+        <section class="mt-2 bg-[var(--sy-surface)] border-y border-[var(--sy-border)]">
+          <div class="w-full min-h-[56px] px-4 py-3.5 flex items-center justify-between gap-3">
+            <div class="flex items-center gap-3 min-w-0">
+              <span class="w-8 h-8 rounded-xl bg-purple-500/12 text-purple-500 flex items-center justify-center shrink-0"><i class="fas fa-hourglass-half text-xs"></i></span>
+              <div class="min-w-0">
+                <p class="text-sm font-bold">Self-Destruct Chats</p>
+                <p class="text-[11px] text-[var(--sy-text-muted)]">Expire new messages after 24h</p>
+              </div>
+            </div>
+            <label class="relative inline-flex items-center cursor-pointer shrink-0">
+              <input type="checkbox" id="chatlock-off-destruct-toggle" class="sr-only peer" onchange="toggleSelfDestructFromChatLock(this.checked)">
+              <div class="w-10 h-5.5 bg-zinc-700 rounded-full peer peer-checked:after:translate-x-[18px] after:content-[''] after:absolute after:top-[3px] after:left-[3px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-blue-600"></div>
+            </label>
+          </div>
+        </section>
+      </div>
+
+      <!-- ON State View -->
+      <div id="chatlock-on-view" class="hidden w-full">
+        <section class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)] px-4 py-5 flex items-center gap-3.5">
+          <span class="w-12 h-12 rounded-2xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center shrink-0 text-lg"><i class="fas fa-lock"></i></span>
+          <div class="min-w-0">
+            <p class="text-sm font-black text-[var(--sy-text)]">Chat Lock is Active</p>
+            <p class="text-xs text-[var(--sy-text-secondary)] leading-relaxed mt-0.5">Your Inbox is protected with a hashed passcode.</p>
+          </div>
+        </section>
+
+        <section class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)] divide-y divide-[var(--sy-border)]">
+          <button type="button" onclick="showChatLockForm('change')" class="w-full min-h-[54px] px-4 py-3.5 text-left flex items-center justify-between hover:bg-[var(--sy-surface-muted)] transition">
+            <div class="flex items-center gap-3">
+              <span class="w-8 h-8 rounded-xl bg-blue-500/12 text-blue-500 flex items-center justify-center"><i class="fas fa-key text-xs"></i></span>
+              <span class="text-sm font-bold">Change Passcode</span>
+            </div>
+            <i class="fas fa-chevron-right text-xs text-[var(--sy-text-muted)]"></i>
+          </button>
+          <button type="button" onclick="cycleChatLockAutoTimer()" class="w-full min-h-[54px] px-4 py-3.5 text-left flex items-center justify-between hover:bg-[var(--sy-surface-muted)] transition">
+            <div class="flex items-center gap-3">
+              <span class="w-8 h-8 rounded-xl bg-amber-500/12 text-amber-500 flex items-center justify-center"><i class="fas fa-clock text-xs"></i></span>
+              <span class="text-sm font-bold">Auto-Lock</span>
+            </div>
+            <span id="chatlock-autolock-label" class="text-xs font-bold text-blue-500">Immediately</span>
+          </button>
+          <button type="button" onclick="openRecoveryEmailSheet('chatlock')" class="w-full min-h-[54px] px-4 py-3.5 text-left flex items-center justify-between gap-2 hover:bg-[var(--sy-surface-muted)] transition">
+            <div class="flex items-center gap-3 min-w-0">
+              <span class="w-8 h-8 rounded-xl bg-sky-500/12 text-sky-500 flex items-center justify-center shrink-0"><i class="fas fa-envelope text-xs"></i></span>
+              <div class="min-w-0">
+                <p class="text-sm font-bold">Recovery Email</p>
+                <p id="chatlock-recovery-label" class="text-[11px] text-[var(--sy-text-muted)] truncate">Not set</p>
+              </div>
+            </div>
+            <i class="fas fa-chevron-right text-xs text-[var(--sy-text-muted)] shrink-0"></i>
+          </button>
+        </section>
+
+        <section class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)]">
+          <div class="w-full min-h-[56px] px-4 py-3.5 flex items-center justify-between gap-3">
+            <div class="flex items-center gap-3 min-w-0">
+              <span class="w-8 h-8 rounded-xl bg-purple-500/12 text-purple-500 flex items-center justify-center shrink-0"><i class="fas fa-hourglass-half text-xs"></i></span>
+              <div class="min-w-0">
+                <p class="text-sm font-bold">Self-Destruct Chats</p>
+                <p class="text-[11px] text-[var(--sy-text-muted)]">Expire new messages after 24h</p>
+              </div>
+            </div>
+            <label class="relative inline-flex items-center cursor-pointer shrink-0">
+              <input type="checkbox" id="chatlock-destruct-toggle" class="sr-only peer" onchange="toggleSelfDestructFromChatLock(this.checked)">
+              <div class="w-10 h-5.5 bg-zinc-700 rounded-full peer peer-checked:after:translate-x-[18px] after:content-[''] after:absolute after:top-[3px] after:left-[3px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-blue-600"></div>
+            </label>
+          </div>
+        </section>
+
+        <section class="mt-4 bg-[var(--sy-surface)] border-y border-[var(--sy-border)]">
+          <button id="btn-disable-chatlock" type="button" onclick="openDisableChatLockSheet()" class="w-full min-h-[54px] px-4 py-3.5 text-left text-sm font-bold text-red-500 hover:bg-red-500/10 flex items-center justify-between transition">
+            <span>Turn Off Chat Lock</span>
+            <i class="fas fa-unlock text-xs"></i>
+          </button>
+        </section>
+      </div>
+
+      <!-- Setup / Change Passcode Form View -->
+      <div id="chatlock-form-view" class="hidden w-full">
+        <section class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)] px-4 py-4 flex items-center gap-3.5">
+          <span class="w-10 h-10 rounded-full bg-blue-500/15 text-blue-500 flex items-center justify-center shrink-0"><i class="fas fa-key text-base"></i></span>
+          <div class="min-w-0">
+            <p id="chatlock-form-title" class="text-sm font-bold text-[var(--sy-text)]">Set Chat Lock Passcode</p>
+            <p class="text-xs text-[var(--sy-text-secondary)] leading-relaxed">At least 8 characters. Optionally add a valid recovery email.</p>
+          </div>
+        </section>
+
+        <section class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)] divide-y divide-[var(--sy-border)]">
+          <div class="relative px-4 py-3 flex items-center">
+            <input id="setup-chatlock-pass" type="password" autocomplete="new-password" placeholder="Enter new passcode (8+ chars)" class="w-full py-2 pr-10 bg-transparent outline-none text-sm font-semibold text-[var(--sy-text)] placeholder:text-[var(--sy-text-muted)]">
+            <button type="button" data-toggle-pass="setup-chatlock-pass" onclick="togglePasswordVisibility('setup-chatlock-pass', this)" aria-label="Show password" aria-pressed="false" class="absolute right-3 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] transition">
+              <i class="far fa-eye text-xs"></i>
+            </button>
+          </div>
+          <div class="relative px-4 py-3 flex items-center">
+            <input id="setup-chatlock-conf" type="password" autocomplete="new-password" placeholder="Confirm new passcode" class="w-full py-2 pr-10 bg-transparent outline-none text-sm font-semibold text-[var(--sy-text)] placeholder:text-[var(--sy-text-muted)]">
+            <button type="button" data-toggle-pass="setup-chatlock-conf" onclick="togglePasswordVisibility('setup-chatlock-conf', this)" aria-label="Show password" aria-pressed="false" class="absolute right-3 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] transition">
+              <i class="far fa-eye text-xs"></i>
+            </button>
+          </div>
+          <div class="relative px-4 py-3 flex items-center">
+            <input id="setup-chatlock-recovery" type="email" autocomplete="email" placeholder="Recovery Email (optional, real email only)" class="w-full py-2 bg-transparent outline-none text-sm font-semibold text-[var(--sy-text)] placeholder:text-[var(--sy-text-muted)]">
+          </div>
+        </section>
+        <p id="setup-chatlock-error" class="hidden px-4 pt-2 text-[11.5px] font-semibold text-rose-500"></p>
+
+        <div class="px-4 mt-5 space-y-2.5">
+          <button id="btn-save-chatlock" type="button" onclick="submitNewChatLockPassword()" class="w-full py-3.5 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-extrabold active:scale-[0.98] transition">Save Passcode</button>
+          <button type="button" onclick="cancelChatLockForm()" class="w-full py-3 rounded-2xl bg-[var(--sy-surface)] border border-[var(--sy-border)] text-xs font-bold text-[var(--sy-text-secondary)] hover:bg-[var(--sy-surface-muted)] transition">Cancel</button>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -2786,7 +2964,7 @@ export function renderAppShellHtml(): string {
     </div>
     <h3 class="text-lg font-black tracking-tight name-font">Chats Locked</h3>
     <p class="text-xs text-[var(--sy-text-secondary)] mt-1 mb-5 font-semibold text-center">Enter your Chat Lock password to unlock</p>
-    <div class="relative w-full max-w-xs mb-4">
+    <div class="relative w-full max-w-xs mb-3">
       <input id="chat-lock-pass-input" type="password" autocomplete="current-password" placeholder="Enter Chat Lock password" class="w-full p-3.5 pr-11 bg-[var(--sy-surface)] border border-[var(--sy-border)] rounded-xl outline-none focus:border-blue-500 text-sm font-semibold">
       <button type="button" data-toggle-pass="chat-lock-pass-input" onclick="togglePasswordVisibility('chat-lock-pass-input', this)" aria-label="Show password" aria-pressed="false" class="absolute right-3 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] transition">
         <i class="far fa-eye text-xs"></i>
@@ -2797,6 +2975,7 @@ export function renderAppShellHtml(): string {
       <button type="button" onclick="submitChatUnlockVerify()" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white py-3.5 rounded-xl text-xs">Unlock</button>
       <button type="button" onclick="cancelChatUnlockVerify()" class="flex-1 bg-[var(--sy-surface)] border border-[var(--sy-border)] py-3.5 rounded-xl text-xs">Cancel</button>
     </div>
+    <button type="button" onclick="openResetPasscodeSheet('chatlock')" class="mt-4 text-xs font-bold text-blue-500 hover:underline">Forgot Chat Lock Passcode?</button>
   </div>
 
   <!-- PRIVACY CHANGE PASSWORD SHEET -->
@@ -2832,57 +3011,130 @@ export function renderAppShellHtml(): string {
     </div>
   </div>
 
-  <!-- 2FA PASSWORD FULL SUB-PAGE (Edge-to-Edge Full Width, Telegram Style) -->
+  <!-- 2FA PASSWORD FULL SUB-PAGE (Multi-Step Account Password Gate + Recovery + Passcode Disable) -->
   <div id="screen-settings-2fa" class="fixed inset-0 z-[160] bg-[var(--sy-bg)] text-[var(--sy-text)] hidden flex flex-col">
     <header class="glass sticky top-0 px-4 py-3 border-b border-[var(--sy-border)] flex items-center justify-between">
       <div class="flex items-center gap-3">
         <button type="button" onclick="closeSettingsSubPage('screen-settings-2fa')" aria-label="Back" class="w-9 h-9 rounded-full bg-[var(--sy-surface-muted)] flex items-center justify-center text-[var(--sy-text)] hover:opacity-85 transition"><i class="fas fa-arrow-left text-sm"></i></button>
         <h1 class="text-base font-black name-font">Two-Factor Auth (2FA)</h1>
       </div>
+      <span id="twofa-header-pill" class="px-2.5 py-1 rounded-full bg-[var(--sy-surface-muted)] text-[var(--sy-text-muted)] text-[11px] font-bold">Off</span>
     </header>
     <div class="flex-1 overflow-y-auto pb-12 w-full">
-      <section class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)] px-4 py-4 flex items-center gap-3.5">
-        <span class="w-10 h-10 rounded-full bg-blue-500/15 text-blue-500 flex items-center justify-center shrink-0"><i class="fas fa-shield-alt text-base"></i></span>
-        <div class="min-w-0">
-          <p class="text-sm font-bold text-[var(--sy-text)]">Extra Login Security</p>
-          <p class="text-xs text-[var(--sy-text-secondary)] leading-relaxed">Required after sign-in when active. Stored securely as a cryptographic hash.</p>
-        </div>
-      </section>
+      <!-- Step 1: Account Password Gate View (Always shown first before Set Up or Manage) -->
+      <div id="twofa-gate-view" class="hidden w-full">
+        <section class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)] px-4 py-6 flex flex-col items-center text-center">
+          <div class="w-16 h-16 rounded-2xl bg-blue-500/12 text-blue-500 flex items-center justify-center text-2xl mb-4">
+            <i class="fas fa-user-shield"></i>
+          </div>
+          <h2 class="text-base font-black name-font text-[var(--sy-text)]">Verify Account Password</h2>
+          <p class="text-xs text-[var(--sy-text-secondary)] leading-relaxed max-w-xs mt-1.5">
+            Enter your Syphra account password first to set up, update, or manage Two-Factor Authentication.
+          </p>
+        </section>
 
-      <section class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)] divide-y divide-[var(--sy-border)]">
-        <div class="relative px-4 py-3 flex items-center">
-          <input id="setup-2fa-current-pass" type="password" placeholder="Current Account Password" class="w-full py-2 pr-10 bg-transparent outline-none text-sm font-semibold text-[var(--sy-text)] placeholder:text-[var(--sy-text-muted)]">
-          <button type="button" data-toggle-pass="setup-2fa-current-pass" onclick="togglePasswordVisibility('setup-2fa-current-pass', this)" aria-label="Show password" aria-pressed="false" class="absolute right-3 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] transition">
-            <i class="far fa-eye text-xs"></i>
-          </button>
-        </div>
-        <div class="relative px-4 py-3 flex items-center">
-          <input id="setup-2fa-new-pass" type="password" placeholder="New 2FA Passcode" class="w-full py-2 pr-10 bg-transparent outline-none text-sm font-semibold text-[var(--sy-text)] placeholder:text-[var(--sy-text-muted)]">
-          <button type="button" data-toggle-pass="setup-2fa-new-pass" onclick="togglePasswordVisibility('setup-2fa-new-pass', this)" aria-label="Show password" aria-pressed="false" class="absolute right-3 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] transition">
-            <i class="far fa-eye text-xs"></i>
-          </button>
-        </div>
-        <div class="relative px-4 py-3 flex items-center">
-          <input id="setup-2fa-conf-pass" type="password" placeholder="Confirm 2FA Passcode" class="w-full py-2 pr-10 bg-transparent outline-none text-sm font-semibold text-[var(--sy-text)] placeholder:text-[var(--sy-text-muted)]">
-          <button type="button" data-toggle-pass="setup-2fa-conf-pass" onclick="togglePasswordVisibility('setup-2fa-conf-pass', this)" aria-label="Show password" aria-pressed="false" class="absolute right-3 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] transition">
-            <i class="far fa-eye text-xs"></i>
-          </button>
-        </div>
-      </section>
-      <p id="setup-2fa-error" class="hidden px-4 pt-2 text-[11.5px] font-semibold text-rose-500"></p>
+        <section class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)]">
+          <div class="relative px-4 py-3 flex items-center">
+            <input id="setup-2fa-current-pass" type="password" autocomplete="current-password" placeholder="Current Account Password" class="w-full py-2 pr-10 bg-transparent outline-none text-sm font-semibold text-[var(--sy-text)] placeholder:text-[var(--sy-text-muted)]">
+            <button type="button" data-toggle-pass="setup-2fa-current-pass" onclick="togglePasswordVisibility('setup-2fa-current-pass', this)" aria-label="Show password" aria-pressed="false" class="absolute right-3 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] transition">
+              <i class="far fa-eye text-xs"></i>
+            </button>
+          </div>
+        </section>
+        <p id="twofa-gate-error" class="hidden px-4 pt-2 text-[11.5px] font-semibold text-rose-500"></p>
 
-      <section class="mt-4 bg-[var(--sy-surface)] border-y border-[var(--sy-border)] divide-y divide-[var(--sy-border)] font-bold">
-        <button type="button" onclick="save2FASettings()" class="w-full min-h-[52px] px-4 py-3.5 text-left text-sm text-blue-500 hover:bg-[var(--sy-surface-muted)] flex items-center justify-between transition">
-          <span>Activate / Update 2FA</span>
-          <i class="fas fa-shield-alt text-xs"></i>
+        <div class="px-4 mt-5 space-y-2.5">
+          <button id="btn-twofa-gate-verify" type="button" onclick="verify2FAAccountGate()" class="w-full py-3.5 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-extrabold active:scale-[0.98] transition">Continue</button>
+          <button type="button" onclick="openForgotPasswordSheet()" class="w-full py-2.5 text-xs font-bold text-blue-500 hover:underline transition">Forgot Account Password?</button>
+        </div>
+      </div>
+
+      <!-- OFF State View (shown after Account Password verified) -->
+      <div id="twofa-off-view" class="px-6 py-12 flex flex-col items-center text-center">
+        <div class="w-20 h-20 rounded-3xl bg-blue-500/12 text-blue-500 flex items-center justify-center text-3xl mb-5">
+          <i class="fas fa-shield-alt"></i>
+        </div>
+        <h2 class="text-lg font-black name-font text-[var(--sy-text)]">Extra Login Security</h2>
+        <p class="text-xs text-[var(--sy-text-secondary)] leading-relaxed max-w-xs mt-2">
+          Add an extra passcode required after sign-in. Stored securely as a cryptographic hash so even if your password leaks, your account stays protected.
+        </p>
+        <button type="button" onclick="show2FAForm('setup')" class="mt-7 w-full max-w-xs py-3.5 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-extrabold active:scale-[0.98] transition shadow-sm">
+          Set Up 2FA
         </button>
-        <div id="setup-2fa-disable-container" class="hidden">
-          <button type="button" onclick="disable2FA()" class="w-full min-h-[52px] px-4 py-3.5 text-left text-sm text-red-500 hover:bg-red-500/10 flex items-center justify-between transition">
+      </div>
+
+      <!-- ON State View (shown after Account Password verified) -->
+      <div id="twofa-on-view" class="hidden w-full">
+        <section class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)] px-4 py-5 flex items-center gap-3.5">
+          <span class="w-12 h-12 rounded-2xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center shrink-0 text-lg"><i class="fas fa-shield-alt"></i></span>
+          <div class="min-w-0">
+            <p class="text-sm font-black text-[var(--sy-text)]">2FA Protection is Active</p>
+            <p class="text-xs text-[var(--sy-text-secondary)] leading-relaxed mt-0.5">Your account requires your 2FA passcode after signing in.</p>
+          </div>
+        </section>
+
+        <section class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)] divide-y divide-[var(--sy-border)]">
+          <button type="button" onclick="show2FAForm('change')" class="w-full min-h-[54px] px-4 py-3.5 text-left flex items-center justify-between hover:bg-[var(--sy-surface-muted)] transition">
+            <div class="flex items-center gap-3">
+              <span class="w-8 h-8 rounded-xl bg-blue-500/12 text-blue-500 flex items-center justify-center"><i class="fas fa-key text-xs"></i></span>
+              <span class="text-sm font-bold">Change 2FA Passcode</span>
+            </div>
+            <i class="fas fa-chevron-right text-xs text-[var(--sy-text-muted)]"></i>
+          </button>
+          <button type="button" onclick="openRecoveryEmailSheet('2fa')" class="w-full min-h-[54px] px-4 py-3.5 text-left flex items-center justify-between gap-2 hover:bg-[var(--sy-surface-muted)] transition">
+            <div class="flex items-center gap-3 min-w-0">
+              <span class="w-8 h-8 rounded-xl bg-sky-500/12 text-sky-500 flex items-center justify-center shrink-0"><i class="fas fa-envelope text-xs"></i></span>
+              <div class="min-w-0">
+                <p class="text-sm font-bold">Recovery Email</p>
+                <p id="twofa-recovery-label" class="text-[11px] text-[var(--sy-text-muted)] truncate">Not set</p>
+              </div>
+            </div>
+            <i class="fas fa-chevron-right text-xs text-[var(--sy-text-muted)] shrink-0"></i>
+          </button>
+        </section>
+
+        <section id="setup-2fa-disable-container" class="mt-4 bg-[var(--sy-surface)] border-y border-[var(--sy-border)]">
+          <button type="button" onclick="openDisable2FASheet()" class="w-full min-h-[54px] px-4 py-3.5 text-left text-sm font-bold text-red-500 hover:bg-red-500/10 flex items-center justify-between transition">
             <span>Disable 2FA</span>
             <i class="fas fa-power-off text-xs"></i>
           </button>
+        </section>
+      </div>
+
+      <!-- Setup / Change Form View (Step 2) -->
+      <div id="twofa-form-view" class="hidden w-full">
+        <section class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)] px-4 py-4 flex items-center gap-3.5">
+          <span class="w-10 h-10 rounded-full bg-blue-500/15 text-blue-500 flex items-center justify-center shrink-0"><i class="fas fa-shield-alt text-base"></i></span>
+          <div class="min-w-0">
+            <p id="twofa-form-title" class="text-sm font-bold text-[var(--sy-text)]">Set Up 2FA Passcode</p>
+            <p class="text-xs text-[var(--sy-text-secondary)] leading-relaxed">Choose a passcode of 6+ characters and optionally add a valid recovery email.</p>
+          </div>
+        </section>
+
+        <section class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)] divide-y divide-[var(--sy-border)]">
+          <div class="relative px-4 py-3 flex items-center">
+            <input id="setup-2fa-new-pass" type="password" autocomplete="new-password" placeholder="New 2FA Passcode (6+ chars)" class="w-full py-2 pr-10 bg-transparent outline-none text-sm font-semibold text-[var(--sy-text)] placeholder:text-[var(--sy-text-muted)]">
+            <button type="button" data-toggle-pass="setup-2fa-new-pass" onclick="togglePasswordVisibility('setup-2fa-new-pass', this)" aria-label="Show password" aria-pressed="false" class="absolute right-3 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] transition">
+              <i class="far fa-eye text-xs"></i>
+            </button>
+          </div>
+          <div class="relative px-4 py-3 flex items-center">
+            <input id="setup-2fa-conf-pass" type="password" autocomplete="new-password" placeholder="Confirm 2FA Passcode" class="w-full py-2 pr-10 bg-transparent outline-none text-sm font-semibold text-[var(--sy-text)] placeholder:text-[var(--sy-text-muted)]">
+            <button type="button" data-toggle-pass="setup-2fa-conf-pass" onclick="togglePasswordVisibility('setup-2fa-conf-pass', this)" aria-label="Show password" aria-pressed="false" class="absolute right-3 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] transition">
+              <i class="far fa-eye text-xs"></i>
+            </button>
+          </div>
+          <div class="relative px-4 py-3 flex items-center">
+            <input id="setup-2fa-recovery" type="email" autocomplete="email" placeholder="Recovery Email (optional, real email only)" class="w-full py-2 bg-transparent outline-none text-sm font-semibold text-[var(--sy-text)] placeholder:text-[var(--sy-text-muted)]">
+          </div>
+        </section>
+        <p id="setup-2fa-error" class="hidden px-4 pt-2 text-[11.5px] font-semibold text-rose-500"></p>
+
+        <div class="px-4 mt-5 space-y-2.5">
+          <button id="btn-save-2fa" type="button" onclick="save2FASettings()" class="w-full py-3.5 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-extrabold active:scale-[0.98] transition">Activate 2FA</button>
+          <button type="button" onclick="cancel2FAForm()" class="w-full py-3 rounded-2xl bg-[var(--sy-surface)] border border-[var(--sy-border)] text-xs font-bold text-[var(--sy-text-secondary)] hover:bg-[var(--sy-surface-muted)] transition">Cancel</button>
         </div>
-      </section>
+      </div>
     </div>
   </div>
 
@@ -2893,15 +3145,161 @@ export function renderAppShellHtml(): string {
     </div>
     <h3 class="text-lg font-black tracking-tight name-font">Two-Factor Authentication</h3>
     <p class="text-xs text-[var(--sy-text-secondary)] mt-1 mb-6 font-semibold text-center">Enter your 2FA passcode to continue</p>
-    <div class="relative w-full max-w-xs mb-5">
+    <div class="relative w-full max-w-xs mb-3">
       <input id="2fa-verify-input" type="password" placeholder="Enter 2FA passcode" class="w-full text-center p-3.5 pr-11 pl-11 bg-[var(--sy-surface)] border border-[var(--sy-border)] rounded-xl outline-none focus:border-blue-500 text-sm font-black">
       <button type="button" data-toggle-pass="2fa-verify-input" onclick="togglePasswordVisibility('2fa-verify-input', this)" aria-label="Show password" aria-pressed="false" class="absolute right-3 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] transition">
         <i class="far fa-eye text-xs"></i>
       </button>
     </div>
+    <p id="2fa-verify-error" class="hidden text-[11px] font-semibold text-rose-500 mb-3 text-center"></p>
     <div class="flex gap-2 w-full max-w-xs font-bold">
       <button type="button" onclick="submit2FAVerification()" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white py-3.5 rounded-xl text-xs">Verify</button>
       <button type="button" onclick="logoutFrom2FA()" class="flex-1 bg-[var(--sy-surface)] border border-[var(--sy-border)] py-3.5 rounded-xl text-xs">Logout</button>
+    </div>
+    <button type="button" onclick="openResetPasscodeSheet('2fa')" class="mt-4 text-xs font-bold text-blue-500 hover:underline">Forgot 2FA Passcode?</button>
+  </div>
+
+  <!-- FORGOT ACCOUNT PASSWORD SHEET (2-Step Syphra Custom Email OTP Reset) -->
+  <div id="sheet-forgot-password" data-bottom-sheet class="fixed inset-0 z-[520] bg-black/75 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-sm bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe space-y-3.5">
+      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab"></div>
+
+      <!-- Step 1: Enter email & verify account exists -->
+      <div id="forgot-password-step-1" class="space-y-3.5">
+        <div class="text-center space-y-1">
+          <h3 class="font-black text-base">Reset Account Password</h3>
+          <p class="text-[11.5px] text-[var(--sy-text-secondary)]">Enter your verified Syphra email address. We will check your account and send a 6-digit reset code from Syphra.</p>
+        </div>
+        <input id="forgot-password-email" type="email" autocomplete="email" placeholder="example@gmail.com" class="w-full p-3.5 bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-xl outline-none focus:border-blue-500 text-sm font-semibold">
+        <p id="forgot-password-error" class="hidden text-[11px] font-semibold text-rose-500 pl-1"></p>
+        <div class="flex gap-2 font-bold">
+          <button id="btn-forgot-password-send" type="button" onclick="submitForgotPasswordEmail()" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white py-3 rounded-xl text-xs">Send Code</button>
+          <button type="button" onclick="closeBottomSheet('sheet-forgot-password')" class="flex-1 bg-[var(--sy-surface-muted)] py-3 rounded-xl text-xs">Cancel</button>
+        </div>
+      </div>
+
+      <!-- Step 2: Enter 6-digit OTP + new password -->
+      <div id="forgot-password-step-2" class="hidden space-y-3">
+        <div class="text-center space-y-1">
+          <h3 class="font-black text-base">Verification Code</h3>
+          <p class="text-[11.5px] text-[var(--sy-text-secondary)]">Enter the 6-digit code sent to <strong id="forgot-password-email-label" data-i18n-skip class="text-[var(--sy-text)]"></strong> and choose a new password.</p>
+        </div>
+        <input id="forgot-password-otp" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="6-digit code" class="w-full p-3.5 text-center tracking-[0.35em] font-mono bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-xl outline-none focus:border-blue-500 text-base font-black">
+        <div class="relative">
+          <input id="forgot-password-new-pass" type="password" autocomplete="new-password" placeholder="New Password" class="w-full p-3.5 pr-11 bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-xl outline-none focus:border-blue-500 text-sm font-semibold">
+          <button type="button" onclick="togglePasswordVisibility('forgot-password-new-pass', this)" aria-label="Show password" class="absolute right-3 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[var(--sy-text-muted)]"><i class="far fa-eye text-xs"></i></button>
+        </div>
+        <input id="forgot-password-conf-pass" type="password" autocomplete="new-password" placeholder="Confirm Password" class="w-full p-3.5 bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-xl outline-none focus:border-blue-500 text-sm font-semibold">
+        <p id="forgot-password-step2-error" class="hidden text-[11px] font-semibold text-rose-500 pl-1"></p>
+        <div class="flex gap-2 font-bold">
+          <button id="btn-forgot-password-confirm" type="button" onclick="submitForgotPasswordConfirmOtp()" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white py-3 rounded-xl text-xs">Reset Password</button>
+          <button type="button" onclick="backToForgotPasswordStep1()" class="flex-1 bg-[var(--sy-surface-muted)] py-3 rounded-xl text-xs">Back</button>
+        </div>
+        <button type="button" onclick="resendForgotPasswordOtp()" class="w-full text-center text-[11px] font-bold text-blue-500 hover:underline py-1">Resend 6-digit code</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- VERIFY EMAIL OTP SHEET (Mandatory 6-digit code when adding/changing email) -->
+  <div id="sheet-verify-email-otp" data-bottom-sheet class="fixed inset-0 z-[540] bg-black/75 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-sm bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe space-y-3.5">
+      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab"></div>
+      <div class="text-center space-y-1">
+        <div class="w-12 h-12 mx-auto rounded-2xl bg-blue-500/12 text-blue-500 flex items-center justify-center text-xl"><i class="fas fa-envelope-open-text"></i></div>
+        <h3 class="font-black text-base">Verify Email</h3>
+        <p class="text-[11.5px] text-[var(--sy-text-secondary)]">Enter the 6-digit verification code sent by Syphra to <strong id="verify-email-otp-target" data-i18n-skip class="text-[var(--sy-text)]"></strong>.</p>
+      </div>
+      <input id="verify-email-otp-code" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="000000" class="w-full p-3.5 text-center tracking-[0.4em] font-mono bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-xl outline-none focus:border-blue-500 text-lg font-black">
+      <p id="verify-email-otp-error" class="hidden text-[11px] font-semibold text-rose-500 pl-1"></p>
+      <div class="flex gap-2 font-bold">
+        <button id="btn-verify-email-otp-confirm" type="button" onclick="submitVerifyEmailOtp()" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white py-3 rounded-xl text-xs">Confirm</button>
+        <button type="button" onclick="closeBottomSheet('sheet-verify-email-otp')" class="flex-1 bg-[var(--sy-surface-muted)] py-3 rounded-xl text-xs">Cancel</button>
+      </div>
+      <button type="button" onclick="resendVerifyEmailOtp()" class="w-full text-center text-[11px] font-bold text-blue-500 hover:underline py-1">Resend 6-digit code</button>
+    </div>
+  </div>
+
+  <!-- DISABLE CHAT LOCK CONFIRM SHEET (Requires Current Chat Lock Passcode) -->
+  <div id="sheet-disable-chatlock" data-bottom-sheet class="fixed inset-0 z-[520] bg-black/75 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-sm bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe space-y-3.5">
+      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab"></div>
+      <div class="text-center space-y-1">
+        <h3 class="font-black text-base text-red-500">Turn Off Chat Lock</h3>
+        <p class="text-[11.5px] text-[var(--sy-text-secondary)]">Enter your current Chat Lock passcode to confirm disabling Chat Lock.</p>
+      </div>
+      <div class="relative">
+        <input id="disable-chatlock-pass-input" type="password" autocomplete="current-password" placeholder="Current Chat Lock passcode" class="w-full p-3.5 pr-11 bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-xl outline-none focus:border-red-500 text-sm font-semibold">
+        <button type="button" data-toggle-pass="disable-chatlock-pass-input" onclick="togglePasswordVisibility('disable-chatlock-pass-input', this)" aria-label="Show password" aria-pressed="false" class="absolute right-3 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] transition">
+          <i class="far fa-eye text-xs"></i>
+        </button>
+      </div>
+      <p id="disable-chatlock-error" class="hidden text-[11px] font-semibold text-rose-500 pl-1"></p>
+      <div class="flex gap-2 font-bold">
+        <button id="btn-confirm-disable-chatlock" type="button" onclick="confirmDisableChatLockWithPasscode()" class="flex-1 bg-red-600 hover:bg-red-700 text-white py-3 rounded-xl text-xs">Disable Lock</button>
+        <button type="button" onclick="closeBottomSheet('sheet-disable-chatlock')" class="flex-1 bg-[var(--sy-surface-muted)] py-3 rounded-xl text-xs">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- DISABLE 2FA CONFIRM SHEET (Requires Current 2FA Passcode) -->
+  <div id="sheet-disable-2fa" data-bottom-sheet class="fixed inset-0 z-[520] bg-black/75 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-sm bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe space-y-3.5">
+      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab"></div>
+      <div class="text-center space-y-1">
+        <h3 class="font-black text-base text-red-500">Disable Two-Factor Auth</h3>
+        <p class="text-[11.5px] text-[var(--sy-text-secondary)]">Enter your current 2FA passcode to turn off 2FA protection.</p>
+      </div>
+      <div class="relative">
+        <input id="disable-2fa-pass-input" type="password" autocomplete="current-password" placeholder="Current 2FA passcode" class="w-full p-3.5 pr-11 bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-xl outline-none focus:border-red-500 text-sm font-semibold">
+        <button type="button" data-toggle-pass="disable-2fa-pass-input" onclick="togglePasswordVisibility('disable-2fa-pass-input', this)" aria-label="Show password" aria-pressed="false" class="absolute right-3 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] transition">
+          <i class="far fa-eye text-xs"></i>
+        </button>
+      </div>
+      <p id="disable-2fa-error" class="hidden text-[11px] font-semibold text-rose-500 pl-1"></p>
+      <div class="flex gap-2 font-bold">
+        <button id="btn-confirm-disable-2fa" type="button" onclick="confirmDisable2FAWithPasscode()" class="flex-1 bg-red-600 hover:bg-red-700 text-white py-3 rounded-xl text-xs">Disable 2FA</button>
+        <button type="button" onclick="closeBottomSheet('sheet-disable-2fa')" class="flex-1 bg-[var(--sy-surface-muted)] py-3 rounded-xl text-xs">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- RECOVERY EMAIL SHEET (Shared for Chat Lock & 2FA) -->
+  <div id="sheet-recovery-email" data-bottom-sheet class="fixed inset-0 z-[520] bg-black/75 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-sm bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe space-y-3.5">
+      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab"></div>
+      <div class="text-center space-y-1">
+        <h3 id="recovery-email-sheet-title" class="font-black text-base">Recovery Email</h3>
+        <p class="text-[11.5px] text-[var(--sy-text-secondary)]">Add a real, valid email address to protect and recover access if you forget your passcode.</p>
+      </div>
+      <input id="recovery-email-input" type="email" autocomplete="email" placeholder="yourname@gmail.com" class="w-full p-3.5 bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-xl outline-none focus:border-blue-500 text-sm font-semibold">
+      <p id="recovery-email-error" class="hidden text-[11px] font-semibold text-rose-500 pl-1"></p>
+      <div class="flex gap-2 font-bold">
+        <button id="btn-save-recovery-email" type="button" onclick="saveRecoveryEmailAction()" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white py-3 rounded-xl text-xs">Save Email</button>
+        <button type="button" onclick="closeBottomSheet('sheet-recovery-email')" class="flex-1 bg-[var(--sy-surface-muted)] py-3 rounded-xl text-xs">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- RESET FORGOTTEN CHAT LOCK / 2FA PASSCODE SHEET -->
+  <div id="sheet-reset-passcode" data-bottom-sheet class="fixed inset-0 z-[530] bg-black/75 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-sm bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe space-y-3.5">
+      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab"></div>
+      <div class="text-center space-y-1">
+        <h3 id="reset-passcode-title" class="font-black text-base">Reset Passcode</h3>
+        <p id="reset-passcode-desc" class="text-[11.5px] text-[var(--sy-text-secondary)]">Verify your Syphra account password to reset this lock, or send an account password reset link to your email.</p>
+      </div>
+      <div class="relative">
+        <input id="reset-passcode-account-pass" type="password" autocomplete="current-password" placeholder="Syphra Account Password" class="w-full p-3.5 pr-11 bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-xl outline-none focus:border-blue-500 text-sm font-semibold">
+        <button type="button" data-toggle-pass="reset-passcode-account-pass" onclick="togglePasswordVisibility('reset-passcode-account-pass', this)" aria-label="Show password" aria-pressed="false" class="absolute right-3 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] transition">
+          <i class="far fa-eye text-xs"></i>
+        </button>
+      </div>
+      <p id="reset-passcode-error" class="hidden text-[11px] font-semibold text-rose-500 pl-1"></p>
+      <div class="flex gap-2 font-bold">
+        <button id="btn-confirm-reset-passcode" type="button" onclick="confirmResetPasscodeWithAccountPassword()" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white py-3 rounded-xl text-xs">Reset Lock</button>
+        <button type="button" onclick="closeBottomSheet('sheet-reset-passcode')" class="flex-1 bg-[var(--sy-surface-muted)] py-3 rounded-xl text-xs">Cancel</button>
+      </div>
+      <button type="button" onclick="sendResetEmailFromPasscodeSheet()" class="w-full py-2 text-[11.5px] font-bold text-blue-500 hover:underline">Forgot Account Password too? Send Reset Email</button>
     </div>
   </div>
 

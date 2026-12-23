@@ -1,3 +1,4 @@
+import { t } from '../i18n/i18n';
 import type { ToastType } from '../types/models';
 
 export interface ToastOptions {
@@ -8,6 +9,7 @@ export interface ToastOptions {
 
 interface QueuedToast {
   message: string;
+  rawMessage: string;
   type: ToastType;
   durationMs: number;
 }
@@ -128,8 +130,9 @@ class ToastManager {
   private popTimer: ReturnType<typeof setTimeout> | null = null;
 
   show(message: string, type: ToastType = 'info', options: ToastOptions = {}): void {
-    const clean = message.trim();
-    if (!clean) return;
+    const rawClean = message.trim();
+    if (!rawClean) return;
+    const clean = t(rawClean);
 
     const resolvedType = options.type ?? type;
     const durationMs = options.durationMs ?? (resolvedType === 'loading' ? 12000 : DEFAULT_DURATION_MS);
@@ -154,7 +157,7 @@ class ToastManager {
       this.transitionTimer = null;
     }
 
-    const next: QueuedToast = { message: clean, type: resolvedType, durationMs };
+    const next: QueuedToast = { message: clean, rawMessage: rawClean, type: resolvedType, durationMs };
     const wasVisible = this.activeToast !== null;
     this.activeToast = next;
     this.renderToast(next, wasVisible);
@@ -223,7 +226,7 @@ class ToastManager {
 
     textEl.textContent = next.message;
     if (iconEl) {
-      iconEl.innerHTML = resolveToastIconMarkup(next.message, next.type);
+      iconEl.innerHTML = resolveToastIconMarkup(next.rawMessage || next.message, next.type);
     }
 
     toastEl.setAttribute('data-toast-type', next.type);

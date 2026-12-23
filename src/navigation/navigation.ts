@@ -87,12 +87,16 @@ export function syncDrawerProfileCard(): void {
   }
   if (nameEl) {
     nameEl.innerHTML = '';
-    const textNode = document.createTextNode(user.name || '');
-    nameEl.appendChild(textNode);
+    nameEl.classList.add('inline-flex', 'items-center', 'min-w-0', 'max-w-full');
+    const textSpan = document.createElement('span');
+    textSpan.className = 'truncate leading-tight';
+    textSpan.textContent = user.name || '';
+    nameEl.appendChild(textSpan);
     if (user.isVerified) {
-      const span = document.createElement('span');
-      span.innerHTML = getVerifiedBadgeMarkup(15);
-      nameEl.appendChild(span);
+      const badgeWrap = document.createElement('span');
+      badgeWrap.className = 'inline-flex items-center shrink-0';
+      badgeWrap.innerHTML = getVerifiedBadgeMarkup(15);
+      nameEl.appendChild(badgeWrap);
     }
   }
   if (usernameEl) {

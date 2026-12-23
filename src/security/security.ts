@@ -1,4 +1,10 @@
-import { EmailAuthProvider, reauthenticateWithCredential, signOut, updatePassword } from 'firebase/auth';
+import {
+  EmailAuthProvider,
+  reauthenticateWithCredential,
+  sendPasswordResetEmail,
+  signOut,
+  updatePassword,
+} from 'firebase/auth';
 import { get, ref, remove, set, update } from 'firebase/database';
 import { collection, getDocs, limit, orderBy, query, where } from 'firebase/firestore';
 import { appState } from '../app/state';
@@ -6,6 +12,7 @@ import { closeBottomSheet, openBottomSheet } from '../components/bottomSheet';
 import { openConfirmSheet } from '../components/confirmModal';
 import { showToast } from '../components/toast';
 import { auth, firestore, rtdb } from '../firebase/client';
+import { t } from '../i18n/i18n';
 import { closeDrawer, syncDrawerProfileCard } from '../navigation/navigation';
 import { syncTelegramSettingsOverview } from '../settings/settings';
 import { apiFetch } from '../services/api';
@@ -15,7 +22,10 @@ import {
   buildAvatarFallback,
   escapeHtml,
   formatFriendlyError,
+  getPublicEmail,
   getRelativeTimeString,
+  isValidEmailAddress,
+  maskEmailAddress,
   sanitizeUrl,
 } from '../utils/sanitize';
 
@@ -124,6 +134,12 @@ async function readUserSecurityNode(uid: string): Promise<Record<string, unknown
 }
 
 let chatLockEnabledCache: boolean | null = null;
+let chatLockRecoveryEmailCache = '';
+let twoFactorRecoveryEmailCache = '';
+let chatLockGateVerified = false;
+let twoFactorGateVerified = false;
+let activeRecoveryTarget: 'chatlock' | '2fa' = 'chatlock';
+let activeResetTarget: 'chatlock' | '2fa' = 'chatlock';
 let pendingUnlockResolve: ((unlocked: boolean) => void) | null = null;
 
 interface NavigatorUAData {
@@ -372,30 +388,180 @@ export async function registerActiveSession(): Promise<void> {
   }
 }
 
+function getChatLockCacheKey(uid: string): string {
+  return `syphra_chatlock_enabled_${uid}`;
+}
+
+function readCachedChatLockEnabled(uid: string): boolean | null {
+  if (!uid || typeof localStorage === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(getChatLockCacheKey(uid));
+    if (raw === '1') return true;
+    if (raw === '0') return false;
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+function writeCachedChatLockEnabled(uid: string, enabled: boolean): void {
+  if (!uid || typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(getChatLockCacheKey(uid), enabled ? '1' : '0');
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export async function refreshChatLockStatus(): Promise<boolean> {
   const uid = auth?.currentUser?.uid || appState.myData?.uid || '';
   const { controller, cleanup } = createManagedAbortController(2_500);
   try {
-    const res = await apiFetch<{ enabled: boolean; configured?: boolean }>('/api/security-chatlock', {
-      method: 'POST',
-      body: JSON.stringify({ action: 'status' }),
-      signal: controller.signal,
-    });
+    const res = await apiFetch<{ enabled: boolean; configured?: boolean; recoveryEmail?: string }>(
+      '/api/security-chatlock',
+      {
+        method: 'POST',
+        body: JSON.stringify({ action: 'status' }),
+        signal: controller.signal,
+      },
+    );
     chatLockEnabledCache = Boolean(res.enabled);
+    if (typeof res.recoveryEmail === 'string') {
+      chatLockRecoveryEmailCache = res.recoveryEmail;
+    }
   } catch {
     if (uid) {
       const sec = await readUserSecurityNode(uid);
       chatLockEnabledCache = Boolean(sec.chatLockEnabled && sec.chatLockHash);
+      if (typeof sec.chatLockRecoveryEmail === 'string') {
+        chatLockRecoveryEmailCache = sec.chatLockRecoveryEmail;
+      }
     } else {
-      chatLockEnabledCache = false;
+      chatLockEnabledCache = readCachedChatLockEnabled(uid) ?? false;
     }
   } finally {
     cleanup();
   }
+  if (uid) writeCachedChatLockEnabled(uid, chatLockEnabledCache);
+  syncRecoveryEmailLabels();
+  syncSelfDestructToggles();
   const disableBtn = document.getElementById('btn-disable-chatlock');
   if (disableBtn) disableBtn.classList.toggle('hidden', !chatLockEnabledCache);
+  const gateVisible = !document.getElementById('chatlock-gate-view')?.classList.contains('hidden');
+  const formVisible = !document.getElementById('chatlock-form-view')?.classList.contains('hidden');
+  if (!gateVisible && !formVisible) {
+    syncChatLockView(chatLockEnabledCache ? 'on' : 'off');
+  } else {
+    updateChatLockHeaderPill();
+  }
   syncSecurityCenterStatusPills();
   return chatLockEnabledCache;
+}
+
+const CHATLOCK_AUTOLOCK_KEY = 'syphra_chatlock_autolock_min';
+const CHATLOCK_AUTOLOCK_OPTIONS: Array<{ min: number; label: string }> = [
+  { min: 0, label: 'Immediately' },
+  { min: 1, label: 'After 1 min' },
+  { min: 5, label: 'After 5 min' },
+  { min: 15, label: 'After 15 min' },
+];
+
+function syncChatLockAutoLockLabel(): void {
+  const el = document.getElementById('chatlock-autolock-label');
+  if (!el) return;
+  const saved = Number(localStorage.getItem(CHATLOCK_AUTOLOCK_KEY) || 0);
+  const opt = CHATLOCK_AUTOLOCK_OPTIONS.find((o) => o.min === saved) || CHATLOCK_AUTOLOCK_OPTIONS[0];
+  el.textContent = opt.label;
+}
+
+export function cycleChatLockAutoTimer(): void {
+  const saved = Number(localStorage.getItem(CHATLOCK_AUTOLOCK_KEY) || 0);
+  const idx = CHATLOCK_AUTOLOCK_OPTIONS.findIndex((o) => o.min === saved);
+  const next = CHATLOCK_AUTOLOCK_OPTIONS[(idx + 1) % CHATLOCK_AUTOLOCK_OPTIONS.length];
+  localStorage.setItem(CHATLOCK_AUTOLOCK_KEY, String(next.min));
+  syncChatLockAutoLockLabel();
+  showToast(`Auto-lock set to ${next.label.toLowerCase()}.`, 'info');
+}
+
+function updateChatLockHeaderPill(): void {
+  const pillEl = document.getElementById('chatlock-header-pill');
+  if (!pillEl) return;
+  const active = Boolean(chatLockEnabledCache);
+  pillEl.textContent = active ? 'Active' : 'Off';
+  pillEl.className = active
+    ? 'px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-500 text-[11px] font-bold'
+    : 'px-2.5 py-1 rounded-full bg-[var(--sy-surface-muted)] text-[var(--sy-text-muted)] text-[11px] font-bold';
+}
+
+function syncRecoveryEmailLabels(): void {
+  const clLabel = document.getElementById('chatlock-recovery-label');
+  if (clLabel) {
+    clLabel.textContent = chatLockRecoveryEmailCache
+      ? maskEmailAddress(chatLockRecoveryEmailCache)
+      : 'Not set';
+  }
+  const tfaLabel = document.getElementById('twofa-recovery-label');
+  if (tfaLabel) {
+    tfaLabel.textContent = twoFactorRecoveryEmailCache
+      ? maskEmailAddress(twoFactorRecoveryEmailCache)
+      : 'Not set';
+  }
+}
+
+function syncSelfDestructToggles(): void {
+  const enabled = localStorage.getItem('syphra_secure_destruct') === 'true';
+  ['chatlock-destruct-toggle', 'chatlock-off-destruct-toggle', 'toggle-privacy-destruct', 'secure-destruct'].forEach(
+    (id) => {
+      const el = document.getElementById(id) as HTMLInputElement | null;
+      if (el) el.checked = enabled;
+    },
+  );
+}
+
+export async function toggleSelfDestructFromChatLock(enabled: boolean): Promise<void> {
+  localStorage.setItem('syphra_secure_destruct', enabled ? 'true' : 'false');
+  syncSelfDestructToggles();
+  const uid = auth?.currentUser?.uid || appState.myData?.uid || '';
+  if (uid && rtdb) {
+    await update(ref(rtdb, `users/${uid}`), { selfDestructChats: enabled }).catch(() => undefined);
+  }
+  showToast(enabled ? '24h self-destruct messages enabled.' : 'Self-destruct messages disabled.', 'info');
+}
+
+function syncChatLockView(mode: 'gate' | 'off' | 'on' | 'form'): void {
+  const gateEl = document.getElementById('chatlock-gate-view');
+  const offEl = document.getElementById('chatlock-off-view');
+  const onEl = document.getElementById('chatlock-on-view');
+  const formEl = document.getElementById('chatlock-form-view');
+  gateEl?.classList.toggle('hidden', mode !== 'gate');
+  offEl?.classList.toggle('hidden', mode !== 'off');
+  onEl?.classList.toggle('hidden', mode !== 'on');
+  formEl?.classList.toggle('hidden', mode !== 'form');
+  updateChatLockHeaderPill();
+  syncChatLockAutoLockLabel();
+  syncRecoveryEmailLabels();
+  syncSelfDestructToggles();
+}
+
+export function showChatLockForm(kind: 'setup' | 'change' = 'setup'): void {
+  const p1 = document.getElementById('setup-chatlock-pass') as HTMLInputElement | null;
+  const p2 = document.getElementById('setup-chatlock-conf') as HTMLInputElement | null;
+  const rec = document.getElementById('setup-chatlock-recovery') as HTMLInputElement | null;
+  if (p1) p1.value = '';
+  if (p2) p2.value = '';
+  if (rec) rec.value = chatLockRecoveryEmailCache || '';
+  setPasswordInlineError('setup-chatlock-error', null);
+  const titleEl = document.getElementById('chatlock-form-title');
+  if (titleEl) {
+    titleEl.textContent = kind === 'change' ? 'Change Chat Lock Passcode' : 'Set Chat Lock Passcode';
+  }
+  syncChatLockView('form');
+  setTimeout(() => p1?.focus(), 60);
+}
+
+export function cancelChatLockForm(): void {
+  setPasswordInlineError('setup-chatlock-error', null);
+  syncChatLockView(chatLockEnabledCache ? 'on' : 'off');
 }
 
 function setPasswordInlineError(elementId: string, message: string | null): void {
@@ -405,21 +571,61 @@ function setPasswordInlineError(elementId: string, message: string | null): void
     el.textContent = '';
     el.classList.add('hidden');
   } else {
-    el.textContent = message;
+    el.textContent = t(message);
     el.classList.remove('hidden');
   }
 }
 
+const CHATLOCK_LAST_UNLOCK_KEY = 'syphra_chatlock_last_unlock_at';
+
+function isWithinAutoLockWindow(): boolean {
+  try {
+    const autoLockMin = Number(localStorage.getItem(CHATLOCK_AUTOLOCK_KEY) || 0);
+    if (!Number.isFinite(autoLockMin) || autoLockMin <= 0) return false;
+    const lastUnlockAt = Number(localStorage.getItem(CHATLOCK_LAST_UNLOCK_KEY) || 0);
+    if (!lastUnlockAt) return false;
+    return Date.now() - lastUnlockAt < autoLockMin * 60_000;
+  } catch {
+    return false;
+  }
+}
+
 export async function requireChatUnlock(): Promise<boolean> {
-  if (appState.isChatUnlocked && appState.chatLockToken) return true;
+  const uid = auth?.currentUser?.uid || appState.myData?.uid || '';
+  if (chatLockEnabledCache === null && uid) {
+    const cached = readCachedChatLockEnabled(uid);
+    if (cached !== null) {
+      chatLockEnabledCache = cached;
+      // Silently verify in the background so Inbox opens instantaneously at 0ms
+      void refreshChatLockStatus().catch(() => undefined);
+    }
+  }
+
+  // Fast 0ms path when Chat Lock is known to be OFF
+  if (chatLockEnabledCache === false) {
+    appState.isChatUnlocked = true;
+    return true;
+  }
+
+  // Fast 0ms path when already unlocked in this session or within Auto-Lock window
+  if (appState.isChatUnlocked && (appState.chatLockToken || isWithinAutoLockWindow())) {
+    return true;
+  }
 
   let isEnabled = false;
-  try {
-    isEnabled = chatLockEnabledCache !== null ? chatLockEnabledCache : await refreshChatLockStatus();
-  } catch {
-    isEnabled = false;
+  if (chatLockEnabledCache !== null) {
+    isEnabled = chatLockEnabledCache;
+  } else {
+    // Unknown cold device: open Inbox smoothly at 0ms while checking status in background
+    void refreshChatLockStatus().catch(() => undefined);
+    appState.isChatUnlocked = true;
+    return true;
   }
   if (!isEnabled) {
+    appState.isChatUnlocked = true;
+    return true;
+  }
+  if (isWithinAutoLockWindow()) {
     appState.isChatUnlocked = true;
     return true;
   }
@@ -448,6 +654,11 @@ export async function submitChatUnlockVerify(): Promise<void> {
   const markUnlocked = (token: string) => {
     appState.isChatUnlocked = true;
     appState.chatLockToken = token;
+    try {
+      localStorage.setItem(CHATLOCK_LAST_UNLOCK_KEY, String(Date.now()));
+    } catch {
+      // ignore storage errors
+    }
     document.getElementById('modal-chat-lock-verify')?.classList.add('hidden');
     if (input) input.value = '';
     setPasswordInlineError('chat-lock-verify-error', null);
@@ -494,9 +705,7 @@ export function cancelChatUnlockVerify(): void {
 }
 
 export function challengePasscodeSecurity(): void {
-  const input = document.getElementById('challenge-password-input') as HTMLInputElement | null;
-  if (input) input.value = '';
-  openBottomSheet('sheet-challenge-password');
+  openChatLockSetup();
 }
 
 export async function submitPasswordChallenge(): Promise<void> {
@@ -504,42 +713,83 @@ export async function submitPasswordChallenge(): Promise<void> {
   const input = document.getElementById('challenge-password-input') as HTMLInputElement | null;
   const password = input?.value ?? '';
   const user = auth.currentUser;
+  setPasswordInlineError('challenge-password-error', null);
   if (!user || !user.email || !password) {
-    showToast('Please enter your account password.', 'warning');
+    setPasswordInlineError('challenge-password-error', 'Please enter your account password.');
     return;
   }
 
-  try {
-    const cred = EmailAuthProvider.credential(user.email, password);
-    await reauthenticateWithCredential(user, cred);
-    closeBottomSheet('sheet-challenge-password');
-    if (input) input.value = '';
-    await refreshChatLockStatus();
-    const destructToggle = document.getElementById('secure-destruct') as HTMLInputElement | null;
-    if (destructToggle) {
-      destructToggle.checked = localStorage.getItem('syphra_secure_destruct') === 'true';
+  await runLockedAction('security:challenge', async () => {
+    try {
+      const cred = EmailAuthProvider.credential(user.email!, password);
+      await reauthenticateWithCredential(user, cred);
+      closeBottomSheet('sheet-challenge-password');
+      if (input) input.value = '';
+      chatLockGateVerified = true;
+      openChatLockSetup(true);
+    } catch {
+      setPasswordInlineError('challenge-password-error', 'Account password is incorrect. Please try again.');
     }
-    openBottomSheet('sheet-chat-secure');
-  } catch {
-    showToast('Account password verification failed.', 'error');
+  });
+}
+
+export function openChatLockSetup(skipGate = false): void {
+  closeBottomSheet('sheet-chat-secure');
+  const gateInput = document.getElementById('chatlock-gate-pass') as HTMLInputElement | null;
+  const p1 = document.getElementById('setup-chatlock-pass') as HTMLInputElement | null;
+  const p2 = document.getElementById('setup-chatlock-conf') as HTMLInputElement | null;
+  const rec = document.getElementById('setup-chatlock-recovery') as HTMLInputElement | null;
+  if (gateInput) gateInput.value = '';
+  if (p1) p1.value = '';
+  if (p2) p2.value = '';
+  if (rec) rec.value = chatLockRecoveryEmailCache || '';
+  setPasswordInlineError('chatlock-gate-error', null);
+  setPasswordInlineError('setup-chatlock-error', null);
+
+  chatLockGateVerified = skipGate;
+  syncChatLockView(skipGate ? (chatLockEnabledCache ? 'on' : 'off') : 'gate');
+  document.getElementById('screen-settings-chatlock')?.classList.remove('hidden');
+  void refreshChatLockStatus();
+  if (!skipGate) {
+    setTimeout(() => gateInput?.focus(), 60);
   }
 }
 
-export function openChatLockSetup(): void {
-  closeBottomSheet('sheet-chat-secure');
-  const p1 = document.getElementById('setup-chatlock-pass') as HTMLInputElement | null;
-  const p2 = document.getElementById('setup-chatlock-conf') as HTMLInputElement | null;
-  if (p1) p1.value = '';
-  if (p2) p2.value = '';
-  setPasswordInlineError('setup-chatlock-error', null);
-  void refreshChatLockStatus();
-  document.getElementById('screen-settings-chatlock')?.classList.remove('hidden');
+export async function verifyChatLockAccountGate(): Promise<void> {
+  if (!requireOnline()) return;
+  const input = document.getElementById('chatlock-gate-pass') as HTMLInputElement | null;
+  const password = input?.value ?? '';
+  setPasswordInlineError('chatlock-gate-error', null);
+  if (!password) {
+    setPasswordInlineError('chatlock-gate-error', 'Please enter your account password.');
+    return;
+  }
+  const user = auth.currentUser;
+  if (!user || !user.email) {
+    setPasswordInlineError('chatlock-gate-error', 'Please sign in again to continue.');
+    return;
+  }
+
+  await runLockedAction('security:chatlock-gate', async () => {
+    try {
+      await reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email!, password));
+      await user.getIdToken(true).catch(() => undefined);
+      chatLockGateVerified = true;
+      if (input) input.value = '';
+      setPasswordInlineError('chatlock-gate-error', null);
+      await refreshChatLockStatus();
+      syncChatLockView(chatLockEnabledCache ? 'on' : 'off');
+    } catch {
+      setPasswordInlineError('chatlock-gate-error', 'Account password is incorrect. Please try again.');
+    }
+  });
 }
 
 export async function submitNewChatLockPassword(): Promise<void> {
   if (!requireOnline()) return;
   const p1 = (document.getElementById('setup-chatlock-pass') as HTMLInputElement | null)?.value ?? '';
   const p2 = (document.getElementById('setup-chatlock-conf') as HTMLInputElement | null)?.value ?? '';
+  const rawRecovery = (document.getElementById('setup-chatlock-recovery') as HTMLInputElement | null)?.value.trim() ?? '';
   setPasswordInlineError('setup-chatlock-error', null);
 
   if (p1.length < 8) {
@@ -550,23 +800,40 @@ export async function submitNewChatLockPassword(): Promise<void> {
     setPasswordInlineError('setup-chatlock-error', 'Passwords do not match.');
     return;
   }
+  if (rawRecovery && !isValidEmailAddress(rawRecovery)) {
+    setPasswordInlineError('setup-chatlock-error', 'Please enter a valid real recovery email address.');
+    return;
+  }
+  const cleanRecovery = rawRecovery ? rawRecovery.toLowerCase() : '';
 
   const uid = auth?.currentUser?.uid || appState.myData?.uid || '';
   const markSaved = () => {
     chatLockEnabledCache = true;
+    if (cleanRecovery) chatLockRecoveryEmailCache = cleanRecovery;
+    if (uid) writeCachedChatLockEnabled(uid, true);
     appState.isChatUnlocked = true;
+    try {
+      localStorage.setItem(CHATLOCK_LAST_UNLOCK_KEY, String(Date.now()));
+    } catch {
+      // ignore
+    }
     const disableBtn = document.getElementById('btn-disable-chatlock');
     if (disableBtn) disableBtn.classList.remove('hidden');
     syncSecurityCenterStatusPills();
+    syncRecoveryEmailLabels();
+    syncChatLockView('on');
     setPasswordInlineError('setup-chatlock-error', null);
-    document.getElementById('screen-settings-chatlock')?.classList.add('hidden');
     showToast('Chat Lock password enabled securely!', 'success');
   };
 
   try {
     await apiFetch('/api/security-chatlock', {
       method: 'POST',
-      body: JSON.stringify({ action: 'set', password: p1 }),
+      body: JSON.stringify({
+        action: 'set',
+        password: p1,
+        ...(cleanRecovery ? { recoveryEmail: cleanRecovery } : {}),
+      }),
     });
     markSaved();
   } catch (err) {
@@ -576,6 +843,7 @@ export async function submitNewChatLockPassword(): Promise<void> {
         await update(ref(rtdb, `user_security/${uid}`), {
           chatLockEnabled: true,
           chatLockHash,
+          ...(cleanRecovery ? { chatLockRecoveryEmail: cleanRecovery } : {}),
           chatLockUpdatedAt: Date.now(),
         });
         markSaved();
@@ -597,55 +865,88 @@ export async function submitNewChatLockPassword(): Promise<void> {
   }
 }
 
-export async function disableChatLock(): Promise<void> {
-  const confirmed = await openConfirmSheet({
-    title: 'Disable Chat Lock?',
-    message: 'Your chats will no longer require a separate password when opening the Chats tab.',
-    confirmLabel: 'Disable Lock',
-    danger: true,
-  });
-  if (!confirmed || !requireOnline()) return;
+export function openDisableChatLockSheet(): void {
+  const input = document.getElementById('disable-chatlock-pass-input') as HTMLInputElement | null;
+  if (input) input.value = '';
+  setPasswordInlineError('disable-chatlock-error', null);
+  openBottomSheet('sheet-disable-chatlock');
+  setTimeout(() => input?.focus(), 60);
+}
+
+export async function confirmDisableChatLockWithPasscode(): Promise<void> {
+  if (!requireOnline()) return;
+  const input = document.getElementById('disable-chatlock-pass-input') as HTMLInputElement | null;
+  const password = input?.value ?? '';
+  setPasswordInlineError('disable-chatlock-error', null);
+  if (!password) {
+    setPasswordInlineError('disable-chatlock-error', 'Please enter your current Chat Lock passcode.');
+    return;
+  }
 
   const uid = auth?.currentUser?.uid || appState.myData?.uid || '';
   const markDisabled = () => {
     chatLockEnabledCache = false;
+    if (uid) writeCachedChatLockEnabled(uid, false);
+    try {
+      localStorage.removeItem(CHATLOCK_LAST_UNLOCK_KEY);
+    } catch {
+      // ignore
+    }
     appState.isChatUnlocked = true;
     appState.chatLockToken = null;
+    if (input) input.value = '';
+    setPasswordInlineError('disable-chatlock-error', null);
+    closeBottomSheet('sheet-disable-chatlock');
     const disableBtn = document.getElementById('btn-disable-chatlock');
     if (disableBtn) disableBtn.classList.add('hidden');
     syncSecurityCenterStatusPills();
-    document.getElementById('screen-settings-chatlock')?.classList.add('hidden');
+    syncChatLockView('off');
     showToast('Chat Lock disabled.', 'info');
   };
 
-  try {
-    await apiFetch('/api/security-chatlock', {
-      method: 'POST',
-      body: JSON.stringify({ action: 'disable' }),
-    });
-    markDisabled();
-  } catch (err) {
-    if (uid && isServerUnavailableError(err)) {
-      try {
-        await update(ref(rtdb, `user_security/${uid}`), {
-          chatLockEnabled: false,
-          chatLockHash: null,
-          chatLockUpdatedAt: Date.now(),
-        });
-        markDisabled();
-        return;
-      } catch (fbErr) {
-        showToast(
-          isPermissionDeniedError(fbErr)
-            ? 'Security rules need to be published in Firebase to update Chat Lock.'
-            : formatFriendlyError(fbErr, 'Failed to disable Chat Lock.'),
-          'error',
-        );
-        return;
+  await runLockedAction('security:chatlock-disable', async () => {
+    try {
+      await apiFetch('/api/security-chatlock', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'disable', password }),
+      });
+      markDisabled();
+    } catch (err) {
+      if (uid && isServerUnavailableError(err)) {
+        try {
+          const sec = await readUserSecurityNode(uid);
+          const hash = typeof sec.chatLockHash === 'string' ? sec.chatLockHash : '';
+          if (hash && !(await verifySecretClient(password, hash))) {
+            setPasswordInlineError('disable-chatlock-error', 'Incorrect Chat Lock passcode. Please try again.');
+            return;
+          }
+          await update(ref(rtdb, `user_security/${uid}`), {
+            chatLockEnabled: false,
+            chatLockHash: null,
+            chatLockUpdatedAt: Date.now(),
+          });
+          markDisabled();
+          return;
+        } catch (fbErr) {
+          setPasswordInlineError(
+            'disable-chatlock-error',
+            isPermissionDeniedError(fbErr)
+              ? 'Security rules need to be published in Firebase to update Chat Lock.'
+              : formatFriendlyError(fbErr, 'Failed to disable Chat Lock.'),
+          );
+          return;
+        }
       }
+      setPasswordInlineError(
+        'disable-chatlock-error',
+        formatFriendlyError(err, 'Incorrect Chat Lock passcode. Please try again.'),
+      );
     }
-    showToast(formatFriendlyError(err, 'Failed to disable Chat Lock.'), 'error');
-  }
+  });
+}
+
+export async function disableChatLock(): Promise<void> {
+  openDisableChatLockSheet();
 }
 
 export function openPrivacySecurityModal(): void {
@@ -729,6 +1030,55 @@ export async function toggleOnlineStatusVisibility(): Promise<void> {
   }
 }
 
+function sync2FAView(mode: 'gate' | 'off' | 'on' | 'form', enabledFlag?: boolean): void {
+  const gateEl = document.getElementById('twofa-gate-view');
+  const offEl = document.getElementById('twofa-off-view');
+  const onEl = document.getElementById('twofa-on-view');
+  const formEl = document.getElementById('twofa-form-view');
+  const pillEl = document.getElementById('twofa-header-pill');
+  const active =
+    enabledFlag !== undefined
+      ? enabledFlag
+      : Boolean(appState.myData?.twoFactorEnabled || appState.myData?.two_factor_pass);
+  gateEl?.classList.toggle('hidden', mode !== 'gate');
+  offEl?.classList.toggle('hidden', mode !== 'off');
+  onEl?.classList.toggle('hidden', mode !== 'on');
+  formEl?.classList.toggle('hidden', mode !== 'form');
+  if (pillEl) {
+    pillEl.textContent = active ? 'Active' : 'Off';
+    pillEl.className = active
+      ? 'px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-500 text-[11px] font-bold'
+      : 'px-2.5 py-1 rounded-full bg-[var(--sy-surface-muted)] text-[var(--sy-text-muted)] text-[11px] font-bold';
+  }
+  syncRecoveryEmailLabels();
+}
+
+export function show2FAForm(kind: 'setup' | 'change' = 'setup'): void {
+  ['setup-2fa-new-pass', 'setup-2fa-conf-pass'].forEach((id) => {
+    const el = document.getElementById(id) as HTMLInputElement | null;
+    if (el) el.value = '';
+  });
+  const recEl = document.getElementById('setup-2fa-recovery') as HTMLInputElement | null;
+  if (recEl) recEl.value = twoFactorRecoveryEmailCache || '';
+  setPasswordInlineError('setup-2fa-error', null);
+  const titleEl = document.getElementById('twofa-form-title');
+  const saveBtn = document.getElementById('btn-save-2fa');
+  if (titleEl) {
+    titleEl.textContent = kind === 'change' ? 'Change 2FA Passcode' : 'Set Up 2FA Passcode';
+  }
+  if (saveBtn) {
+    saveBtn.textContent = kind === 'change' ? 'Update Passcode' : 'Activate 2FA';
+  }
+  sync2FAView('form');
+  setTimeout(() => document.getElementById('setup-2fa-new-pass')?.focus(), 60);
+}
+
+export function cancel2FAForm(): void {
+  setPasswordInlineError('setup-2fa-error', null);
+  const active = Boolean(appState.myData?.twoFactorEnabled || appState.myData?.two_factor_pass);
+  sync2FAView(active ? 'on' : 'off', active);
+}
+
 export async function open2FASetupModal(): Promise<void> {
   ['setup-2fa-current-pass', 'setup-2fa-new-pass', 'setup-2fa-conf-pass'].forEach((id) => {
     const el = document.getElementById(id) as HTMLInputElement | null;
@@ -737,34 +1087,79 @@ export async function open2FASetupModal(): Promise<void> {
   const uid = auth?.currentUser?.uid || appState.myData?.uid || '';
   const initialEnabled = Boolean(appState.myData?.twoFactorEnabled || appState.myData?.two_factor_pass);
 
-  // Open the full-screen 2FA sub-page immediately (0ms) so tapping in Settings never hangs
+  // Always start with Step 1: Account Password Verification Gate
+  twoFactorGateVerified = false;
+  setPasswordInlineError('twofa-gate-error', null);
   setPasswordInlineError('setup-2fa-error', null);
-  document.getElementById('setup-2fa-disable-container')?.classList.toggle('hidden', !initialEnabled);
+  sync2FAView('gate', initialEnabled);
   document.getElementById('screen-settings-2fa')?.classList.remove('hidden');
+  setTimeout(() => document.getElementById('setup-2fa-current-pass')?.focus(), 60);
 
-  // Refresh live 2FA status in the background with a short timeout + RTDB fallback
+  // Refresh live 2FA status & recovery email in the background
   void (async () => {
     let enabled = initialEnabled;
     const { controller, cleanup } = createManagedAbortController(3_000);
     try {
-      const res = await apiFetch<{ enabled: boolean }>('/api/security-2fa', {
+      const res = await apiFetch<{ enabled: boolean; recoveryEmail?: string }>('/api/security-2fa', {
         method: 'POST',
         body: JSON.stringify({ action: 'status' }),
         signal: controller.signal,
       });
       enabled = Boolean(res.enabled);
+      if (typeof res.recoveryEmail === 'string') {
+        twoFactorRecoveryEmailCache = res.recoveryEmail;
+      }
     } catch {
       if (uid) {
         const sec = await readUserSecurityNode(uid);
         if (typeof sec.twoFactorEnabled === 'boolean') {
           enabled = sec.twoFactorEnabled || Boolean(appState.myData?.two_factor_pass);
         }
+        if (typeof sec.twoFactorRecoveryEmail === 'string') {
+          twoFactorRecoveryEmailCache = sec.twoFactorRecoveryEmail;
+        }
       }
     } finally {
       cleanup();
     }
-    document.getElementById('setup-2fa-disable-container')?.classList.toggle('hidden', !enabled);
+    if (appState.myData) appState.myData.twoFactorEnabled = enabled;
+    syncRecoveryEmailLabels();
+    syncSecurityCenterStatusPills();
+    const gateOpen = !document.getElementById('twofa-gate-view')?.classList.contains('hidden');
+    const formOpen = !document.getElementById('twofa-form-view')?.classList.contains('hidden');
+    if (!gateOpen && !formOpen) {
+      sync2FAView(enabled ? 'on' : 'off', enabled);
+    }
   })();
+}
+
+export async function verify2FAAccountGate(): Promise<void> {
+  if (!requireOnline()) return;
+  const input = document.getElementById('setup-2fa-current-pass') as HTMLInputElement | null;
+  const password = input?.value ?? '';
+  setPasswordInlineError('twofa-gate-error', null);
+  if (!password) {
+    setPasswordInlineError('twofa-gate-error', 'Please enter your current account password.');
+    return;
+  }
+  const user = auth.currentUser;
+  if (!user || !user.email) {
+    setPasswordInlineError('twofa-gate-error', 'Please sign in again to manage 2FA.');
+    return;
+  }
+
+  await runLockedAction('security:2fa-gate', async () => {
+    try {
+      await reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email!, password));
+      await user.getIdToken(true).catch(() => undefined);
+      twoFactorGateVerified = true;
+      setPasswordInlineError('twofa-gate-error', null);
+      const active = Boolean(appState.myData?.twoFactorEnabled || appState.myData?.two_factor_pass);
+      sync2FAView(active ? 'on' : 'off', active);
+    } catch {
+      setPasswordInlineError('twofa-gate-error', 'Current password is incorrect. Please try again.');
+    }
+  });
 }
 
 export async function save2FASettings(): Promise<void> {
@@ -772,9 +1167,10 @@ export async function save2FASettings(): Promise<void> {
   const curPass = (document.getElementById('setup-2fa-current-pass') as HTMLInputElement | null)?.value ?? '';
   const code = (document.getElementById('setup-2fa-new-pass') as HTMLInputElement | null)?.value ?? '';
   const conf = (document.getElementById('setup-2fa-conf-pass') as HTMLInputElement | null)?.value ?? '';
+  const rawRecovery = (document.getElementById('setup-2fa-recovery') as HTMLInputElement | null)?.value.trim() ?? '';
   setPasswordInlineError('setup-2fa-error', null);
 
-  if (!curPass) {
+  if (!twoFactorGateVerified && !curPass) {
     setPasswordInlineError('setup-2fa-error', 'Please enter your current password.');
     return;
   }
@@ -786,9 +1182,14 @@ export async function save2FASettings(): Promise<void> {
     setPasswordInlineError('setup-2fa-error', 'Passcodes do not match.');
     return;
   }
+  if (rawRecovery && !isValidEmailAddress(rawRecovery)) {
+    setPasswordInlineError('setup-2fa-error', 'Please enter a valid real recovery email address.');
+    return;
+  }
+  const cleanRecovery = rawRecovery ? rawRecovery.toLowerCase() : '';
 
   const user = auth.currentUser;
-  if (!user) {
+  if (!user || !user.email) {
     setPasswordInlineError('setup-2fa-error', 'Please sign in again to update 2FA.');
     return;
   }
@@ -798,19 +1199,23 @@ export async function save2FASettings(): Promise<void> {
       appState.myData.twoFactorEnabled = true;
       appState.myData.two_factor_pass = null;
     }
+    if (cleanRecovery) twoFactorRecoveryEmailCache = cleanRecovery;
     syncTelegramSettingsOverview();
     syncSecurityCenterStatusPills();
+    syncRecoveryEmailLabels();
     const twoFaEl = document.getElementById('privacy-sub-2fa-status');
     if (twoFaEl) twoFaEl.textContent = 'Enabled';
     setPasswordInlineError('setup-2fa-error', null);
-    document.getElementById('screen-settings-2fa')?.classList.add('hidden');
+    sync2FAView('on', true);
     showToast('Two-Factor Authentication activated!', 'success');
   };
 
   await runLockedAction('security:2fa-save', async () => {
-    if (user.email) {
+    if (!twoFactorGateVerified) {
       try {
-        await reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email, curPass));
+        await reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email!, curPass));
+        await user.getIdToken(true).catch(() => undefined);
+        twoFactorGateVerified = true;
       } catch {
         setPasswordInlineError('setup-2fa-error', 'Current password is incorrect.');
         return;
@@ -819,7 +1224,11 @@ export async function save2FASettings(): Promise<void> {
     try {
       await apiFetch('/api/security-2fa', {
         method: 'POST',
-        body: JSON.stringify({ action: 'enable', passcode: code }),
+        body: JSON.stringify({
+          action: 'enable',
+          passcode: code,
+          ...(cleanRecovery ? { recoveryEmail: cleanRecovery } : {}),
+        }),
       });
       markEnabled();
     } catch (err) {
@@ -829,6 +1238,7 @@ export async function save2FASettings(): Promise<void> {
           await update(ref(rtdb, `user_security/${user.uid}`), {
             twoFactorEnabled: true,
             twoFactorHash,
+            ...(cleanRecovery ? { twoFactorRecoveryEmail: cleanRecovery } : {}),
             twoFactorUpdatedAt: Date.now(),
           });
           await update(ref(rtdb, `users/${user.uid}`), {
@@ -852,50 +1262,599 @@ export async function save2FASettings(): Promise<void> {
   });
 }
 
-export async function disable2FA(): Promise<void> {
+export function openDisable2FASheet(): void {
+  const input = document.getElementById('disable-2fa-pass-input') as HTMLInputElement | null;
+  if (input) input.value = '';
+  setPasswordInlineError('disable-2fa-error', null);
+  openBottomSheet('sheet-disable-2fa');
+  setTimeout(() => input?.focus(), 60);
+}
+
+export async function confirmDisable2FAWithPasscode(): Promise<void> {
   if (!requireOnline()) return;
+  const input = document.getElementById('disable-2fa-pass-input') as HTMLInputElement | null;
+  const passcode = input?.value.trim() ?? '';
+  setPasswordInlineError('disable-2fa-error', null);
+  if (!passcode) {
+    setPasswordInlineError('disable-2fa-error', 'Please enter your current 2FA passcode.');
+    return;
+  }
+
   const uid = auth?.currentUser?.uid || appState.myData?.uid || '';
   const markDisabled = () => {
     if (appState.myData) {
       appState.myData.twoFactorEnabled = false;
       appState.myData.two_factor_pass = null;
     }
+    if (input) input.value = '';
+    setPasswordInlineError('disable-2fa-error', null);
+    closeBottomSheet('sheet-disable-2fa');
     syncTelegramSettingsOverview();
     syncSecurityCenterStatusPills();
     const twoFaEl = document.getElementById('privacy-sub-2fa-status');
     if (twoFaEl) twoFaEl.textContent = 'Off';
-    document.getElementById('setup-2fa-disable-container')?.classList.add('hidden');
-    document.getElementById('screen-settings-2fa')?.classList.add('hidden');
+    sync2FAView('off', false);
     showToast('2FA disabled.', 'info');
   };
 
-  try {
-    await apiFetch('/api/security-2fa', {
-      method: 'POST',
-      body: JSON.stringify({ action: 'disable' }),
-    });
-    markDisabled();
-  } catch (err) {
-    if (uid && isServerUnavailableError(err)) {
-      try {
-        await update(ref(rtdb, `user_security/${uid}`), {
-          twoFactorEnabled: false,
-          twoFactorHash: null,
-          twoFactorUpdatedAt: Date.now(),
-        }).catch(() => undefined);
-        await update(ref(rtdb, `users/${uid}`), {
-          twoFactorEnabled: false,
-          two_factor_pass: null,
-        });
-        markDisabled();
-        return;
-      } catch (fbErr) {
-        showToast(formatFriendlyError(fbErr, 'Failed to disable 2FA.'), 'error');
+  await runLockedAction('security:2fa-disable', async () => {
+    try {
+      await apiFetch('/api/security-2fa', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'disable', passcode }),
+      });
+      markDisabled();
+    } catch (err) {
+      if (uid && isServerUnavailableError(err)) {
+        try {
+          const sec = await readUserSecurityNode(uid);
+          const hash = typeof sec.twoFactorHash === 'string' ? sec.twoFactorHash : '';
+          const legacyPass = appState.myData?.two_factor_pass ? String(appState.myData.two_factor_pass) : '';
+          if (hash) {
+            if (!(await verifySecretClient(passcode, hash))) {
+              setPasswordInlineError('disable-2fa-error', 'Incorrect 2FA passcode. Please try again.');
+              return;
+            }
+          } else if (legacyPass && passcode !== legacyPass) {
+            setPasswordInlineError('disable-2fa-error', 'Incorrect 2FA passcode. Please try again.');
+            return;
+          }
+          await update(ref(rtdb, `user_security/${uid}`), {
+            twoFactorEnabled: false,
+            twoFactorHash: null,
+            twoFactorUpdatedAt: Date.now(),
+          }).catch(() => undefined);
+          await update(ref(rtdb, `users/${uid}`), {
+            twoFactorEnabled: false,
+            two_factor_pass: null,
+          });
+          markDisabled();
+          return;
+        } catch (fbErr) {
+          setPasswordInlineError('disable-2fa-error', formatFriendlyError(fbErr, 'Failed to disable 2FA.'));
+          return;
+        }
+      }
+      setPasswordInlineError('disable-2fa-error', formatFriendlyError(err, 'Incorrect 2FA passcode. Please try again.'));
+    }
+  });
+}
+
+export async function disable2FA(): Promise<void> {
+  openDisable2FASheet();
+}
+
+export function openRecoveryEmailSheet(target: 'chatlock' | '2fa'): void {
+  activeRecoveryTarget = target;
+  const titleEl = document.getElementById('recovery-email-sheet-title');
+  const input = document.getElementById('recovery-email-input') as HTMLInputElement | null;
+  if (titleEl) {
+    titleEl.textContent = target === '2fa' ? '2FA Recovery Email' : 'Chat Lock Recovery Email';
+  }
+  if (input) {
+    input.value = target === '2fa' ? twoFactorRecoveryEmailCache : chatLockRecoveryEmailCache;
+  }
+  setPasswordInlineError('recovery-email-error', null);
+  openBottomSheet('sheet-recovery-email');
+  setTimeout(() => input?.focus(), 60);
+}
+
+export async function saveRecoveryEmailAction(): Promise<void> {
+  if (!requireOnline()) return;
+  const input = document.getElementById('recovery-email-input') as HTMLInputElement | null;
+  const cleanEmail = (input?.value ?? '').trim().toLowerCase();
+  setPasswordInlineError('recovery-email-error', null);
+  if (!isValidEmailAddress(cleanEmail)) {
+    setPasswordInlineError(
+      'recovery-email-error',
+      'Please enter a valid real email address (no fake or internal addresses).',
+    );
+    return;
+  }
+
+  const uid = auth?.currentUser?.uid || appState.myData?.uid || '';
+  const target = activeRecoveryTarget;
+  const endpoint = target === '2fa' ? '/api/security-2fa' : '/api/security-chatlock';
+  const fieldName = target === '2fa' ? 'twoFactorRecoveryEmail' : 'chatLockRecoveryEmail';
+
+  const onSaved = () => {
+    if (target === '2fa') twoFactorRecoveryEmailCache = cleanEmail;
+    else chatLockRecoveryEmailCache = cleanEmail;
+    syncRecoveryEmailLabels();
+    closeBottomSheet('sheet-recovery-email');
+    showToast('Recovery email saved!', 'success');
+  };
+
+  await runLockedAction(`security:recovery:${target}`, async () => {
+    try {
+      await apiFetch(endpoint, {
+        method: 'POST',
+        body: JSON.stringify({ action: 'setRecoveryEmail', recoveryEmail: cleanEmail }),
+      });
+      onSaved();
+    } catch (err) {
+      if (uid && isServerUnavailableError(err)) {
+        try {
+          await update(ref(rtdb, `user_security/${uid}`), {
+            [fieldName]: cleanEmail,
+            updatedAt: Date.now(),
+          });
+          onSaved();
+          return;
+        } catch (fbErr) {
+          setPasswordInlineError(
+            'recovery-email-error',
+            formatFriendlyError(fbErr, 'Unable to save recovery email.'),
+          );
+          return;
+        }
+      }
+      setPasswordInlineError('recovery-email-error', formatFriendlyError(err, 'Unable to save recovery email.'));
+    }
+  });
+}
+
+let pendingResetEmail = '';
+let pendingVerifyEmail = '';
+let pendingVerifyOnSuccess: ((verifiedEmail: string) => void) | null = null;
+
+function setForgotPasswordStep(step: 1 | 2): void {
+  document.getElementById('forgot-password-step-1')?.classList.toggle('hidden', step !== 1);
+  document.getElementById('forgot-password-step-2')?.classList.toggle('hidden', step !== 2);
+}
+
+export function backToForgotPasswordStep1(): void {
+  setPasswordInlineError('forgot-password-step2-error', null);
+  setForgotPasswordStep(1);
+}
+
+export function openForgotPasswordSheet(prefillEmail?: string): void {
+  const input = document.getElementById('forgot-password-email') as HTMLInputElement | null;
+  const fallback =
+    prefillEmail ||
+    getPublicEmail(auth?.currentUser?.email) ||
+    getPublicEmail(appState.myData?.email) ||
+    twoFactorRecoveryEmailCache ||
+    chatLockRecoveryEmailCache ||
+    '';
+  if (input) input.value = fallback;
+  const otpInput = document.getElementById('forgot-password-otp') as HTMLInputElement | null;
+  const newPass = document.getElementById('forgot-password-new-pass') as HTMLInputElement | null;
+  const confPass = document.getElementById('forgot-password-conf-pass') as HTMLInputElement | null;
+  if (otpInput) otpInput.value = '';
+  if (newPass) newPass.value = '';
+  if (confPass) confPass.value = '';
+  setPasswordInlineError('forgot-password-error', null);
+  setPasswordInlineError('forgot-password-step2-error', null);
+  setForgotPasswordStep(1);
+  openBottomSheet('sheet-forgot-password');
+  setTimeout(() => input?.focus(), 60);
+}
+
+export async function submitForgotPasswordEmail(): Promise<void> {
+  if (!requireOnline()) return;
+  const input = document.getElementById('forgot-password-email') as HTMLInputElement | null;
+  const email = (input?.value ?? '').trim().toLowerCase();
+  setPasswordInlineError('forgot-password-error', null);
+  if (!isValidEmailAddress(email)) {
+    setPasswordInlineError(
+      'forgot-password-error',
+      'Please enter a valid registered email address (phone-only dummy emails cannot receive links).',
+    );
+    return;
+  }
+
+  await runLockedAction('auth:forgot-password', async () => {
+    try {
+      const res = await fetch('/.netlify/functions/auth-email-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'request_reset_otp', email }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        code?: string;
+        error?: string;
+      };
+
+      if (res.status === 404 || data.code === 'ACCOUNT_NOT_FOUND') {
+        setPasswordInlineError('forgot-password-error', 'Account not found for this email address.');
         return;
       }
+
+      if (!res.ok || !data.ok) {
+        if (data.code === 'MAILER_UNCONFIGURED') {
+          setPasswordInlineError(
+            'forgot-password-error',
+            data.error || 'Email OTP service is not configured yet in Netlify.',
+          );
+          return;
+        }
+        setPasswordInlineError('forgot-password-error', data.error || 'Unable to send reset code right now.');
+        return;
+      }
+
+      pendingResetEmail = email;
+      const targetLabel = document.getElementById('forgot-password-email-label');
+      if (targetLabel) targetLabel.textContent = email;
+      setForgotPasswordStep(2);
+      setTimeout(() => (document.getElementById('forgot-password-otp') as HTMLInputElement | null)?.focus(), 60);
+      showToast('Password reset code sent! Check your inbox.', 'success');
+    } catch (err) {
+      setPasswordInlineError(
+        'forgot-password-error',
+        formatFriendlyError(err, 'Unable to send password reset email.'),
+      );
     }
-    showToast(formatFriendlyError(err, 'Failed to disable 2FA.'), 'error');
+  });
+}
+
+export async function resendForgotPasswordOtp(): Promise<void> {
+  if (!pendingResetEmail) {
+    setForgotPasswordStep(1);
+    return;
   }
+  const input = document.getElementById('forgot-password-email') as HTMLInputElement | null;
+  if (input) input.value = pendingResetEmail;
+  await submitForgotPasswordEmail();
+}
+
+export async function submitForgotPasswordConfirmOtp(): Promise<void> {
+  if (!requireOnline()) return;
+  const otpInput = document.getElementById('forgot-password-otp') as HTMLInputElement | null;
+  const newPassInput = document.getElementById('forgot-password-new-pass') as HTMLInputElement | null;
+  const confPassInput = document.getElementById('forgot-password-conf-pass') as HTMLInputElement | null;
+  const code = (otpInput?.value ?? '').replace(/\D/g, '').trim();
+  const newPassword = newPassInput?.value ?? '';
+  const confPassword = confPassInput?.value ?? '';
+
+  setPasswordInlineError('forgot-password-step2-error', null);
+  if (!pendingResetEmail) {
+    setForgotPasswordStep(1);
+    return;
+  }
+  if (!/^\d{6}$/.test(code)) {
+    setPasswordInlineError('forgot-password-step2-error', 'Enter the 6-digit verification code.');
+    return;
+  }
+  if (newPassword.length < 6) {
+    setPasswordInlineError('forgot-password-step2-error', 'Password must be at least 6 characters.');
+    return;
+  }
+  if (newPassword !== confPassword) {
+    setPasswordInlineError('forgot-password-step2-error', 'Passwords do not match.');
+    return;
+  }
+
+  await runLockedAction('auth:forgot-password-confirm', async () => {
+    try {
+      const res = await fetch('/.netlify/functions/auth-email-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'confirm_reset_otp',
+          email: pendingResetEmail,
+          code,
+          newPassword,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+      if (!res.ok || !data.ok) {
+        setPasswordInlineError('forgot-password-step2-error', data.error || 'Could not reset password.');
+        return;
+      }
+      pendingResetEmail = '';
+      closeBottomSheet('sheet-forgot-password');
+      showToast('Password updated! You can now sign in with your new password.', 'success');
+    } catch (err) {
+      setPasswordInlineError('forgot-password-step2-error', formatFriendlyError(err, 'Could not reset password.'));
+    }
+  });
+}
+
+async function sendVerifyOtpRequest(email: string): Promise<{ ok: boolean; error?: string }> {
+  const user = auth.currentUser;
+  if (!user) return { ok: false, error: 'Please sign in first.' };
+  const token = await user.getIdToken();
+  const res = await fetch('/.netlify/functions/auth-email-otp', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ action: 'send_verify_otp', email }),
+  });
+  const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+  if (!res.ok || !data.ok) {
+    return { ok: false, error: data.error || 'Unable to send verification code.' };
+  }
+  return { ok: true };
+}
+
+export async function openVerifyEmailOtpSheet(
+  rawEmail: string,
+  onVerified?: (verifiedEmail: string) => void,
+): Promise<boolean> {
+  if (!requireOnline()) return false;
+  const email = (rawEmail || '').trim().toLowerCase();
+  if (!isValidEmailAddress(email)) {
+    showToast('Please enter a valid real email address.', 'error');
+    return false;
+  }
+
+  pendingVerifyEmail = email;
+  pendingVerifyOnSuccess = onVerified || null;
+
+  const targetEl = document.getElementById('verify-email-otp-target');
+  const codeInput = document.getElementById('verify-email-otp-code') as HTMLInputElement | null;
+  if (targetEl) targetEl.textContent = email;
+  if (codeInput) codeInput.value = '';
+  setPasswordInlineError('verify-email-otp-error', null);
+
+  try {
+    const result = await sendVerifyOtpRequest(email);
+    if (!result.ok) {
+      showToast(result.error || 'Unable to send verification code.', 'error');
+      return false;
+    }
+    openBottomSheet('sheet-verify-email-otp');
+    setTimeout(() => codeInput?.focus(), 60);
+    showToast('Verification code sent! Check your inbox.', 'success');
+    return true;
+  } catch (err) {
+    showToast(formatFriendlyError(err, 'Unable to send verification code.'), 'error');
+    return false;
+  }
+}
+
+export async function resendVerifyEmailOtp(): Promise<void> {
+  if (!pendingVerifyEmail) return;
+  setPasswordInlineError('verify-email-otp-error', null);
+  try {
+    const res = await sendVerifyOtpRequest(pendingVerifyEmail);
+    if (!res.ok) {
+      setPasswordInlineError('verify-email-otp-error', res.error || 'Unable to resend code.');
+      return;
+    }
+    showToast('Verification code sent! Check your inbox.', 'success');
+  } catch (err) {
+    setPasswordInlineError('verify-email-otp-error', formatFriendlyError(err, 'Unable to resend code.'));
+  }
+}
+
+export async function submitVerifyEmailOtp(): Promise<void> {
+  if (!requireOnline()) return;
+  const user = auth.currentUser;
+  if (!user || !pendingVerifyEmail) return;
+  const codeInput = document.getElementById('verify-email-otp-code') as HTMLInputElement | null;
+  const code = (codeInput?.value ?? '').replace(/\D/g, '').trim();
+  setPasswordInlineError('verify-email-otp-error', null);
+
+  if (!/^\d{6}$/.test(code)) {
+    setPasswordInlineError('verify-email-otp-error', 'Enter the 6-digit verification code.');
+    return;
+  }
+
+  await runLockedAction('auth:verify-email-otp', async () => {
+    try {
+      const token = await user.getIdToken();
+      const res = await fetch('/.netlify/functions/auth-email-otp', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          action: 'confirm_verify_otp',
+          email: pendingVerifyEmail,
+          code,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; email?: string; error?: string };
+      if (!res.ok || !data.ok) {
+        setPasswordInlineError('verify-email-otp-error', data.error || 'Incorrect verification code.');
+        return;
+      }
+
+      const verifiedEmail = data.email || pendingVerifyEmail;
+      if (appState.myData) {
+        appState.myData.email = verifiedEmail;
+      }
+      await user.getIdToken(true).catch(() => {});
+      const cb = pendingVerifyOnSuccess;
+      pendingVerifyEmail = '';
+      pendingVerifyOnSuccess = null;
+      closeBottomSheet('sheet-verify-email-otp');
+      showToast('Email verified and linked to your account!', 'success');
+      cb?.(verifiedEmail);
+    } catch (err) {
+      setPasswordInlineError('verify-email-otp-error', formatFriendlyError(err, 'Verification failed.'));
+    }
+  });
+}
+
+export async function removeVerifiedAccountEmail(): Promise<boolean> {
+  if (!requireOnline()) return false;
+  const user = auth.currentUser;
+  if (!user) return false;
+  const phoneDigits = (appState.myData?.phone || '').replace(/\D/g, '');
+  if (!phoneDigits) {
+    showToast('Please link a phone number before removing your login email.', 'warning');
+    return false;
+  }
+  try {
+    const token = await user.getIdToken();
+    const res = await fetch('/.netlify/functions/auth-email-otp', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ action: 'remove_email' }),
+    });
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+    if (!res.ok || !data.ok) {
+      showToast(data.error || 'Could not remove email.', 'error');
+      return false;
+    }
+    const phoneDigits = (appState.myData?.phone || '').replace(/\D/g, '');
+    if (appState.myData && phoneDigits) {
+      appState.myData.email = `user_${phoneDigits}@nexagen.com`;
+    }
+    const input = document.getElementById('edit-email-input') as HTMLInputElement | null;
+    if (input) input.value = '';
+    document.getElementById('btn-remove-verified-email')?.classList.add('hidden');
+    await user.getIdToken(true).catch(() => {});
+    showToast('Email removed and freed for reuse.', 'success');
+    return true;
+  } catch (err) {
+    showToast(formatFriendlyError(err, 'Could not remove email.'), 'error');
+    return false;
+  }
+}
+
+export function openResetPasscodeSheet(target: 'chatlock' | '2fa'): void {
+  activeResetTarget = target;
+  const titleEl = document.getElementById('reset-passcode-title');
+  const descEl = document.getElementById('reset-passcode-desc');
+  const input = document.getElementById('reset-passcode-account-pass') as HTMLInputElement | null;
+  if (titleEl) {
+    titleEl.textContent = target === '2fa' ? 'Reset 2FA Passcode' : 'Reset Chat Lock Passcode';
+  }
+  if (descEl) {
+    descEl.textContent =
+      target === '2fa'
+        ? 'Verify your Syphra account password to remove the forgotten 2FA passcode, or send a reset link to your email.'
+        : 'Verify your Syphra account password to turn off the forgotten Chat Lock passcode, or send a reset link to your email.';
+  }
+  if (input) input.value = '';
+  setPasswordInlineError('reset-passcode-error', null);
+  openBottomSheet('sheet-reset-passcode');
+  setTimeout(() => input?.focus(), 60);
+}
+
+export async function confirmResetPasscodeWithAccountPassword(): Promise<void> {
+  if (!requireOnline()) return;
+  const input = document.getElementById('reset-passcode-account-pass') as HTMLInputElement | null;
+  const accountPass = input?.value ?? '';
+  setPasswordInlineError('reset-passcode-error', null);
+  if (!accountPass) {
+    setPasswordInlineError('reset-passcode-error', 'Please enter your Syphra account password.');
+    return;
+  }
+  const user = auth.currentUser;
+  if (!user || !user.email) {
+    setPasswordInlineError('reset-passcode-error', 'Please sign in again to reset.');
+    return;
+  }
+
+  const target = activeResetTarget;
+  const uid = user.uid;
+
+  await runLockedAction(`security:reset:${target}`, async () => {
+    try {
+      await reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email!, accountPass));
+      await user.getIdToken(true);
+    } catch {
+      setPasswordInlineError('reset-passcode-error', 'Incorrect account password. Please try again.');
+      return;
+    }
+
+    const endpoint = target === '2fa' ? '/api/security-2fa' : '/api/security-chatlock';
+    const finishReset = () => {
+      closeBottomSheet('sheet-reset-passcode');
+      if (target === '2fa') {
+        if (appState.myData) {
+          appState.myData.twoFactorEnabled = false;
+          appState.myData.two_factor_pass = null;
+        }
+        document.getElementById('modal-2fa-verify')?.classList.add('hidden');
+        pending2FAResolve?.(true);
+        pending2FAResolve = null;
+        showToast('2FA passcode reset. You can set a new one in Settings.', 'success');
+      } else {
+        chatLockEnabledCache = false;
+        writeCachedChatLockEnabled(uid, false);
+        try {
+          localStorage.removeItem(CHATLOCK_LAST_UNLOCK_KEY);
+        } catch {
+          // ignore
+        }
+        appState.isChatUnlocked = true;
+        appState.chatLockToken = null;
+        document.getElementById('modal-chat-lock-verify')?.classList.add('hidden');
+        pendingUnlockResolve?.(true);
+        pendingUnlockResolve = null;
+        showToast('Chat Lock passcode reset. You can set a new one in Settings.', 'success');
+      }
+      syncSecurityCenterStatusPills();
+    };
+
+    try {
+      await apiFetch(endpoint, {
+        method: 'POST',
+        body: JSON.stringify({ action: 'resetWithFreshAuth' }),
+      });
+      finishReset();
+    } catch (err) {
+      if (isServerUnavailableError(err)) {
+        try {
+          if (target === '2fa') {
+            await update(ref(rtdb, `user_security/${uid}`), {
+              twoFactorEnabled: false,
+              twoFactorHash: null,
+              twoFactorUpdatedAt: Date.now(),
+            }).catch(() => undefined);
+            await update(ref(rtdb, `users/${uid}`), {
+              twoFactorEnabled: false,
+              two_factor_pass: null,
+            });
+          } else {
+            await update(ref(rtdb, `user_security/${uid}`), {
+              chatLockEnabled: false,
+              chatLockHash: null,
+              chatLockUpdatedAt: Date.now(),
+            });
+          }
+          finishReset();
+          return;
+        } catch (fbErr) {
+          setPasswordInlineError('reset-passcode-error', formatFriendlyError(fbErr, 'Failed to reset lock.'));
+          return;
+        }
+      }
+      setPasswordInlineError('reset-passcode-error', formatFriendlyError(err, 'Failed to reset lock.'));
+    }
+  });
+}
+
+export function sendResetEmailFromPasscodeSheet(): void {
+  closeBottomSheet('sheet-reset-passcode');
+  const preferred =
+    activeResetTarget === '2fa'
+      ? twoFactorRecoveryEmailCache || getPublicEmail(auth?.currentUser?.email)
+      : chatLockRecoveryEmailCache || getPublicEmail(auth?.currentUser?.email);
+  openForgotPasswordSheet(preferred);
 }
 
 let pending2FAResolve: ((ok: boolean) => void) | null = null;
@@ -925,6 +1884,7 @@ export async function verify2FAIfRequired(profile: UserProfile): Promise<boolean
   document.getElementById('screen-auth')?.classList.add('hidden');
   const input = document.getElementById('2fa-verify-input') as HTMLInputElement | null;
   if (input) input.value = '';
+  setPasswordInlineError('2fa-verify-error', null);
   document.getElementById('modal-2fa-verify')?.classList.remove('hidden');
 
   return new Promise<boolean>((resolve) => {
@@ -935,13 +1895,15 @@ export async function verify2FAIfRequired(profile: UserProfile): Promise<boolean
 export async function submit2FAVerification(): Promise<void> {
   const input = document.getElementById('2fa-verify-input') as HTMLInputElement | null;
   const code = input?.value.trim() ?? '';
+  setPasswordInlineError('2fa-verify-error', null);
   if (!code) {
-    showToast('Enter your 2FA passcode.', 'warning');
+    setPasswordInlineError('2fa-verify-error', 'Enter your 2FA passcode.');
     return;
   }
 
   const uid = auth?.currentUser?.uid || appState.myData?.uid || '';
   const complete2FA = () => {
+    setPasswordInlineError('2fa-verify-error', null);
     document.getElementById('modal-2fa-verify')?.classList.add('hidden');
     pending2FAResolve?.(true);
     pending2FAResolve = null;
@@ -956,7 +1918,7 @@ export async function submit2FAVerification(): Promise<void> {
       complete2FA();
       return;
     }
-    showToast('Incorrect 2FA passcode.', 'error');
+    setPasswordInlineError('2fa-verify-error', 'Incorrect 2FA passcode. Please try again.');
   } catch (err) {
     if (uid && isServerUnavailableError(err)) {
       const sec = await readUserSecurityNode(uid);
@@ -965,12 +1927,12 @@ export async function submit2FAVerification(): Promise<void> {
         complete2FA();
         return;
       }
+      if (!hash && appState.myData?.two_factor_pass && code === String(appState.myData.two_factor_pass)) {
+        complete2FA();
+        return;
+      }
     }
-    if (appState.myData?.two_factor_pass && code === String(appState.myData.two_factor_pass)) {
-      complete2FA();
-      return;
-    }
-    showToast('Incorrect 2FA passcode.', 'error');
+    setPasswordInlineError('2fa-verify-error', 'Incorrect 2FA passcode. Please try again.');
   }
 }
 
@@ -982,21 +1944,30 @@ export async function logoutFrom2FA(): Promise<void> {
 }
 
 function syncSecurityCenterStatusPills(): void {
+  const chatLockEnabled = Boolean(chatLockEnabledCache);
+  const twoFaEnabled = Boolean(appState.myData?.twoFactorEnabled || appState.myData?.two_factor_pass);
+
   const chatLockPill = document.getElementById('security-chatlock-pill');
   if (chatLockPill) {
-    const enabled = Boolean(chatLockEnabledCache);
-    chatLockPill.textContent = enabled ? 'On' : 'Off';
-    chatLockPill.className = enabled
+    chatLockPill.textContent = chatLockEnabled ? 'On' : 'Off';
+    chatLockPill.className = chatLockEnabled
       ? 'px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[11px] font-bold'
       : 'px-2.5 py-1 rounded-full bg-[var(--sy-surface-muted)] text-[var(--sy-text-secondary)] text-[11px] font-bold';
   }
   const twoFaPill = document.getElementById('security-2fa-pill');
   if (twoFaPill) {
-    const enabled = Boolean(appState.myData?.twoFactorEnabled || appState.myData?.two_factor_pass);
-    twoFaPill.textContent = enabled ? 'Enabled' : 'Off';
-    twoFaPill.className = enabled
+    twoFaPill.textContent = twoFaEnabled ? 'Enabled' : 'Off';
+    twoFaPill.className = twoFaEnabled
       ? 'px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[11px] font-bold'
       : 'px-2.5 py-1 rounded-full bg-[var(--sy-surface-muted)] text-[var(--sy-text-secondary)] text-[11px] font-bold';
+  }
+  const centerBadge = document.getElementById('security-center-status-badge');
+  if (centerBadge) {
+    const isProtected = chatLockEnabled || twoFaEnabled;
+    centerBadge.textContent = isProtected ? 'Protected' : 'Standard';
+    centerBadge.className = isProtected
+      ? 'px-3 py-1 rounded-full bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 text-[11px] font-bold shrink-0'
+      : 'px-3 py-1 rounded-full bg-[var(--sy-surface-muted)] text-[var(--sy-text-secondary)] text-[11px] font-bold shrink-0';
   }
 }
 

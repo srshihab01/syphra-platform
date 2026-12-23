@@ -1,0 +1,540 @@
+import crypto from 'node:crypto';
+import { z } from 'zod';
+import { getAdminAuth, getAdminRtdb, isAdminConfigured } from './shared/firebaseAdmin.ts';
+import { buildSyphraOtpEmailTemplate, getMailerConfigStatus, sendSyphraMail } from './shared/mailer.ts';
+import {
+  enforceRateLimit,
+  getClientIp,
+  getSessionSecret,
+  handleFunctionError,
+  HttpError,
+  jsonResponse,
+  logSecurityEvent,
+  parseJsonBody,
+  verifyCaller,
+} from './shared/securityHelpers.ts';
+
+const BLOCKED_EMAIL_DOMAINS = new Set([
+  'nexagen.com',
+  'example.com',
+  'example.org',
+  'example.net',
+  'test.com',
+  'fake.com',
+  'invalid.com',
+  'localhost',
+]);
+
+const OTP_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const OTP_MAX_ATTEMPTS = 5;
+
+function isStrictRealEmail(raw: string): boolean {
+  const clean = (raw || '').trim().toLowerCase();
+  if (!clean || clean.length > 160 || /\s/.test(clean)) return false;
+  if (clean.includes('..')) return false;
+  if (/@nexagen\.com$/i.test(clean) || /^user_\+?\d+@/i.test(clean)) return false;
+  const match = clean.match(/^([a-z0-9._%+-]+)@([a-z0-9.-]+\.[a-z]{2,})$/i);
+  if (!match) return false;
+  const domain = match[2].toLowerCase();
+  if (BLOCKED_EMAIL_DOMAINS.has(domain)) return false;
+  return true;
+}
+
+function hashEmailKey(email: string): string {
+  return crypto.createHash('sha256').update(email.trim().toLowerCase()).digest('hex');
+}
+
+function hashOtpCode(code: string, scopeKey: string): string {
+  return crypto
+    .createHmac('sha256', getSessionSecret())
+    .update(`syphra_otp_v1:${scopeKey}:${code.trim()}`)
+    .digest('hex');
+}
+
+function generateSixDigitOtp(): string {
+  return String(crypto.randomInt(100000, 1000000));
+}
+
+function timingSafeHexEqual(aHex: string, bHex: string): boolean {
+  if (!aHex || !bHex || aHex.length !== bHex.length) return false;
+  try {
+    return crypto.timingSafeEqual(Buffer.from(aHex, 'hex'), Buffer.from(bHex, 'hex'));
+  } catch {
+    return false;
+  }
+}
+
+function getSiteOrigin(req: Request): string {
+  const envUrl = (process.env.URL || process.env.APP_URL || '').trim();
+  if (envUrl) return envUrl.replace(/\/+$/, '');
+  const origin = req.headers.get('origin') || req.headers.get('referer') || '';
+  if (origin) {
+    try {
+      return new URL(origin).origin;
+    } catch {
+      // ignore invalid origin
+    }
+  }
+  return '';
+}
+
+interface PendingOtpRecord {
+  email: string;
+  emailHash: string;
+  otpHash: string;
+  targetUid: string;
+  createdAt: number;
+  expiresAt: number;
+  attempts: number;
+  purpose: 'verify' | 'reset';
+}
+
+const EmailOtpActionSchema = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('status') }),
+  z.object({ action: z.literal('resolve_login'), email: z.string().min(3).max(160) }),
+  z.object({ action: z.literal('send_verify_otp'), email: z.string().min(3).max(160) }),
+  z.object({
+    action: z.literal('confirm_verify_otp'),
+    email: z.string().min(3).max(160),
+    code: z.string().regex(/^\d{6}$/, 'Enter the 6-digit verification code.'),
+  }),
+  z.object({ action: z.literal('remove_email') }),
+  z.object({ action: z.literal('request_reset_otp'), email: z.string().min(3).max(160) }),
+  z.object({
+    action: z.literal('confirm_reset_otp'),
+    email: z.string().min(3).max(160),
+    code: z.string().regex(/^\d{6}$/, 'Enter the 6-digit verification code.'),
+    newPassword: z.string().min(6, 'Password must be at least 6 characters.').max(128),
+  }),
+]);
+
+async function findUidByRealEmail(email: string): Promise<{ uid: string; authEmail: string } | null> {
+  const emailHash = hashEmailKey(email);
+  const rtdb = getAdminRtdb();
+  const adminAuth = getAdminAuth();
+
+  // 1. Check RTDB email_index first (covers phone-created accounts with verified Gmail)
+  const idxSnap = await rtdb.ref(`email_index/${emailHash}`).get();
+  if (idxSnap.exists()) {
+    const uid = String(idxSnap.val() || '');
+    if (uid) {
+      try {
+        const authUser = await adminAuth.getUser(uid);
+        return { uid, authEmail: authUser.email || email };
+      } catch {
+        // Stale index pointing to a deleted Auth user — clean it up so the email becomes free!
+        await rtdb.ref(`email_index/${emailHash}`).remove().catch(() => {});
+      }
+    }
+  }
+
+  // 2. Fallback: check Firebase Auth directly (covers accounts created directly via email/password)
+  try {
+    const authUser = await adminAuth.getUserByEmail(email);
+    if (authUser?.uid) {
+      // Backfill email_index lazily only if unclaimed
+      const cur = await rtdb.ref(`email_index/${emailHash}`).get();
+      if (!cur.exists()) {
+        await rtdb.ref(`email_index/${emailHash}`).set(authUser.uid).catch(() => {});
+      }
+      return { uid: authUser.uid, authEmail: authUser.email || email };
+    }
+  } catch {
+    // not found in Firebase Auth
+  }
+
+  return null;
+}
+
+export default async function handler(req: Request): Promise<Response> {
+  if (req.method !== 'POST') {
+    return jsonResponse(405, { error: 'Method not allowed' });
+  }
+
+  try {
+    const body = EmailOtpActionSchema.parse(await parseJsonBody(req));
+    const ip = getClientIp(req);
+    const mailerStatus = getMailerConfigStatus();
+
+    if (body.action === 'status') {
+      let emailVerified = false;
+      let verifiedEmail = '';
+      if (isAdminConfigured()) {
+        try {
+          const caller = await verifyCaller(req, false);
+          const snap = await getAdminRtdb().ref(`users/${caller.uid}`).get();
+          const u = (snap.val() || {}) as { emailVerified?: boolean; verifiedEmail?: string };
+          emailVerified = Boolean(u.emailVerified && u.verifiedEmail);
+          verifiedEmail = u.verifiedEmail || '';
+        } catch {
+          // caller unauthenticated — just return mailer capability
+        }
+      }
+      return jsonResponse(200, {
+        ok: true,
+        adminConfigured: isAdminConfigured(),
+        mailerConfigured: mailerStatus.configured,
+        hasBrevo: mailerStatus.hasBrevo,
+        hasSmtp: mailerStatus.hasSmtp,
+        primaryProvider: mailerStatus.primaryProvider,
+        emailVerified,
+        verifiedEmail,
+      });
+    }
+
+    if (!isAdminConfigured()) {
+      return jsonResponse(503, {
+        ok: false,
+        code: 'ADMIN_UNAVAILABLE',
+        error: 'Server security credentials are not configured yet.',
+      });
+    }
+
+    const rtdb = getAdminRtdb();
+    const adminAuth = getAdminAuth();
+    const siteUrl = getSiteOrigin(req);
+
+    // PUBLIC: Resolve verified Gmail -> exact Firebase Auth login email
+    if (body.action === 'resolve_login') {
+      const email = body.email.trim().toLowerCase();
+      await enforceRateLimit(`email_resolve_${ip}`, 20, 10 * 60 * 1000);
+      if (!isStrictRealEmail(email)) {
+        return jsonResponse(200, { ok: true, loginEmail: email, found: false });
+      }
+      const match = await findUidByRealEmail(email);
+      if (!match) {
+        return jsonResponse(200, { ok: true, loginEmail: email, found: false });
+      }
+      return jsonResponse(200, { ok: true, loginEmail: match.authEmail, found: true });
+    }
+
+    // PUBLIC: Request Password Reset 6-digit OTP (100% real Account Not Found check)
+    if (body.action === 'request_reset_otp') {
+      const email = body.email.trim().toLowerCase();
+      if (!isStrictRealEmail(email)) {
+        return jsonResponse(400, {
+          ok: false,
+          code: 'INVALID_EMAIL',
+          error: 'Please enter a valid real email address (e.g. name@gmail.com).',
+        });
+      }
+      await enforceRateLimit(`reset_otp_ip_${ip}`, 10, 15 * 60 * 1000);
+      const emailHash = hashEmailKey(email);
+      await enforceRateLimit(`reset_otp_mail_${emailHash.slice(0, 24)}`, 5, 15 * 60 * 1000);
+
+      const account = await findUidByRealEmail(email);
+      if (!account) {
+        return jsonResponse(404, {
+          ok: false,
+          code: 'ACCOUNT_NOT_FOUND',
+          error: 'Account not found for this email address.',
+        });
+      }
+
+      if (!mailerStatus.configured) {
+        return jsonResponse(503, {
+          ok: false,
+          code: 'MAILER_UNCONFIGURED',
+          error: 'Email OTP service is not configured yet. Please add Brevo API key or Gmail SMTP credentials in Netlify.',
+        });
+      }
+
+      const code = generateSixDigitOtp();
+      const scopeKey = `reset:${emailHash}`;
+      const record: PendingOtpRecord = {
+        email,
+        emailHash,
+        otpHash: hashOtpCode(code, scopeKey),
+        targetUid: account.uid,
+        createdAt: Date.now(),
+        expiresAt: Date.now() + OTP_TTL_MS,
+        attempts: 0,
+        purpose: 'reset',
+      };
+      await rtdb.ref(`email_otp_pending/reset_${emailHash}`).set(record);
+
+      const tpl = buildSyphraOtpEmailTemplate({
+        purpose: 'reset',
+        code,
+        recipientEmail: email,
+        expiresMinutes: 10,
+        siteUrl,
+      });
+      const mailResult = await sendSyphraMail({
+        to: email,
+        subject: tpl.subject,
+        html: tpl.html,
+        text: tpl.text,
+      });
+
+      await logSecurityEvent(account.uid, 'password_reset_otp_sent', `Reset OTP sent via ${mailResult.provider}`);
+      return jsonResponse(200, {
+        ok: true,
+        sent: true,
+        provider: mailResult.provider,
+        usedBackup: mailResult.usedBackup,
+        expiresInSec: 600,
+      });
+    }
+
+    // PUBLIC: Confirm Password Reset OTP & Update Account Password
+    if (body.action === 'confirm_reset_otp') {
+      const email = body.email.trim().toLowerCase();
+      if (!isStrictRealEmail(email)) {
+        return jsonResponse(400, { ok: false, error: 'Please enter a valid email address.' });
+      }
+      const emailHash = hashEmailKey(email);
+      await enforceRateLimit(`reset_confirm_ip_${ip}`, 15, 15 * 60 * 1000);
+      await enforceRateLimit(`reset_confirm_mail_${emailHash.slice(0, 24)}`, 10, 15 * 60 * 1000);
+      const otpRef = rtdb.ref(`email_otp_pending/reset_${emailHash}`);
+      const snap = await otpRef.get();
+      if (!snap.exists()) {
+        return jsonResponse(400, { ok: false, error: 'No active reset code found. Please request a new code.' });
+      }
+      const pending = snap.val() as PendingOtpRecord;
+      if (Date.now() > Number(pending.expiresAt || 0)) {
+        await otpRef.remove();
+        return jsonResponse(400, { ok: false, error: 'Verification code has expired. Please request a new code.' });
+      }
+      if ((pending.attempts || 0) >= OTP_MAX_ATTEMPTS) {
+        await otpRef.remove();
+        return jsonResponse(429, { ok: false, error: 'Too many wrong attempts. Please request a new code.' });
+      }
+
+      const expected = hashOtpCode(body.code, `reset:${emailHash}`);
+      if (!timingSafeHexEqual(expected, pending.otpHash)) {
+        const tx = await otpRef.child('attempts').transaction((cur) => Number(cur || 0) + 1);
+        const nextAttempts = Number(tx.snapshot.val() || 0);
+        if (nextAttempts >= OTP_MAX_ATTEMPTS) {
+          await otpRef.remove().catch(() => {});
+          return jsonResponse(429, { ok: false, error: 'Too many wrong attempts. Please request a new code.' });
+        }
+        return jsonResponse(403, { ok: false, error: 'Incorrect 6-digit verification code.' });
+      }
+
+      await adminAuth.updateUser(pending.targetUid, { password: body.newPassword });
+      await adminAuth.revokeRefreshTokens(pending.targetUid).catch(() => {});
+      await otpRef.remove();
+      await logSecurityEvent(pending.targetUid, 'password_reset_success', 'Password reset verified via Syphra Email OTP');
+
+      return jsonResponse(200, { ok: true, reset: true });
+    }
+
+    // AUTHENTICATED ACTIONS BELOW
+    const caller = await verifyCaller(req, true);
+
+    // Send 6-digit OTP to verify & bind a Gmail to THIS account (blocks duplicates!)
+    if (body.action === 'send_verify_otp') {
+      const email = body.email.trim().toLowerCase();
+      if (!isStrictRealEmail(email)) {
+        return jsonResponse(400, {
+          ok: false,
+          code: 'INVALID_EMAIL',
+          error: 'Please enter a valid real email address (e.g. name@gmail.com).',
+        });
+      }
+      await enforceRateLimit(`verify_otp_uid_${caller.uid}`, 6, 15 * 60 * 1000);
+      await enforceRateLimit(`verify_otp_ip_${ip}`, 12, 15 * 60 * 1000);
+
+      const emailHash = hashEmailKey(email);
+      const existing = await rtdb.ref(`email_index/${emailHash}`).get();
+      if (existing.exists() && String(existing.val()) !== caller.uid) {
+        return jsonResponse(409, {
+          ok: false,
+          code: 'EMAIL_TAKEN',
+          error: 'This email is already linked to another Syphra account.',
+        });
+      }
+
+      // Also verify Firebase Auth doesn't belong to a different UID
+      try {
+        const authMatch = await adminAuth.getUserByEmail(email);
+        if (authMatch.uid !== caller.uid) {
+          return jsonResponse(409, {
+            ok: false,
+            code: 'EMAIL_TAKEN',
+            error: 'This email is already linked to another Syphra account.',
+          });
+        }
+      } catch {
+        // Not used in Firebase Auth — safe to claim!
+      }
+
+      if (!mailerStatus.configured) {
+        return jsonResponse(503, {
+          ok: false,
+          code: 'MAILER_UNCONFIGURED',
+          error: 'Email OTP service is not configured yet. Please add Brevo API key or Gmail SMTP credentials in Netlify.',
+        });
+      }
+
+      const code = generateSixDigitOtp();
+      const scopeKey = `verify:${caller.uid}:${emailHash}`;
+      const record: PendingOtpRecord = {
+        email,
+        emailHash,
+        otpHash: hashOtpCode(code, scopeKey),
+        targetUid: caller.uid,
+        createdAt: Date.now(),
+        expiresAt: Date.now() + OTP_TTL_MS,
+        attempts: 0,
+        purpose: 'verify',
+      };
+      await rtdb.ref(`email_otp_pending/verify_${caller.uid}`).set(record);
+
+      const tpl = buildSyphraOtpEmailTemplate({
+        purpose: 'verify',
+        code,
+        recipientEmail: email,
+        expiresMinutes: 10,
+        siteUrl,
+      });
+      const mailResult = await sendSyphraMail({
+        to: email,
+        subject: tpl.subject,
+        html: tpl.html,
+        text: tpl.text,
+      });
+
+      return jsonResponse(200, {
+        ok: true,
+        sent: true,
+        provider: mailResult.provider,
+        usedBackup: mailResult.usedBackup,
+        expiresInSec: 600,
+      });
+    }
+
+    // Confirm 6-digit OTP -> atomically lock new email & release old email!
+    if (body.action === 'confirm_verify_otp') {
+      const email = body.email.trim().toLowerCase();
+      if (!isStrictRealEmail(email)) {
+        return jsonResponse(400, { ok: false, error: 'Please enter a valid email address.' });
+      }
+      await enforceRateLimit(`verify_confirm_uid_${caller.uid}`, 12, 15 * 60 * 1000);
+      await enforceRateLimit(`verify_confirm_ip_${ip}`, 20, 15 * 60 * 1000);
+      const emailHash = hashEmailKey(email);
+      const otpRef = rtdb.ref(`email_otp_pending/verify_${caller.uid}`);
+      const snap = await otpRef.get();
+      if (!snap.exists()) {
+        return jsonResponse(400, { ok: false, error: 'No active verification code found. Please request a new code.' });
+      }
+      const pending = snap.val() as PendingOtpRecord;
+      if (pending.targetUid !== caller.uid || pending.email !== email || pending.emailHash !== emailHash) {
+        return jsonResponse(400, { ok: false, error: 'Email mismatch. Please request a fresh verification code.' });
+      }
+      if (Date.now() > Number(pending.expiresAt || 0)) {
+        await otpRef.remove();
+        return jsonResponse(400, { ok: false, error: 'Verification code has expired. Please request a new code.' });
+      }
+      if ((pending.attempts || 0) >= OTP_MAX_ATTEMPTS) {
+        await otpRef.remove();
+        return jsonResponse(429, { ok: false, error: 'Too many wrong attempts. Please request a new code.' });
+      }
+
+      const expected = hashOtpCode(body.code, `verify:${caller.uid}:${emailHash}`);
+      if (!timingSafeHexEqual(expected, pending.otpHash)) {
+        const tx = await otpRef.child('attempts').transaction((cur) => Number(cur || 0) + 1);
+        const nextAttempts = Number(tx.snapshot.val() || 0);
+        if (nextAttempts >= OTP_MAX_ATTEMPTS) {
+          await otpRef.remove().catch(() => {});
+          return jsonResponse(429, { ok: false, error: 'Too many wrong attempts. Please request a new code.' });
+        }
+        return jsonResponse(403, { ok: false, error: 'Incorrect 6-digit verification code.' });
+      }
+
+      // Atomically claim email_index/<newHash> using RTDB transaction so no race condition is possible
+      const claimResult = await rtdb.ref(`email_index/${emailHash}`).transaction((cur) => {
+        if (cur === null || cur === caller.uid) return caller.uid;
+        return; // abort — already owned by another UID
+      });
+      if (!claimResult.committed) {
+        await otpRef.remove();
+        return jsonResponse(409, {
+          ok: false,
+          code: 'EMAIL_TAKEN',
+          error: 'This email is already linked to another Syphra account.',
+        });
+      }
+
+      // Read old email so we release old email_index key immediately!
+      const userRef = rtdb.ref(`users/${caller.uid}`);
+      const userSnap = await userRef.get();
+      const userData = (userSnap.val() || {}) as { email?: string; verifiedEmail?: string };
+      const oldEmails = new Set<string>();
+      if (userData.verifiedEmail && isStrictRealEmail(userData.verifiedEmail)) {
+        oldEmails.add(userData.verifiedEmail.trim().toLowerCase());
+      }
+      if (userData.email && isStrictRealEmail(userData.email)) {
+        oldEmails.add(userData.email.trim().toLowerCase());
+      }
+
+      const updates: Record<string, unknown> = {
+        [`users/${caller.uid}/email`]: email,
+        [`users/${caller.uid}/verifiedEmail`]: email,
+        [`users/${caller.uid}/emailVerified`]: true,
+        [`users/${caller.uid}/emailChangedAt`]: Date.now(),
+      };
+      for (const oldEmail of oldEmails) {
+        if (oldEmail !== email) {
+          updates[`email_index/${hashEmailKey(oldEmail)}`] = null;
+        }
+      }
+
+      await rtdb.ref().update(updates);
+      await otpRef.remove();
+
+      // Sync verified email into Firebase Auth too when safe
+      try {
+        await adminAuth.updateUser(caller.uid, { email, emailVerified: true });
+      } catch (authErr) {
+        console.warn('[auth-email-otp] adminAuth.updateUser skipped:', authErr);
+      }
+
+      await logSecurityEvent(caller.uid, 'email_verified', `Verified and linked email ${email}`);
+      return jsonResponse(200, { ok: true, verified: true, email });
+    }
+
+    // Remove linked email -> IMMEDIATELY frees email_index so another account can claim it!
+    if (body.action === 'remove_email') {
+      const userSnap = await rtdb.ref(`users/${caller.uid}`).get();
+      const userData = (userSnap.val() || {}) as { email?: string; verifiedEmail?: string; phone?: string };
+      const updates: Record<string, unknown> = {
+        [`users/${caller.uid}/emailVerified`]: false,
+        [`users/${caller.uid}/verifiedEmail`]: null,
+        [`users/${caller.uid}/emailChangedAt`]: Date.now(),
+      };
+      const emailsToFree = new Set<string>();
+      if (userData.verifiedEmail && isStrictRealEmail(userData.verifiedEmail)) {
+        emailsToFree.add(userData.verifiedEmail.trim().toLowerCase());
+      }
+      if (userData.email && isStrictRealEmail(userData.email)) {
+        emailsToFree.add(userData.email.trim().toLowerCase());
+      }
+      for (const oldEmail of emailsToFree) {
+        updates[`email_index/${hashEmailKey(oldEmail)}`] = null;
+      }
+
+      const phoneDigits = (userData.phone || '').replace(/\D/g, '');
+      if (phoneDigits) {
+        // Restore internal phone-auth email so phone login keeps working smoothly!
+        const fallbackAuthEmail = `user_${phoneDigits}@nexagen.com`;
+        updates[`users/${caller.uid}/email`] = fallbackAuthEmail;
+        await adminAuth.updateUser(caller.uid, { email: fallbackAuthEmail, emailVerified: false }).catch(() => {});
+      } else {
+        throw new HttpError(400, 'Please link a phone number before removing your login email.');
+      }
+
+      await rtdb.ref().update(updates);
+      await logSecurityEvent(caller.uid, 'email_removed', 'Removed linked email and freed it for reuse');
+      return jsonResponse(200, { ok: true, removed: true });
+    }
+
+    return jsonResponse(400, { ok: false, error: 'Unsupported action.' });
+  } catch (err) {
+    if (err instanceof z.ZodError) {
+      return jsonResponse(400, { ok: false, error: err.issues[0]?.message || 'Invalid request' });
+    }
+    return handleFunctionError(err);
+  }
+}

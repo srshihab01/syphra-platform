@@ -280,7 +280,7 @@ export async function performSearch(): Promise<void> {
             <button type="button" data-search-user="${escapeHtml(u.uid)}" class="flex items-center gap-3 min-w-0 text-left flex-1">
               <img src="${escapeHtml(avatar)}" alt="" class="w-10 h-10 rounded-full object-cover border border-[var(--sy-border)] shrink-0">
               <div class="min-w-0">
-                <p class="text-xs font-black truncate flex items-center text-[var(--sy-text)]">${escapeHtml(displayName)}${badge}</p>
+                <p class="text-xs font-black inline-flex items-center min-w-0 max-w-full text-[var(--sy-text)]"><span class="truncate leading-tight">${escapeHtml(displayName)}</span>${badge}</p>
                 <p class="text-[10px] text-[var(--sy-text-muted)] truncate">@${escapeHtml(u.username)}</p>
               </div>
             </button>
@@ -297,7 +297,7 @@ export async function performSearch(): Promise<void> {
           <button type="button" data-search-group="${escapeHtml(g.id)}" class="w-full p-3 rounded-2xl bg-[var(--sy-surface)] border border-[var(--sy-border)] flex items-center gap-3 text-left">
             <img src="${escapeHtml(avatar)}" alt="" class="w-10 h-10 rounded-full object-cover border border-[var(--sy-border)] shrink-0">
             <div class="min-w-0 flex-1">
-              <p class="text-xs font-black truncate flex items-center text-[var(--sy-text)]">${escapeHtml(g.name)}${g.isVerified ? getVerifiedBadgeMarkup(14) : ''}</p>
+              <p class="text-xs font-black inline-flex items-center min-w-0 max-w-full text-[var(--sy-text)]"><span class="truncate leading-tight">${escapeHtml(g.name)}</span>${g.isVerified ? getVerifiedBadgeMarkup(14) : ''}</p>
               <p class="text-[10px] text-[var(--sy-text-muted)]">Group</p>
             </div>
           </button>`;

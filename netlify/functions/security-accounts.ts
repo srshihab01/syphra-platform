@@ -18,6 +18,7 @@ const MAX_AGE_SECONDS = 60 * 60 * 24 * 30; // 30 days
 interface RingEntry {
   uid: string;
   exp: number;
+  linkedAt?: number;
 }
 
 const AccountActionSchema = z.discriminatedUnion('action', [
@@ -128,8 +129,12 @@ export default async function handler(req: Request): Promise<Response> {
     if (body.action === 'link') {
       const caller = await verifyCaller(req, true);
       const authUid = caller.decoded.uid;
-      const exp = Math.floor(Date.now() / 1000) + MAX_AGE_SECONDS;
-      const nextEntries = [{ uid: authUid, exp }, ...entries.filter((e) => e.uid !== authUid)].slice(0, MAX_LINKED);
+      const nowMs = Date.now();
+      const exp = Math.floor(nowMs / 1000) + MAX_AGE_SECONDS;
+      const nextEntries = [{ uid: authUid, exp, linkedAt: nowMs }, ...entries.filter((e) => e.uid !== authUid)].slice(
+        0,
+        MAX_LINKED,
+      );
       const cookie = buildRingSetCookieHeader(nextEntries);
       return jsonWithCookie(200, { ok: true, linkedUids: nextEntries.map((e) => e.uid) }, cookie);
     }
@@ -162,9 +167,39 @@ export default async function handler(req: Request): Promise<Response> {
       console.error('security-accounts status check warning:', err);
     }
 
+    // Verify target account tokens were not revoked after linking (e.g. password reset or Logout Others)
+    try {
+      const targetUser = await withServerTimeout(getAdminAuth().getUser(body.targetUid), 3500);
+      if (targetUser.disabled) {
+        return jsonResponse(403, { error: 'Account is disabled.' });
+      }
+      if (targetUser.tokensValidAfterTime) {
+        const revokedAtMs = Date.parse(targetUser.tokensValidAfterTime);
+        const linkedAtMs = Number(matched.linkedAt || 0);
+        if (Number.isFinite(revokedAtMs) && revokedAtMs > linkedAtMs) {
+          const pruned = entries.filter((e) => e.uid !== body.targetUid);
+          return jsonWithCookie(
+            403,
+            {
+              error: 'Session expired. Please sign in to this account again.',
+              code: 'REAUTH_REQUIRED',
+              linkedUids: pruned.map((e) => e.uid),
+            },
+            buildRingSetCookieHeader(pruned),
+          );
+        }
+      }
+    } catch (err) {
+      console.error('security-accounts token check warning:', err);
+    }
+
     const customToken = await withServerTimeout(getAdminAuth().createCustomToken(body.targetUid), 4500);
-    const exp = Math.floor(Date.now() / 1000) + MAX_AGE_SECONDS;
-    const refreshed = [{ uid: body.targetUid, exp }, ...entries.filter((e) => e.uid !== body.targetUid)].slice(0, MAX_LINKED);
+    const nowMs = Date.now();
+    const exp = Math.floor(nowMs / 1000) + MAX_AGE_SECONDS;
+    const refreshed = [
+      { uid: body.targetUid, exp, linkedAt: matched.linkedAt || nowMs },
+      ...entries.filter((e) => e.uid !== body.targetUid),
+    ].slice(0, MAX_LINKED);
     return jsonWithCookie(
       200,
       { ok: true, customToken, linkedUids: refreshed.map((e) => e.uid) },

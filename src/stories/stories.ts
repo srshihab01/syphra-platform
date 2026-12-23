@@ -110,6 +110,7 @@ export function configureStoriesHooks(hooks: StoriesHooks): void {
 }
 
 const COMPACT_STORY_MAX = 3;
+const INITIAL_STORIES_BATCH = 8;
 const STORY_CACHE_TTL_MS = 45_000;
 export const STORY_SWIPE_TRAVEL_PX = 104;
 export const STORY_SWIPE_THRESHOLD_RATIO = 0.6;
@@ -209,12 +210,12 @@ export function isAllowedStoryOwner(params: {
   blockedUidSet: ReadonlySet<string>;
   blockedByOwner?: boolean;
 }): boolean {
-  const { ownerUid, myUid, contactUidSet, blockedUidSet, blockedByOwner } = params;
+  const { ownerUid, myUid, blockedUidSet, blockedByOwner } = params;
   if (!ownerUid || !myUid) return false;
   if (ownerUid === myUid) return true;
   if (blockedUidSet.has(ownerUid) || blockedByOwner) return false;
-  // Home/Chats stories bar strictly shows ONLY self + active chat-list contacts (never non-chat strangers or followers-only)
-  return contactUidSet.has(ownerUid);
+  // International public stories: everyone except blocked users is viewable; priority ranking orders Chat List > Following > Public
+  return true;
 }
 
 let cachedBlocksUid = '';
@@ -228,7 +229,9 @@ async function fetchStoryAccessSets(myUid: string): Promise<{
   const liveBlockedSet = getMyBlockedUidSet();
   const shouldFetchBlocks =
     Boolean(rtdb && myUid) && (cachedBlocksUid !== myUid || Date.now() - cachedBlocksAt > 60_000);
-  const shouldFetchFollows = Boolean(rtdb && myUid) && appState.followingUidSet.size === 0;
+  const shouldFetchFollows =
+    Boolean(rtdb && myUid) &&
+    (appState.followingUidSet.size === 0 || cachedBlocksUid !== myUid || Date.now() - cachedBlocksAt > 60_000);
 
   // Force-refresh contacts when cache is empty so chat-list stories never stay hidden
   const forceContactsRefresh = !appState.contactUidSet || appState.contactUidSet.size === 0;
@@ -388,15 +391,41 @@ function readStoriesSnapshot(myUid: string): StoryChainUser[] | null {
     const raw = localStorage.getItem(STORIES_SNAPSHOT_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as { uid?: string; savedAt?: number; items?: StoryChainUser[] };
-    if (parsed.uid !== myUid || !Array.isArray(parsed.items) || parsed.items.length === 0) return null;
-    if (Date.now() - Number(parsed.savedAt || 0) > STORIES_SNAPSHOT_MAX_AGE_MS) return null;
-    return parsed.items.map((entry) => ({
-      ...entry,
-      user: {
-        ...entry.user,
-        pfp: sanitizeCacheableImageUrl(entry.user?.pfp, 65_000),
-      },
-    }));
+    if (parsed.uid !== myUid || !Array.isArray(parsed.items) || parsed.items.length === 0) {
+      localStorage.removeItem(STORIES_SNAPSHOT_STORAGE_KEY);
+      return null;
+    }
+    const now = Date.now();
+    if (now - Number(parsed.savedAt || 0) > STORIES_SNAPSHOT_MAX_AGE_MS) {
+      localStorage.removeItem(STORIES_SNAPSHOT_STORAGE_KEY);
+      return null;
+    }
+    const freshEntries = parsed.items
+      .map((entry) => {
+        const freshStories = Array.isArray(entry.stories)
+          ? entry.stories.filter(([, s]) => {
+              if (!s?.url || !sanitizeUrl(s.url)) return false;
+              const ts = Number(s.time || 0);
+              return ts > 0 && now - ts <= STORY_TTL_MS;
+            })
+          : [];
+        if (freshStories.length === 0) return null;
+        return {
+          ...entry,
+          user: {
+            ...entry.user,
+            pfp: sanitizeCacheableImageUrl(entry.user?.pfp, 65_000),
+          },
+          stories: freshStories,
+        };
+      })
+      .filter((entry): entry is StoryChainUser => entry !== null);
+
+    if (freshEntries.length === 0) {
+      localStorage.removeItem(STORIES_SNAPSHOT_STORAGE_KEY);
+      return null;
+    }
+    return freshEntries;
   } catch {
     return null;
   }
@@ -405,11 +434,29 @@ function readStoriesSnapshot(myUid: string): StoryChainUser[] | null {
 function writeStoriesSnapshot(myUid: string, items: StoryChainUser[]): void {
   try {
     if (typeof localStorage === 'undefined' || !myUid) return;
-    const realItems = items.filter((entry) => {
-      const cleanName = (entry.user?.name || '').trim().toLowerCase();
-      return Boolean(cleanName) && cleanName !== 'syphra user';
-    });
-    if (realItems.length === 0) return;
+    const now = Date.now();
+    const realItems = items
+      .map((entry) => {
+        const cleanName = (entry.user?.name || '').trim().toLowerCase();
+        if (!cleanName || cleanName === 'syphra user') return null;
+        const freshStories = Array.isArray(entry.stories)
+          ? entry.stories.filter(([, s]) => {
+              if (!s?.url || !sanitizeUrl(s.url)) return false;
+              const ts = Number(s.time || 0);
+              return ts > 0 && now - ts <= STORY_TTL_MS;
+            })
+          : [];
+        if (freshStories.length === 0) return null;
+        return {
+          ...entry,
+          stories: freshStories,
+        };
+      })
+      .filter((entry): entry is StoryChainUser => entry !== null);
+    if (realItems.length === 0) {
+      localStorage.removeItem(STORIES_SNAPSHOT_STORAGE_KEY);
+      return;
+    }
     const slim = realItems.slice(0, COMPACT_STORY_MAX).map((entry) => ({
       uid: entry.uid,
       user: {
@@ -427,7 +474,7 @@ function writeStoriesSnapshot(myUid: string, items: StoryChainUser[]): void {
     }));
     localStorage.setItem(
       STORIES_SNAPSHOT_STORAGE_KEY,
-      JSON.stringify({ uid: myUid, savedAt: Date.now(), items: slim }),
+      JSON.stringify({ uid: myUid, savedAt: now, items: slim }),
     );
   } catch {
     // ignore storage quota errors
@@ -899,13 +946,24 @@ export async function loadStoriesBar(forceRefresh = false): Promise<void> {
       void Promise.allSettled(expiredOwnIds.map((id) => remove(ref(rtdb, `stories/${myUid}/${id}`))));
     }
 
-    // Priority order: current user first, unseen stories before seen, then newest active stories
+    // Priority order:
+    // 1) Self, 2) Unseen chat-list contacts, 3) Unseen following, 4) Unseen other public users (verified boosted),
+    // 5) Seen stories in the same tier order, newest active story first within each tier.
+    const getTierScore = (uid: string): number => {
+      if (uid === myUid) return 100;
+      const isUnseen = nextRingStateMap.get(uid) === 'unseen';
+      const isContact = access.contactUidSet.has(uid);
+      const isFollowing = access.followingUidSet.has(uid);
+      const isVerifiedBoost = appState.usersCache.get(uid)?.isVerified ? 1 : 0;
+      const base = isContact ? 60 : isFollowing ? 40 : 20;
+      return (isUnseen ? base : base - 50) + isVerifiedBoost;
+    };
+
     const sortedUids = Array.from(validByUser.keys()).sort((uidA, uidB) => {
       if (uidA === myUid) return -1;
       if (uidB === myUid) return 1;
-      const stateA = nextRingStateMap.get(uidA) === 'unseen' ? 1 : 0;
-      const stateB = nextRingStateMap.get(uidB) === 'unseen' ? 1 : 0;
-      if (stateA !== stateB) return stateB - stateA;
+      const tierDiff = getTierScore(uidB) - getTierScore(uidA);
+      if (tierDiff !== 0) return tierDiff;
       const listA = validByUser.get(uidA) || [];
       const listB = validByUser.get(uidB) || [];
       const lastA = listA[listA.length - 1]?.[1].time || 0;
@@ -913,8 +971,8 @@ export async function loadStoriesBar(forceRefresh = false): Promise<void> {
       return lastB - lastA;
     });
 
-    const priorityUids = sortedUids.slice(0, COMPACT_STORY_MAX);
-    const remainingUids = sortedUids.slice(COMPACT_STORY_MAX);
+    const priorityUids = sortedUids.slice(0, INITIAL_STORIES_BATCH);
+    const remainingUids = sortedUids.slice(INITIAL_STORIES_BATCH);
 
     const resolveChainUser = async (uid: string): Promise<StoryChainUser | null> => {
       const stories = validByUser.get(uid) || [];
@@ -936,10 +994,12 @@ export async function loadStoriesBar(forceRefresh = false): Promise<void> {
               '',
           }
         : syncHit;
-      const cleanName = (resolved?.name || '').trim();
-      if (!resolved || !cleanName || ['syphra user', 'user', 'none', 'null', 'undefined'].includes(cleanName.toLowerCase())) {
-        return null;
-      }
+      if (!resolved) return null;
+      const rawName = (resolved.name || '').trim();
+      const isPlaceholder = !rawName || ['syphra user', 'user', 'none', 'null', 'undefined'].includes(rawName.toLowerCase());
+      const cleanName = isPlaceholder
+        ? (resolved.username ? `@${resolved.username.replace(/^@+/, '')}` : 'Syphra Member')
+        : rawName;
       return {
         uid,
         user: {
@@ -1138,11 +1198,11 @@ export async function openStoryByTarget(ownerUid: string, storyId?: string): Pro
         const raw = snap.val() as Record<string, Partial<StoryRecord>>;
         const now = Date.now();
         const valid = Object.entries(raw)
-          .filter(([id, s]) => {
+          .filter(([, s]) => {
             if (!s?.url) return false;
-            const isTarget = Boolean(storyId && id === storyId);
-            const isFresh = now - Number(s.time || 0) <= STORY_TTL_MS;
-            return isTarget || isFresh;
+            const ts = Number(s.time || 0);
+            const isFresh = ts > 0 && now - ts <= STORY_TTL_MS;
+            return isFresh;
           })
           .map(([id, s]): [string, StoryRecord] => [
             id,
@@ -1184,6 +1244,9 @@ export async function openStoryByTarget(ownerUid: string, storyId?: string): Pro
               syncStoryAvatarRings();
             }
           }
+        } else if (storyId && raw[storyId]) {
+          showToast('This story has expired.', 'info');
+          return;
         }
       }
     } catch {
@@ -1192,10 +1255,20 @@ export async function openStoryByTarget(ownerUid: string, storyId?: string): Pro
   }
 
   if (chainIdx < 0) {
-    showToast('Story is no longer available.', 'info');
+    showToast(storyId ? 'This story has expired.' : 'Story is no longer available.', 'info');
     return;
   }
   const chain = appState.allUsersStoriesChain[chainIdx];
+  const nowOpen = Date.now();
+  chain.stories = chain.stories.filter(([, s]) => {
+    const ts = Number(s?.time || 0);
+    return ts > 0 && nowOpen - ts <= STORY_TTL_MS;
+  });
+  if (chain.stories.length === 0) {
+    appState.allUsersStoriesChain.splice(chainIdx, 1);
+    showToast('This story has expired.', 'info');
+    return;
+  }
   subIdx = storyId ? Math.max(0, chain.stories.findIndex(([id]) => id === storyId)) : 0;
   openStoryChainAt(chainIdx, subIdx);
 }
@@ -1437,7 +1510,8 @@ export function playActiveStoryChainIndex(): void {
     pfpEl.src = sanitizeUrl(chainUser.user.pfp, buildAvatarFallback(chainUser.user.name));
   }
   if (nameEl) {
-    nameEl.innerHTML = `${escapeHtml(chainUser.user.name)}${chainUser.user.isVerified ? getVerifiedBadgeMarkup(13) : ''}`;
+    nameEl.innerHTML = `<span class="truncate leading-tight">${escapeHtml(chainUser.user.name)}</span>${chainUser.user.isVerified ? getVerifiedBadgeMarkup(13, 'white') : ''}`;
+    nameEl.classList.add('inline-flex', 'items-center', 'min-w-0', 'max-w-full');
   }
   if (timeEl) {
     const timeText = escapeHtml(getRelativeTimeString(story.time));
@@ -1800,6 +1874,8 @@ export function closeStoryView(): void {
   }, 260);
 }
 
+const lastStoryReactionMap = new Map<string, { emoji: string; at: number }>();
+
 export async function reactToStory(emoji: string): Promise<void> {
   if (!requireOnline()) return;
   const myUid = appState.myData?.uid;
@@ -1807,14 +1883,23 @@ export async function reactToStory(emoji: string): Promise<void> {
   const storyId = appState.activeStoryId;
   if (!myUid || !ownerUid || !storyId) return;
 
+  const reactionKey = `${ownerUid}:${storyId}`;
+  const now = Date.now();
+  const prev = lastStoryReactionMap.get(reactionKey);
+  const isDuplicateSameEmoji = Boolean(prev && prev.emoji === emoji && now - prev.at < 15_000);
+  const isRapidSameTap = Boolean(prev && prev.emoji === emoji && now - prev.at < 1_200);
+
   updateStoryLoveButtonUI(emoji);
   spawnReactionBurst(emoji);
   toggleStoryReactionTray(false);
 
+  if (isRapidSameTap) return;
+  lastStoryReactionMap.set(reactionKey, { emoji, at: now });
+
   if (rtdb) {
     try {
       await set(ref(rtdb, `stories/${ownerUid}/${storyId}/reactions/${myUid}`), emoji);
-      if (ownerUid !== myUid) {
+      if (ownerUid !== myUid && !isDuplicateSameEmoji) {
         void pushAppNotification({
           recipientUid: ownerUid,
           type: 'reaction',
@@ -1825,6 +1910,7 @@ export async function reactToStory(emoji: string): Promise<void> {
       }
     } catch (err) {
       console.warn('[RTDB denied] reactToStory:', err);
+      lastStoryReactionMap.delete(reactionKey);
       showToast('Unable to react to this story right now.', 'error');
     }
   }
@@ -2113,7 +2199,7 @@ export function setupStoryViewerHandlers(): void {
     loveBtn.addEventListener('click', (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
-      if (Date.now() - lastLovePointerHandledAt < 450) {
+      if (Date.now() - lastLovePointerHandledAt < 800) {
         return;
       }
       void reactToStory('❤️');

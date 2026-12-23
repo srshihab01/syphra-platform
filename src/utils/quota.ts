@@ -99,6 +99,10 @@ export class TtlCache<T> {
 export class ListenerRegistry {
   private readonly unsubscribers = new Map<string, () => void>();
 
+  has(key: string): boolean {
+    return this.unsubscribers.has(key);
+  }
+
   register(key: string, unsub: () => void): void {
     const existing = this.unsubscribers.get(key);
     if (existing) {

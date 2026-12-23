@@ -61,7 +61,7 @@ export interface MediaSignatureResponse {
 
 export interface MediaUploadOptions {
   folder: 'syphra/avatars' | 'syphra/covers' | 'syphra/posts' | 'syphra/reels' | 'syphra/stories' | 'syphra/chat' | 'syphra/groups' | 'syphra/themes';
-  resourceType?: 'image' | 'video' | 'auto';
+  resourceType?: 'image' | 'video' | 'raw' | 'auto';
   onProgress?: (percent: number) => void;
   maxFallbackBytes?: number;
   skipImageResize?: boolean;
@@ -82,6 +82,7 @@ export const MAX_POST_VIDEO_DURATION_SEC = 120;
 export const MAX_CLIENT_IMAGE_BYTES = 9 * 1024 * 1024;
 export const MAX_CLIENT_VIDEO_BYTES = 90 * 1024 * 1024;
 export const MAX_CLIENT_AUDIO_BYTES = 9 * 1024 * 1024;
+export const MAX_CLIENT_FILE_BYTES = 20 * 1024 * 1024;
 
 export function resolveMaxVideoDurationSec(folder: MediaUploadOptions['folder']): number | null {
   if (folder === 'syphra/stories') return MAX_STORY_VIDEO_DURATION_SEC;
@@ -98,7 +99,7 @@ export function applyCloudinaryVideoTrimUrl(url: string, maxDurationSec: number)
   return url.replace('/video/upload/', `/video/upload/so_0,eo_${cap}/`);
 }
 
-function resolveUploadFilename(file: Blob, kind: 'image' | 'video' | 'audio'): string {
+function resolveUploadFilename(file: Blob, kind: 'image' | 'video' | 'audio' | 'file'): string {
   const existingName = (file as File).name;
   if (typeof existingName === 'string' && existingName.trim() && existingName.includes('.')) {
     return existingName.trim().slice(0, 120);
@@ -115,6 +116,9 @@ function resolveUploadFilename(file: Blob, kind: 'image' | 'video' | 'audio'): s
     if (mime.includes('mp4') || mime.includes('m4a')) return 'audio.m4a';
     if (mime.includes('ogg')) return 'audio.ogg';
     return 'audio.webm';
+  }
+  if (kind === 'file') {
+    return typeof existingName === 'string' && existingName.trim() ? existingName.trim().slice(0, 120) : 'document.bin';
   }
   if (mime.includes('webm')) return 'video.webm';
   if (mime.includes('quicktime') || mime.includes('mov')) return 'video.mov';
@@ -412,7 +416,7 @@ export async function readMediaDurationSec(file: Blob, kind: 'video' | 'audio'):
   });
 }
 
-export function validateMediaFile(file: Blob, kind: 'image' | 'video' | 'audio'): void {
+export function validateMediaFile(file: Blob, kind: 'image' | 'video' | 'audio' | 'file'): void {
   if (kind === 'image' && file.size > MAX_CLIENT_IMAGE_BYTES) {
     throw new Error('Photo exceeds the 9 MB maximum limit.');
   }
@@ -422,15 +426,18 @@ export function validateMediaFile(file: Blob, kind: 'image' | 'video' | 'audio')
   if (kind === 'audio' && file.size > MAX_CLIENT_AUDIO_BYTES) {
     throw new Error('Audio exceeds the 9 MB maximum limit.');
   }
+  if (kind === 'file' && file.size > MAX_CLIENT_FILE_BYTES) {
+    throw new Error('File exceeds the 20 MB maximum limit.');
+  }
 }
 
 async function uploadToCloudinary(
   file: Blob,
-  kind: 'image' | 'video' | 'audio',
+  kind: 'image' | 'video' | 'audio' | 'file',
   sig: Required<Pick<MediaSignatureResponse, 'cloudName' | 'apiKey' | 'timestamp' | 'signature' | 'folder'>> & {
     transformation?: string;
   },
-  resourceType: 'image' | 'video' | 'auto',
+  resourceType: 'image' | 'video' | 'raw' | 'auto',
   onProgress?: (percent: number) => void,
 ): Promise<string> {
   const endpoint = `https://api.cloudinary.com/v1_1/${encodeURIComponent(sig.cloudName)}/${resourceType}/upload`;
@@ -489,7 +496,7 @@ async function uploadToCloudinary(
 
 export async function uploadMediaFile(
   file: Blob,
-  kind: 'image' | 'video' | 'audio',
+  kind: 'image' | 'video' | 'audio' | 'file',
   options: MediaUploadOptions,
 ): Promise<MediaUploadResult> {
   if (!isAppOnline()) {
@@ -497,7 +504,7 @@ export async function uploadMediaFile(
   }
   validateMediaFile(file, kind);
 
-  const resourceType = options.resourceType ?? (kind === 'image' ? 'image' : 'video');
+  const resourceType = options.resourceType ?? (kind === 'image' ? 'image' : kind === 'file' ? 'raw' : 'video');
   options.onProgress?.(8);
 
   let preparedBlob: Blob = file;

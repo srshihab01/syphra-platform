@@ -5,6 +5,7 @@ import {
   enforceRateLimit,
   handleFunctionError,
   hashSecretPassword,
+  HttpError,
   jsonResponse,
   logSecurityEvent,
   parseJsonBody,
@@ -13,18 +14,56 @@ import {
   withServerTimeout,
 } from './shared/securityHelpers.ts';
 
+const BLOCKED_RECOVERY_DOMAINS = new Set([
+  'nexagen.com',
+  'example.com',
+  'example.org',
+  'example.net',
+  'test.com',
+  'fake.com',
+  'invalid.com',
+  'localhost',
+]);
+
+function isStrictRecoveryEmail(email: string): boolean {
+  const clean = email.trim().toLowerCase();
+  if (!clean || clean.length > 254 || clean.includes('..') || /\s/.test(clean)) return false;
+  if (/@nexagen\.com$/i.test(clean) || /^user_\+?\d+@/i.test(clean)) return false;
+  if (!/^[a-z0-9](?:[a-z0-9._%+-]{0,62}[a-z0-9])?@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$/i.test(clean)) {
+    return false;
+  }
+  const domain = clean.slice(clean.indexOf('@') + 1);
+  return !BLOCKED_RECOVERY_DOMAINS.has(domain);
+}
+
+const RecoveryEmailSchema = z
+  .string()
+  .trim()
+  .refine((v) => isStrictRecoveryEmail(v), 'Please enter a valid real email address.');
+
 const ChatLockSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('status') }),
   z.object({
     action: z.literal('set'),
     // Regular password: minimum 8 characters, ANY characters allowed, NO arbitrary max length cap
     password: z.string().min(8, 'Chat Lock password must be at least 8 characters.'),
+    recoveryEmail: RecoveryEmailSchema.optional(),
+  }),
+  z.object({
+    action: z.literal('setRecoveryEmail'),
+    recoveryEmail: RecoveryEmailSchema,
   }),
   z.object({
     action: z.literal('verify'),
     password: z.string().min(1, 'Password is required.'),
   }),
-  z.object({ action: z.literal('disable') }),
+  z.object({
+    action: z.literal('disable'),
+    password: z.string().min(1, 'Current Chat Lock password is required to disable.'),
+  }),
+  z.object({
+    action: z.literal('resetWithFreshAuth'),
+  }),
 ]);
 
 export default async function handler(req: Request): Promise<Response> {
@@ -47,21 +86,48 @@ export default async function handler(req: Request): Promise<Response> {
 
     if (body.action === 'status') {
       const snap = await withServerTimeout(secretRef.get(), 4500);
-      const data = snap.data() as { chatLockEnabled?: boolean } | undefined;
+      const data = snap.data() as
+        | { chatLockEnabled?: boolean; chatLockRecoveryEmail?: string | null }
+        | undefined;
       return jsonResponse(200, {
         configured: true,
         enabled: Boolean(data?.chatLockEnabled),
+        recoveryEmail: data?.chatLockRecoveryEmail || '',
       });
     }
 
+    if (body.action === 'setRecoveryEmail') {
+      const cleanEmail = body.recoveryEmail.trim().toLowerCase();
+      await withServerTimeout(
+        secretRef.set(
+          {
+            uid: caller.uid,
+            chatLockRecoveryEmail: cleanEmail,
+            updatedAt: Date.now(),
+          },
+          { merge: true },
+        ),
+        4500,
+      );
+      void logSecurityEvent(caller.uid, 'chat_lock_changed', 'Chat Lock recovery email updated');
+      return jsonResponse(200, { recoveryEmail: cleanEmail });
+    }
+
     if (body.action === 'set') {
+      const authTimeSec = Number(caller.decoded.auth_time || 0);
+      const nowSec = Math.floor(Date.now() / 1000);
+      if (!authTimeSec || nowSec - authTimeSec > 600) {
+        return jsonResponse(403, { error: 'Please re-verify your account password first.' });
+      }
       const hash = hashSecretPassword(body.password);
+      const cleanEmail = body.recoveryEmail ? body.recoveryEmail.trim().toLowerCase() : undefined;
       await withServerTimeout(
         secretRef.set(
           {
             uid: caller.uid,
             chatLockEnabled: true,
             chatLockHash: hash,
+            ...(cleanEmail ? { chatLockRecoveryEmail: cleanEmail } : {}),
             updatedAt: Date.now(),
           },
           { merge: true },
@@ -70,10 +136,47 @@ export default async function handler(req: Request): Promise<Response> {
       );
       void logSecurityEvent(caller.uid, 'chat_lock_changed', 'Chat Lock password updated');
       const unlockToken = createUnlockToken(caller.uid);
-      return jsonResponse(200, { enabled: true, unlockToken });
+      return jsonResponse(200, {
+        enabled: true,
+        unlockToken,
+        ...(cleanEmail ? { recoveryEmail: cleanEmail } : {}),
+      });
+    }
+
+    if (body.action === 'resetWithFreshAuth') {
+      const authTimeSec = Number(caller.decoded.auth_time || 0);
+      const nowSec = Math.floor(Date.now() / 1000);
+      if (!authTimeSec || nowSec - authTimeSec > 600) {
+        return jsonResponse(403, { error: 'Please re-verify your account password first.' });
+      }
+      await withServerTimeout(
+        secretRef.set(
+          {
+            uid: caller.uid,
+            chatLockEnabled: false,
+            chatLockHash: null,
+            updatedAt: Date.now(),
+          },
+          { merge: true },
+        ),
+        4500,
+      );
+      void logSecurityEvent(caller.uid, 'chat_lock_changed', 'Chat Lock reset after fresh account verification');
+      return jsonResponse(200, { enabled: false });
     }
 
     if (body.action === 'disable') {
+      await withServerTimeout(enforceRateLimit(`chatlock_disable_${caller.uid}`, 8, 10 * 60 * 1000), 4000).catch((e) => {
+        if (e instanceof HttpError) throw e;
+      });
+      const snap = await withServerTimeout(secretRef.get(), 4500);
+      const data = snap.data() as { chatLockEnabled?: boolean; chatLockHash?: string | null } | undefined;
+      if (data?.chatLockEnabled && data.chatLockHash) {
+        if (!verifySecretPassword(body.password, data.chatLockHash)) {
+          await logSecurityEvent(caller.uid, 'chat_lock_failed', 'Failed Chat Lock disable attempt');
+          return jsonResponse(403, { error: 'Incorrect Chat Lock password. Please try again.' });
+        }
+      }
       await withServerTimeout(
         secretRef.set(
           {
@@ -91,9 +194,9 @@ export default async function handler(req: Request): Promise<Response> {
     }
 
     // verify
-    await withServerTimeout(enforceRateLimit(`chatlock_verify_${caller.uid}`, 8, 10 * 60 * 1000), 4000).catch(
-      () => undefined,
-    );
+    await withServerTimeout(enforceRateLimit(`chatlock_verify_${caller.uid}`, 8, 10 * 60 * 1000), 4000).catch((e) => {
+      if (e instanceof HttpError) throw e;
+    });
     const snap = await withServerTimeout(secretRef.get(), 4500);
     const data = snap.data() as { chatLockEnabled?: boolean; chatLockHash?: string | null } | undefined;
 

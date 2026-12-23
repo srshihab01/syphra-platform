@@ -3,6 +3,7 @@ import express, { type Request as ExpressRequest, type Response as ExpressRespon
 import fs from 'node:fs';
 import path from 'node:path';
 import adminActionHandler from './netlify/functions/admin-action.ts';
+import authEmailOtpHandler from './netlify/functions/auth-email-otp.ts';
 import authLoginCheckHandler from './netlify/functions/auth-login-check.ts';
 import firebaseConfigHandler from './netlify/functions/firebase-config.ts';
 import healthHandler from './netlify/functions/health.ts';
@@ -24,6 +25,7 @@ const FUNCTION_MAP: Record<string, WebFn> = {
   'moderate-media': moderateMediaHandler,
   notifications: notificationsHandler,
   'auth-login-check': authLoginCheckHandler,
+  'auth-email-otp': authEmailOtpHandler,
   'security-chatlock': securityChatlockHandler,
   'security-2fa': security2faHandler,
   'security-accounts': securityAccountsHandler,

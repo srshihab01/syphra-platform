@@ -178,7 +178,7 @@ export function getVerifiedBadgeMarkup(size = 16, variant: 'blue' | 'white' = 'b
   const fill = variant === 'white' ? '#ffffff' : '#0866ff';
   const checkColor = variant === 'white' ? '#000000' : '#ffffff';
   const colorClass = variant === 'white' ? 'text-white' : 'text-blue-500';
-  return `<svg class="inline-block shrink-0 align-middle ml-1 ${colorClass}" data-verified-variant="${variant}" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-label="Verified" style="width:${safeSize}px;height:${safeSize}px;min-width:${safeSize}px;min-height:${safeSize}px;vertical-align:middle;transform:translateY(-1px);margin-left:4px;"><path d="M3.85 8.62a4 4 0 0 1 4.78-4.77 4 4 0 0 1 6.74 0 4 4 0 0 1 4.78 4.78 4 4 0 0 1 0 6.74 4 4 0 0 1-4.77 4.78 4 4 0 0 1-6.75 0 4 4 0 0 1-4.78-4.77 4 4 0 0 1 0-6.76Z" fill="${fill}"/><path d="M8.7 12.3l2.2 2.2 4.5-4.8" stroke="${checkColor}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  return `<svg class="sy-verified-badge inline-block shrink-0 ${colorClass}" data-verified-variant="${variant}" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-label="Verified" style="width:${safeSize}px;height:${safeSize}px;min-width:${safeSize}px;min-height:${safeSize}px;vertical-align:middle;margin-left:3px;display:inline-block;"><path d="M3.85 8.62a4 4 0 0 1 4.78-4.77 4 4 0 0 1 6.74 0 4 4 0 0 1 4.78 4.78 4 4 0 0 1 0 6.74 4 4 0 0 1-4.77 4.78 4 4 0 0 1-6.75 0 4 4 0 0 1-4.78-4.77 4 4 0 0 1 0-6.76Z" fill="${fill}"/><path d="M8.7 12.3l2.2 2.2 4.5-4.8" stroke="${checkColor}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 }
 
 export function getRelativeTimeString(timestamp: unknown): string {
@@ -262,6 +262,47 @@ export function getPublicEmail(email: unknown): string {
   const clean = email.trim();
   if (!clean || !clean.includes('@') || isSyntheticAuthEmail(clean)) return '';
   return clean;
+}
+
+const STRICT_EMAIL_REGEX =
+  /^[a-z0-9](?:[a-z0-9._%+-]{0,62}[a-z0-9])?@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$/i;
+
+const BLOCKED_EMAIL_DOMAINS = new Set([
+  'nexagen.com',
+  'example.com',
+  'example.org',
+  'example.net',
+  'test.com',
+  'fake.com',
+  'invalid.com',
+  'localhost',
+]);
+
+/** Strictly validates real user email addresses (blocks malformed, typo, and internal synthetic addresses). */
+export function isValidEmailAddress(email: unknown): boolean {
+  if (typeof email !== 'string') return false;
+  const clean = email.trim().toLowerCase();
+  if (!clean || clean.length > 254 || clean.includes('..') || /\s/.test(clean)) return false;
+  if (isSyntheticAuthEmail(clean)) return false;
+  if (!STRICT_EMAIL_REGEX.test(clean)) return false;
+  const atIdx = clean.indexOf('@');
+  if (atIdx <= 0) return false;
+  const domain = clean.slice(atIdx + 1);
+  if (!domain || BLOCKED_EMAIL_DOMAINS.has(domain)) return false;
+  const tld = domain.slice(domain.lastIndexOf('.') + 1);
+  if (!/^[a-z]{2,24}$/.test(tld)) return false;
+  return true;
+}
+
+/** Masks an email address for privacy in security settings (e.g. sh***@gmail.com). */
+export function maskEmailAddress(email: unknown): string {
+  const clean = typeof email === 'string' ? email.trim() : '';
+  const atIdx = clean.indexOf('@');
+  if (atIdx <= 0) return '';
+  const local = clean.slice(0, atIdx);
+  const domain = clean.slice(atIdx + 1);
+  const visible = local.length <= 2 ? local.slice(0, 1) : local.slice(0, 2);
+  return `${visible}***@${domain}`;
 }
 
 /** Maps raw Firebase / RTDB / network errors into clean, human-readable messages. */

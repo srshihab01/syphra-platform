@@ -184,7 +184,7 @@ function applyResolvedAuthorToReelDom(uid: string, name: string, username: strin
 
   document.querySelectorAll<HTMLElement>(`[data-reel-author-name]`).forEach((el) => {
     if (el.dataset.reelAuthorName === uid) {
-      el.innerHTML = `${escapeHtml(safeName)}${badgeHtml}`;
+      el.innerHTML = `<span class="truncate leading-tight">${escapeHtml(safeName)}</span>${badgeHtml}`;
     }
   });
   document.querySelectorAll<HTMLElement>(`[data-reel-author-audio]`).forEach((el) => {
@@ -262,7 +262,7 @@ export function buildHomeReelsShelfElement(reels: EnrichedFeedPost[]): HTMLEleme
           <div class="absolute inset-x-0 bottom-0 p-2.5 space-y-1 pointer-events-none">
             <div class="flex items-center gap-1.5 min-w-0">
               <img src="${escapeHtml(safeAvatar)}" data-reel-author-pfp="${escapeHtml(reel.authorUid)}" alt="" loading="lazy" decoding="async" class="w-6 h-6 rounded-full object-cover border border-white/75 shrink-0">
-              <span data-reel-author-name="${escapeHtml(reel.authorUid)}" class="sy-reel-text-shadow text-[11px] font-bold text-white truncate">${escapeHtml(reel.author.name)}</span>
+              <span data-reel-author-name="${escapeHtml(reel.authorUid)}" class="sy-reel-text-shadow text-[11px] font-bold text-white inline-flex items-center min-w-0 max-w-full"><span class="truncate leading-tight">${escapeHtml(reel.author.name)}</span>${reel.author.isVerified ? getVerifiedBadgeMarkup(12, 'white') : ''}</span>
             </div>
             ${
               shortCaption
@@ -645,7 +645,7 @@ function createReelCard(reel: EnrichedFeedPost, index: number, myUid: string): H
             <img src="${escapeHtml(safeAvatar)}" data-reel-author-pfp="${escapeHtml(reel.authorUid)}" alt="" class="w-9 h-9 rounded-full object-cover border-2 border-white/80 shrink-0" loading="lazy" decoding="async">
             <div class="min-w-0">
               <div class="flex items-center gap-1 min-w-0">
-                <p data-reel-author-name="${escapeHtml(reel.authorUid)}" class="sy-reel-text-shadow text-[13.5px] font-black text-white truncate flex items-center">${escapeHtml(reel.author.name)}${badge}</p>
+                <p data-reel-author-name="${escapeHtml(reel.authorUid)}" class="sy-reel-text-shadow text-[13.5px] font-black text-white inline-flex items-center min-w-0 max-w-full"><span class="truncate leading-tight">${escapeHtml(reel.author.name)}</span>${badge}</p>
                 <i class="fas fa-globe-americas text-[11px] text-white/85 shrink-0 ml-0.5" aria-hidden="true"></i>
               </div>
               <p data-reel-author-audio="${escapeHtml(reel.authorUid)}" data-audio-is-original="${hasCustomAudio ? 'false' : 'true'}" class="sy-reel-text-shadow text-[11px] text-zinc-200/95 flex items-center gap-1.5 truncate"><i class="fas fa-music text-[10px] shrink-0"></i><span class="truncate">${escapeHtml(audioLabel)}</span></p>

@@ -4,6 +4,7 @@ export interface ChatRoomThemePreset {
   id: string;
   name: string;
   isUpload?: boolean;
+  isDefault?: boolean;
   /** Wallpaper SVG data URI or CSS gradient fallback */
   bgCss: string;
   bgColor: string;
@@ -26,6 +27,25 @@ function wrapSvgDataUri(innerSvg: string): string {
  * No reaction/effect tabs — clean bottom-sheet 3-column theme picker with custom image upload.
  */
 export const CHAT_ROOM_THEMES: ReadonlyArray<ChatRoomThemePreset> = [
+  {
+    id: 'default',
+    name: 'Default',
+    isDefault: true,
+    bgColor: '#0f172a',
+    bgCss: 'linear-gradient(160deg, #0f172a 0%, #1e293b 55%, #172554 100%)',
+    outBg: '#2563eb',
+    outText: '#ffffff',
+    inBg: '#1e293b',
+    inText: '#f8fafc',
+    accent: '#3b82f6',
+    artSvg: `<defs><linearGradient id="syDefBg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#0f172a"/><stop offset="55%" stop-color="#1e293b"/><stop offset="100%" stop-color="#1d4ed8"/></linearGradient></defs>
+      <rect width="180" height="280" fill="url(#syDefBg)"/>
+      <circle cx="145" cy="54" r="56" fill="#3b82f6" opacity="0.18"/>
+      <circle cx="34" cy="224" r="64" fill="#6366f1" opacity="0.16"/>
+      <rect x="22" y="100" width="96" height="30" rx="14" fill="#334155" opacity="0.95"/>
+      <rect x="62" y="144" width="96" height="32" rx="14" fill="#2563eb"/>
+      <text x="90" y="218" text-anchor="middle" font-family="system-ui,sans-serif" font-size="18" font-weight="800" fill="#dbeafe" opacity="0.88">SYPHRA</text>`,
+  },
   // --- Page 1 (9 themes) ---
   {
     id: 'pizza',
@@ -568,7 +588,7 @@ export function applyChatRoomThemeToContainer(savedValue: string | null | undefi
   if (!msgContainer) return;
 
   const val = (savedValue || '').trim();
-  if (!val) {
+  if (!val || val === 'theme:default') {
     msgContainer.style.backgroundImage = '';
     msgContainer.style.backgroundColor = '';
     msgContainer.style.backgroundSize = '';
@@ -586,7 +606,7 @@ export function applyChatRoomThemeToContainer(savedValue: string | null | undefi
   if (val.startsWith('theme:')) {
     const presetId = val.slice(6);
     const preset = getChatRoomThemeById(presetId);
-    if (preset && !preset.isUpload) {
+    if (preset && !preset.isUpload && !preset.isDefault) {
       const artUrl = getChatRoomThemeWallpaperUrl(preset);
       msgContainer.style.backgroundColor = preset.bgColor;
       msgContainer.style.backgroundImage = artUrl ? `${artUrl}, ${preset.bgCss}` : preset.bgCss;
@@ -618,13 +638,15 @@ export function renderChatThemeSheetGrid(activeChatId: string | null): void {
   const grid = document.getElementById('chat-theme-sheet-grid');
   if (!grid) return;
   const saved = activeChatId ? localStorage.getItem(`syphra_chat_theme_${activeChatId}`) || '' : '';
-  const selectedId = saved.startsWith('theme:') ? saved.slice(6) : '';
+  const selectedId = !saved ? 'default' : saved.startsWith('theme:') ? saved.slice(6) : '';
 
   grid.innerHTML = CHAT_ROOM_THEMES.map((t) => {
     const isSelected = !t.isUpload && selectedId === t.id;
     const action = t.isUpload
       ? `onclick="triggerThemeGallery()"`
-      : `onclick="setChatTheme('theme:${escapeHtml(t.id)}')"`;
+      : t.isDefault
+        ? `onclick="setChatTheme('theme:default')"`
+        : `onclick="setChatTheme('theme:${escapeHtml(t.id)}')"`;
     const thumbInner = t.isUpload
       ? `<div class="w-full h-full flex items-center justify-center" style="background:${t.bgCss}">
            <span class="w-11 h-11 rounded-2xl bg-white/15 border border-white/25 flex items-center justify-center text-white">

@@ -108,6 +108,13 @@ import {
   triggerThemeGallery,
 } from '../chat/chat';
 import {
+  closeLanguageSettingsPage,
+  filterLanguageSettingsList,
+  initI18n,
+  openLanguageSettingsPage,
+  setAppLanguage,
+} from '../i18n/i18n';
+import {
   applyArticleFormat,
   articleRedo,
   articleUndo,
@@ -268,26 +275,53 @@ import {
 } from '../reels/reels';
 import { configureSearchHooks, performSearch, setSearchMode, setupSearchHandlers, toggleSearch } from '../search/search';
 import {
+  backToForgotPasswordStep1,
+  cancel2FAForm,
+  cancelChatLockForm,
   cancelChatUnlockVerify,
   challengePasscodeSecurity,
+  confirmDisable2FAWithPasscode,
+  confirmDisableChatLockWithPasscode,
+  confirmResetPasscodeWithAccountPassword,
+  cycleChatLockAutoTimer,
   disable2FA,
   disableChatLock,
   logoutFrom2FA,
   open2FASetupModal,
   openChatLockSetup,
+  openDisable2FASheet,
+  openDisableChatLockSheet,
+  openForgotPasswordSheet,
   openPrivacySecurityModal,
+  openRecoveryEmailSheet,
+  openResetPasscodeSheet,
   openSecurityCenter,
+  openVerifyEmailOtpSheet,
+  refreshChatLockStatus,
+  removeVerifiedAccountEmail,
   requireChatUnlock,
+  resendForgotPasswordOtp,
+  resendVerifyEmailOtp,
   revokeOtherSessions,
   revokeSingleSession,
   save2FASettings,
+  saveRecoveryEmailAction,
   saveSecureSettings,
+  sendResetEmailFromPasscodeSheet,
+  show2FAForm,
+  showChatLockForm,
   submit2FAVerification,
   submitChatUnlockVerify,
+  submitForgotPasswordConfirmOtp,
+  submitForgotPasswordEmail,
   submitNewChatLockPassword,
   submitPasswordChallenge,
+  submitVerifyEmailOtp,
   toggleOnlineStatusVisibility,
+  toggleSelfDestructFromChatLock,
   updatePasswordAction,
+  verify2FAAccountGate,
+  verifyChatLockAccountGate,
 } from '../security/security';
 import {
   clearLocalAppCache,
@@ -691,7 +725,14 @@ function exposeWindowBridge(): void {
     challengePasscodeSecurity,
     submitPasswordChallenge,
     openChatLockSetup,
+    verifyChatLockAccountGate,
+    showChatLockForm,
+    cancelChatLockForm,
+    cycleChatLockAutoTimer,
+    toggleSelfDestructFromChatLock,
     submitNewChatLockPassword,
+    openDisableChatLockSheet,
+    confirmDisableChatLockWithPasscode,
     disableChatLock,
     submitChatUnlockVerify,
     cancelChatUnlockVerify,
@@ -700,8 +741,35 @@ function exposeWindowBridge(): void {
     saveSecureSettings,
     toggleOnlineStatusVisibility,
     open2FASetupModal,
+    verify2FAAccountGate,
+    show2FAForm,
+    cancel2FAForm,
     save2FASettings,
+    openDisable2FASheet,
+    confirmDisable2FAWithPasscode,
     disable2FA,
+    openRecoveryEmailSheet,
+    saveRecoveryEmailAction,
+    openForgotPasswordSheet,
+    submitForgotPasswordEmail,
+    backToForgotPasswordStep1,
+    resendForgotPasswordOtp,
+    submitForgotPasswordConfirmOtp,
+    openVerifyEmailOtpSheet,
+    resendVerifyEmailOtp,
+    submitVerifyEmailOtp,
+    removeVerifiedAccountEmail,
+    openLanguageSettingsPage,
+    closeLanguageSettingsPage,
+    filterLanguageSettingsList,
+    selectAppLanguage: (code: string) => {
+      setAppLanguage(code);
+      closeLanguageSettingsPage();
+      showToast('Language updated', 'success');
+    },
+    openResetPasscodeSheet,
+    confirmResetPasscodeWithAccountPassword,
+    sendResetEmailFromPasscodeSheet,
     submit2FAVerification,
     logoutFrom2FA,
     openSecurityCenter,
@@ -964,7 +1032,6 @@ export async function bootstrapSyphraApp(): Promise<void> {
   configureNavigationHooks({
     onLoadChats: () => {
       loadChatList();
-      void loadStoriesBar();
     },
     onLoadReels: () => {
       void loadReelsFeed();
@@ -1001,8 +1068,9 @@ export async function bootstrapSyphraApp(): Promise<void> {
       } else {
         syncSavedAccountsBadge();
       }
-      // Stage 1 (Critical Path — start Home, Stories, and Chats immediately in parallel)
+      // Stage 1 (Critical Path — start Home, Stories, Chats, and Chat Lock cache prefetch in parallel)
       subscribeMyFollowsRealtime();
+      void refreshChatLockStatus().catch(() => undefined);
       initIncomingCallsListener();
       handleInitialDeepLinks();
       loadChatList();
@@ -1092,6 +1160,7 @@ export async function bootstrapSyphraApp(): Promise<void> {
   }, 10_000);
 
   try {
+    initI18n();
     await initFirebaseClient();
     initNetworkGuard();
   } catch (err) {

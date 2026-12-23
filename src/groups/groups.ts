@@ -195,9 +195,13 @@ export function openGroupProfile(groupId: string): void {
     if (token !== groupProfileToken || !snap.exists()) return;
     const grp = { id: groupId, ...(snap.val() as Omit<GroupRecord, 'id'>) };
 
-    if (headerName) headerName.textContent = grp.name;
+    if (headerName) {
+      headerName.classList.add('inline-flex', 'items-center', 'min-w-0', 'max-w-full');
+      headerName.innerHTML = `<span class="truncate leading-tight">${escapeHtml(grp.name)}</span>${grp.isVerified ? getVerifiedBadgeMarkup(14) : ''}`;
+    }
     if (nameEl) {
-      nameEl.innerHTML = `${escapeHtml(grp.name)}${grp.isVerified ? getVerifiedBadgeMarkup(18) : ''}`;
+      nameEl.classList.add('inline-flex', 'items-center', 'min-w-0', 'max-w-full');
+      nameEl.innerHTML = `<span class="truncate leading-tight">${escapeHtml(grp.name)}</span>${grp.isVerified ? getVerifiedBadgeMarkup(18) : ''}`;
     }
     if (descEl) descEl.innerHTML = grp.description ? linkifyText(grp.description) : 'No group description yet.';
     if (imgEl) imgEl.src = sanitizeUrl(grp.pfp, BRAND_FALLBACK_ICON);
@@ -948,7 +952,7 @@ export async function openMyGroupsSheet(): Promise<void> {
             <div class="flex items-center gap-3 min-w-0">
               <img src="${escapeHtml(avatar)}" alt="" class="w-11 h-11 rounded-full object-cover border border-[var(--sy-border)] shrink-0">
               <div class="min-w-0">
-                <p class="text-sm font-extrabold text-[var(--sy-text)] truncate flex items-center gap-1">${escapeHtml(name)}${badge}</p>
+                <p class="text-sm font-extrabold text-[var(--sy-text)] inline-flex items-center min-w-0 max-w-full"><span class="truncate leading-tight">${escapeHtml(name)}</span>${badge}</p>
                 <p class="text-[11px] font-semibold text-[var(--sy-text-muted)]">${memberCount} ${memberCount === 1 ? 'member' : 'members'} · Owner</p>
               </div>
             </div>

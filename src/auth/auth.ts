@@ -232,6 +232,7 @@ export function toggleAuthMode(): void {
     signupFields?.classList.remove('hidden');
     confPassGroup?.classList.remove('hidden');
     emailGroup?.classList.add('hidden');
+    document.getElementById('auth-forgot-row')?.classList.add('hidden');
     if (passInput) passInput.placeholder = 'Create Password';
   } else {
     if (title) title.textContent = 'Welcome to Syphra';
@@ -244,6 +245,7 @@ export function toggleAuthMode(): void {
     signupFields?.classList.add('hidden');
     confPassGroup?.classList.add('hidden');
     emailGroup?.classList.remove('hidden');
+    document.getElementById('auth-forgot-row')?.classList.remove('hidden');
     if (passInput) passInput.placeholder = 'Password';
   }
 }
@@ -283,7 +285,23 @@ export async function resolveLoginEmailFromIdentifier(
     return { ok: false, error: 'Please enter email address, phone number, or username.' };
   }
   if (identifier.includes('@') && !identifier.startsWith('@')) {
-    return { ok: true, loginEmail: identifier.toLowerCase() };
+    const cleanEmail = identifier.toLowerCase();
+    try {
+      const res = await fetch('/.netlify/functions/auth-email-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'resolve_login', email: cleanEmail }),
+      });
+      if (res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { loginEmail?: string; found?: boolean };
+        if (data.found && data.loginEmail) {
+          return { ok: true, loginEmail: data.loginEmail.toLowerCase() };
+        }
+      }
+    } catch {
+      // fallback to direct email sign-in below
+    }
+    return { ok: true, loginEmail: cleanEmail };
   }
 
   const normalizedRaw = identifier.replace(/[\s\-()]/g, '');
@@ -651,6 +669,7 @@ export async function checkUser(user: User): Promise<void> {
             ...(rawFresh as unknown as UserProfile),
             phone: pickImg(rawFresh.phone, rawFresh.phoneNumber, rawFresh.mobile, user.phoneNumber, cachedMe.phone),
             email:
+              getPublicEmail(rawFresh.verifiedEmail) ||
               getPublicEmail(rawFresh.email) ||
               getPublicEmail(rawFresh.userEmail) ||
               getPublicEmail(user.email) ||
@@ -685,8 +704,33 @@ export async function checkUser(user: User): Promise<void> {
             ),
           } as UserProfile;
           if (isAdminAccount) freshProfile.uid = 'nexgen_officials';
-          if (freshProfile.permanentlyDisabled === true || Number(freshProfile.blocked_until || 0) > Date.now()) {
-            void checkUser(user);
+          if (!isAdminAccount && freshProfile.permanentlyDisabled === true) {
+            appState.myData = freshProfile;
+            writeMeDisplayCache(freshProfile);
+            hideLoadingScreen();
+            document.getElementById('screen-welcome')?.classList.add('hidden');
+            document.getElementById('screen-auth')?.classList.add('hidden');
+            document.getElementById('screen-main')?.classList.add('hidden');
+            document.getElementById('modal-disabled-account')?.classList.remove('hidden');
+            appState.hasInitializedSucceeded = true;
+            return;
+          }
+          const freshBlockedUntil = Number(freshProfile.blocked_until || 0);
+          const freshLastProcessed = Number(freshProfile.lastProcessedSuspension || 0);
+          if (!isAdminAccount && freshBlockedUntil > Date.now() && freshBlockedUntil > freshLastProcessed) {
+            appState.myData = freshProfile;
+            writeMeDisplayCache(freshProfile);
+            const remainingDays = Math.ceil((freshBlockedUntil - Date.now()) / (24 * 60 * 60 * 1000));
+            hideLoadingScreen();
+            document.getElementById('screen-welcome')?.classList.add('hidden');
+            document.getElementById('screen-auth')?.classList.add('hidden');
+            document.getElementById('screen-main')?.classList.add('hidden');
+            const durEl = document.getElementById('suspension-duration');
+            const dateEl = document.getElementById('suspension-date');
+            if (durEl) durEl.textContent = `${remainingDays} Day(s)`;
+            if (dateEl) dateEl.textContent = new Date(freshBlockedUntil).toLocaleString();
+            document.getElementById('modal-suspension')?.classList.remove('hidden');
+            appState.hasInitializedSucceeded = true;
             return;
           }
           appState.myData = freshProfile;
@@ -729,7 +773,11 @@ export async function checkUser(user: User): Promise<void> {
       const profile = {
         ...(rawInit as unknown as UserProfile),
         phone: pickImg(rawInit.phone, rawInit.phoneNumber, rawInit.mobile, user.phoneNumber),
-        email: getPublicEmail(rawInit.email) || getPublicEmail(rawInit.userEmail) || getPublicEmail(user.email),
+        email:
+          getPublicEmail(rawInit.verifiedEmail) ||
+          getPublicEmail(rawInit.email) ||
+          getPublicEmail(rawInit.userEmail) ||
+          getPublicEmail(user.email),
         pfp: sanitizeUrl(
           pickImg(
             rawInit.pfp,
@@ -978,7 +1026,10 @@ export function applyMyProfileToShellUI(user: UserProfile): void {
   }
 
   const homeName = document.getElementById('home-user-name');
-  if (homeName) homeName.textContent = user.name;
+  if (homeName) {
+    homeName.classList.add('inline-flex', 'items-center', 'min-w-0', 'max-w-full');
+    homeName.innerHTML = `<span class="truncate leading-tight">${escapeHtml(user.name)}</span>${user.isVerified ? getVerifiedBadgeMarkup(15) : ''}`;
+  }
 
   // Profile warning badge
   const homeWarnBadge = document.getElementById('home-warning-pfp-badge');
@@ -1061,13 +1112,8 @@ export function watchBroadcastChannel(): void {
         const nameHeader = document.getElementById('chat-with-name');
         if (nameHeader) {
           const badge = next.isVerified ? getVerifiedBadgeMarkup(16) : '';
-          nameHeader.innerHTML = '';
-          nameHeader.appendChild(document.createTextNode(next.name));
-          if (badge) {
-            const span = document.createElement('span');
-            span.innerHTML = badge;
-            nameHeader.appendChild(span);
-          }
+          nameHeader.classList.add('inline-flex', 'items-center', 'min-w-0', 'max-w-full');
+          nameHeader.innerHTML = `<span class="truncate leading-tight">${escapeHtml(next.name)}</span>${badge}`;
         }
         const chatImg = document.getElementById('chat-with-img') as HTMLImageElement | null;
         if (chatImg) chatImg.src = sanitizeUrl(next.pfp, BRAND_FALLBACK_ICON);

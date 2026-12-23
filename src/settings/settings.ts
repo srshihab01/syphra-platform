@@ -1,4 +1,4 @@
-import { get, push, ref, update } from 'firebase/database';
+import { equalTo, get, orderByChild, push, query, ref, update } from 'firebase/database';
 import { appState } from '../app/state';
 import { openConfirmSheet } from '../components/confirmModal';
 import {
@@ -8,12 +8,13 @@ import {
 } from '../components/customSelect';
 import { showToast } from '../components/toast';
 import { auth, rtdb } from '../firebase/client';
+import { applyTranslationsToDom } from '../i18n/i18n';
 import { openNotificationsPage, pushAppNotification } from '../notifications/notifications';
 import { openInfoPage, openReportPage, openSupportPage } from '../pages/subpages';
 import { isHomeFollowButtonEnabled, syncHomeFollowButtonVisibility } from '../posts/posts';
 import {
-  challengePasscodeSecurity,
   open2FASetupModal,
+  openChatLockSetup,
   openPrivacySecurityModal,
   openSecurityCenter,
 } from '../security/security';
@@ -23,7 +24,13 @@ import { syncSavedAccountsBadge } from '../auth/accounts';
 import type { ProfileVisibility, ThemeMode } from '../types/models';
 import { clearAllAppCaches, writeMeCache } from '../utils/appCache';
 import { requireOnline, runLockedAction } from '../utils/network';
-import { getPublicEmail } from '../utils/sanitize';
+import {
+  buildAvatarFallback,
+  escapeHtml,
+  getPublicEmail,
+  getVerifiedBadgeMarkup,
+  sanitizeUrl,
+} from '../utils/sanitize';
 
 export type SettingsSubPageId =
   | 'screen-settings-account'
@@ -31,6 +38,7 @@ export type SettingsSubPageId =
   | 'screen-settings-notifications'
   | 'screen-settings-privacy'
   | 'screen-settings-appearance'
+  | 'screen-settings-language'
   | 'screen-settings-storage'
   | 'screen-settings-collections'
   | 'screen-settings-accounts'
@@ -44,6 +52,7 @@ export const SETTINGS_SUBPAGE_IDS: SettingsSubPageId[] = [
   'screen-settings-notifications',
   'screen-settings-privacy',
   'screen-settings-appearance',
+  'screen-settings-language',
   'screen-settings-storage',
   'screen-settings-collections',
   'screen-settings-accounts',
@@ -77,6 +86,18 @@ export function syncTelegramSettingsOverview(overrideTheme?: ThemeMode): void {
     if (accPhone) accPhone.textContent = resolvedPhone || 'Not set';
     if (accEmail) accEmail.textContent = resolvedEmail || 'Not set';
     if (accBio) accBio.textContent = user.bio || 'No bio added yet.';
+
+    // Single-account top Settings profile card
+    const cardPfp = document.getElementById('settings-card-pfp') as HTMLImageElement | null;
+    const cardName = document.getElementById('settings-card-name');
+    const cardSub = document.getElementById('settings-card-sub');
+    if (cardPfp) cardPfp.src = sanitizeUrl(user.pfp, buildAvatarFallback(user.name));
+    if (cardName) {
+      cardName.innerHTML = `<span class="truncate leading-tight">${escapeHtml(user.name || 'Syphra Member')}</span>${user.isVerified ? getVerifiedBadgeMarkup(15) : ''}`;
+    }
+    if (cardSub) {
+      cardSub.textContent = resolvedPhone || (user.username ? `@${user.username}` : 'Syphra Account');
+    }
   }
 
   const onlineSub = document.getElementById('settings-sub-online');
@@ -148,7 +169,9 @@ export function initSettingsCustomSelects(): void {
 
 export function openSettingsSubPage(id: SettingsSubPageId): void {
   syncTelegramSettingsOverview();
-  document.getElementById(id)?.classList.remove('hidden');
+  const pageEl = document.getElementById(id);
+  pageEl?.classList.remove('hidden');
+  if (pageEl) applyTranslationsToDom(pageEl);
 
   if (id === 'screen-settings-privacy') {
     const twoFaEl = document.getElementById('privacy-sub-2fa-status');
@@ -252,8 +275,14 @@ export function toggleSelfDestructFromPrivacy(): void {
   const el = document.getElementById('toggle-privacy-destruct') as HTMLInputElement | null;
   if (!el) return;
   localStorage.setItem('syphra_secure_destruct', el.checked ? 'true' : 'false');
-  const modalCheckbox = document.getElementById('secure-destruct') as HTMLInputElement | null;
-  if (modalCheckbox) modalCheckbox.checked = el.checked;
+  ['chatlock-destruct-toggle', 'chatlock-off-destruct-toggle', 'secure-destruct'].forEach((id) => {
+    const cb = document.getElementById(id) as HTMLInputElement | null;
+    if (cb) cb.checked = el.checked;
+  });
+  const uid = auth?.currentUser?.uid || appState.myData?.uid || '';
+  if (uid && rtdb) {
+    void update(ref(rtdb, `users/${uid}`), { selfDestructChats: el.checked }).catch(() => undefined);
+  }
   showToast(el.checked ? '24h self-destruct messages enabled' : 'Self-destruct messages disabled', 'info');
 }
 
@@ -340,7 +369,8 @@ async function refreshVerificationSubPageStatus(): Promise<void> {
   formWrap.classList.remove('hidden');
 
   try {
-    const snap = await get(ref(rtdb, 'blue_tick_requests'));
+    const q = query(ref(rtdb, 'blue_tick_requests'), orderByChild('uid'), equalTo(user.uid));
+    const snap = await get(q);
     if (snap.exists()) {
       const entries = Object.values(snap.val() as Record<string, { uid?: string; status?: string; rejected_time?: number }>);
       const pending = entries.find((r) => r.uid === user.uid && r.status === 'pending');
@@ -523,7 +553,7 @@ export function openReportFromSettings(): void {
 
 export function openPrivacyActions(action: 'chatlock' | '2fa' | 'password' | 'devices'): void {
   if (action === 'chatlock') {
-    void challengePasscodeSecurity();
+    openChatLockSetup();
   } else if (action === '2fa') {
     void open2FASetupModal();
   } else if (action === 'password') {

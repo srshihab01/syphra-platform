@@ -2419,7 +2419,7 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
         followingUidSet: following,
         blockedUidSet: blocked,
       }),
-    ).toBe(false);
+    ).toBe(true);
     expect(
       isAllowedStoryOwner({
         ownerUid: 'stranger_99',
@@ -2428,7 +2428,7 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
         followingUidSet: following,
         blockedUidSet: blocked,
       }),
-    ).toBe(false);
+    ).toBe(true);
     expect(
       isAllowedStoryOwner({
         ownerUid: 'contact_1',
@@ -3326,7 +3326,8 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
 
     // 2. 14 cartoon dual-side bubble themes with live preview + Save persistence + no "(14 designs)" text
     expect(document.getElementById('screen-settings-appearance')?.textContent).not.toContain('(14 designs)');
-    expect(CHAT_BUBBLE_THEMES.length).toBe(14);
+    expect(CHAT_BUBBLE_THEMES.length).toBe(15);
+    expect(CHAT_BUBBLE_THEMES.some((t) => t.id === 'queen')).toBe(true);
     openChatBubbleThemePage();
     expect(document.getElementById('screen-chat-bubble-themes')?.classList.contains('hidden')).toBe(false);
     expect(document.querySelectorAll('[data-bubble-theme-choice]').length).toBe(CHAT_BUBBLE_THEMES.length);
@@ -3414,7 +3415,7 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
     // 6. Multi-account switcher (max 3 accounts, no plaintext passwords persisted)
     expect(MAX_SAVED_ACCOUNTS).toBe(3);
     expect(document.getElementById('screen-settings-accounts')).not.toBeNull();
-    expect(document.getElementById('settings-top-accounts-list')).not.toBeNull();
+    expect(document.getElementById('settings-profile-card')).not.toBeNull();
     localStorage.removeItem(SAVED_ACCOUNTS_STORAGE_KEY);
     for (let i = 1; i <= 4; i += 1) {
       registerCurrentAccountInSwitcher({
@@ -3469,11 +3470,10 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
     registerCurrentAccountInSwitcher(appState.myData);
     renderSettingsTopAccounts();
     renderAccountSubPageAccounts();
-    expect(document.getElementById('settings-top-accounts-list')?.textContent).toContain('Current');
-    expect(document.getElementById('account-page-saved-list')?.textContent).toContain('Active User');
+    expect(document.getElementById('settings-profile-card')?.textContent).toContain('Edit');
     expect(document.getElementById('screen-settings-account')?.textContent).toContain('Your name');
     expect(document.getElementById('screen-settings-account')?.textContent).toContain('Your Info');
-    expect(document.getElementById('screen-settings-account')?.textContent).toContain('Add Account');
+    expect(document.getElementById('screen-settings-account')?.textContent).toContain('Devices & Active Sessions');
     expect(document.getElementById('screen-settings-account')?.textContent).toContain('Log Out');
     openProfileAccountPopover();
     expect(document.getElementById('profile-accounts-popover')?.classList.contains('hidden')).toBe(false);
@@ -3676,7 +3676,8 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
     const html = renderAppShellHtml();
     const themesSrc = readFileSync('src/chat/chatThemes.ts', 'utf8');
     const themeCardMatches = themesSrc.match(/id:\s*'/g) || [];
-    expect(themeCardMatches.length).toBe(27);
+    expect(themeCardMatches.length).toBe(28);
+    expect(themesSrc).toContain("id: 'default'");
     expect(themesSrc).toContain('Upload an image');
 
     // Bottom sheet theme picker has 3-column grid and no Quick reaction / Word effects tabs

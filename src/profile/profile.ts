@@ -24,6 +24,7 @@ import {
   type EnrichedFeedPost,
 } from '../posts/posts';
 import { deriveVideoThumbnailUrl, openReelFromHomeShelf } from '../reels/reels';
+import { openVerifyEmailOtpSheet, removeVerifiedAccountEmail } from '../security/security';
 import { syncTelegramSettingsOverview } from '../settings/settings';
 import { hydrateProfileStoryRing } from '../stories/stories';
 import { applyStoryRingToElement } from '../stories/storyRing';
@@ -43,7 +44,9 @@ import {
   buildAvatarFallback,
   escapeHtml,
   formatFriendlyError,
+  getPublicEmail,
   getVerifiedBadgeMarkup,
+  isValidEmailAddress,
   linkifyText,
   sanitizeUrl,
 } from '../utils/sanitize';
@@ -77,7 +80,8 @@ export function loadMyProfile(): void {
   const imgEl = document.getElementById('prof-img') as HTMLImageElement | null;
 
   if (nameEl) {
-    nameEl.innerHTML = `${escapeHtml(user.name)}${user.isVerified ? getVerifiedBadgeMarkup(18) : ''}`;
+    nameEl.classList.add('inline-flex', 'items-center', 'min-w-0', 'max-w-full');
+    nameEl.innerHTML = `<span class="truncate leading-tight">${escapeHtml(user.name)}</span>${user.isVerified ? getVerifiedBadgeMarkup(18) : ''}`;
   }
   if (usernameEl) usernameEl.textContent = `@${user.username}`;
   if (bioEl) bioEl.innerHTML = user.bio ? linkifyText(user.bio) : 'No bio added yet.';
@@ -634,7 +638,10 @@ export async function viewUserProfile(targetUid: string): Promise<void> {
   // Paint immediately from memory cache if available so there is zero flash
   const cachedProfile = appState.usersCache.get(targetUid);
   if (cachedProfile && cachedProfile.name) {
-    if (nameEl) nameEl.innerHTML = `${escapeHtml(cachedProfile.name)}${cachedProfile.isVerified ? getVerifiedBadgeMarkup(18) : ''}`;
+    if (nameEl) {
+      nameEl.classList.add('inline-flex', 'items-center', 'min-w-0', 'max-w-full');
+      nameEl.innerHTML = `<span class="truncate leading-tight">${escapeHtml(cachedProfile.name)}</span>${cachedProfile.isVerified ? getVerifiedBadgeMarkup(18) : ''}`;
+    }
     if (userEl) userEl.textContent = `@${cachedProfile.username}`;
     if (bioEl) bioEl.innerHTML = cachedProfile.bio ? linkifyText(cachedProfile.bio) : '';
     if (imgEl) imgEl.src = sanitizeUrl(cachedProfile.pfp, buildAvatarFallback(cachedProfile.name));
@@ -693,7 +700,8 @@ export async function viewUserProfile(targetUid: string): Promise<void> {
   appState.viewingProfileUserObj = userObj;
 
   if (nameEl) {
-    nameEl.innerHTML = `${escapeHtml(userObj.name)}${userObj.isVerified ? getVerifiedBadgeMarkup(18) : ''}`;
+    nameEl.classList.add('inline-flex', 'items-center', 'min-w-0', 'max-w-full');
+    nameEl.innerHTML = `<span class="truncate leading-tight">${escapeHtml(userObj.name)}</span>${userObj.isVerified ? getVerifiedBadgeMarkup(18) : ''}`;
   }
   if (userEl) userEl.textContent = `@${userObj.username}`;
   if (bioEl) bioEl.innerHTML = userObj.bio ? linkifyText(userObj.bio) : 'No bio yet.';
@@ -814,7 +822,9 @@ export function openEditInfoModal(): void {
   (document.getElementById('edit-username-input') as HTMLInputElement).value = user.username || '';
   (document.getElementById('edit-bio-input') as HTMLTextAreaElement).value = user.bio || '';
   (document.getElementById('edit-phone-input') as HTMLInputElement).value = user.phone || '';
-  (document.getElementById('edit-email-input') as HTMLInputElement).value = user.email || '';
+  const publicEmail = getPublicEmail(user.email);
+  (document.getElementById('edit-email-input') as HTMLInputElement).value = publicEmail;
+  document.getElementById('btn-remove-verified-email')?.classList.toggle('hidden', !publicEmail);
   document.getElementById('edit-username-error')?.classList.add('hidden');
   document.getElementById('edit-phone-error')?.classList.add('hidden');
   document.getElementById('edit-email-error')?.classList.add('hidden');
@@ -829,16 +839,37 @@ export async function saveEditedInfo(): Promise<void> {
   const name = (document.getElementById('edit-name-input') as HTMLInputElement).value.trim();
   const username = (document.getElementById('edit-username-input') as HTMLInputElement).value.trim().toLowerCase();
   const bio = (document.getElementById('edit-bio-input') as HTMLTextAreaElement).value.trim();
-  const phone = (document.getElementById('edit-phone-input') as HTMLInputElement).value.trim();
+  const rawPhone = (document.getElementById('edit-phone-input') as HTMLInputElement).value.trim();
+  const normalizedPhone = rawPhone ? rawPhone.replace(/[\s\-()]/g, '') : '';
   const email = (document.getElementById('edit-email-input') as HTMLInputElement).value.trim().toLowerCase();
 
   const uErr = document.getElementById('edit-username-error');
+  const pErr = document.getElementById('edit-phone-error');
+  const eErr = document.getElementById('edit-email-error');
   uErr?.classList.add('hidden');
+  pErr?.classList.add('hidden');
+  eErr?.classList.add('hidden');
 
   if (!name || !username || !/^[a-z0-9_]{3,24}$/.test(username)) {
     if (uErr) {
       uErr.textContent = 'Username must be 3-24 characters (letters, numbers, underscores).';
       uErr.classList.remove('hidden');
+    }
+    return;
+  }
+
+  if (email && !isValidEmailAddress(email)) {
+    if (eErr) {
+      eErr.textContent = 'Please enter a valid real email address (e.g. name@gmail.com).';
+      eErr.classList.remove('hidden');
+    }
+    return;
+  }
+
+  if (normalizedPhone && normalizedPhone !== (user.phone || '') && !/^\+[1-9]\d{6,14}$/.test(normalizedPhone)) {
+    if (pErr) {
+      pErr.textContent = 'Enter a valid phone number with country code (e.g. +8801712345678).';
+      pErr.classList.remove('hidden');
     }
     return;
   }
@@ -872,13 +903,35 @@ export async function saveEditedInfo(): Promise<void> {
     updates[`users/${user.uid}/usernameChangedAt`] = now;
   }
 
-  if (phone && phone !== user.phone) {
-    updates[`users/${user.uid}/phone`] = phone;
+  let nextPhone = user.phone || '';
+  if (normalizedPhone && normalizedPhone !== (user.phone || '')) {
+    const existingPhone = await get(ref(rtdb, `phone_index/${normalizedPhone}`));
+    if (existingPhone.exists() && existingPhone.val() !== user.uid) {
+      if (pErr) {
+        pErr.textContent = 'This phone number is already linked to another account.';
+        pErr.classList.remove('hidden');
+      }
+      return;
+    }
+    if (user.phone) {
+      updates[`phone_index/${user.phone}`] = null;
+    }
+    updates[`phone_index/${normalizedPhone}`] = user.uid;
+    updates[`users/${user.uid}/phone`] = normalizedPhone;
     updates[`users/${user.uid}/phoneChangedAt`] = now;
+    nextPhone = normalizedPhone;
   }
-  if (email !== (user.email || '')) {
-    updates[`users/${user.uid}/email`] = email;
-    updates[`users/${user.uid}/emailChangedAt`] = now;
+
+  const publicCurrentEmail = getPublicEmail(user.email);
+  const emailChangedToNew = Boolean(email && email !== publicCurrentEmail);
+  const emailCleared = Boolean(!email && publicCurrentEmail);
+
+  if (emailCleared && !(nextPhone || '').replace(/\D/g, '')) {
+    if (eErr) {
+      eErr.textContent = 'Please link a phone number before removing your login email.';
+      eErr.classList.remove('hidden');
+    }
+    return;
   }
 
   try {
@@ -892,14 +945,43 @@ export async function saveEditedInfo(): Promise<void> {
   user.name = name;
   user.username = username;
   user.bio = bio;
-  user.phone = phone;
-  user.email = email;
+  user.phone = nextPhone;
+  writeMeCache(user);
+
+  if (emailCleared) {
+    const removed = await removeVerifiedAccountEmail();
+    if (!removed) {
+      if (eErr) {
+        eErr.textContent = 'Profile saved, but could not remove email right now.';
+        eErr.classList.remove('hidden');
+      }
+      return;
+    }
+    syncDrawerProfileCard();
+    loadMyProfile();
+    syncTelegramSettingsOverview();
+    void syncAuthorIdentityToOwnPosts(user);
+    closeBottomSheet('sheet-edit-info');
+    return;
+  }
 
   syncDrawerProfileCard();
   loadMyProfile();
   syncTelegramSettingsOverview();
   void syncAuthorIdentityToOwnPosts(user);
   closeBottomSheet('sheet-edit-info');
+
+  if (emailChangedToNew) {
+    showToast('Profile saved. Verify your new email with the 6-digit code.', 'info');
+    void openVerifyEmailOtpSheet(email, (verifiedEmail) => {
+      user.email = verifiedEmail;
+      writeMeCache(user);
+      loadMyProfile();
+      syncTelegramSettingsOverview();
+    });
+    return;
+  }
+
   showToast('Profile info updated!', 'success');
 }
 

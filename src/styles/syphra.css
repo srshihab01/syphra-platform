@@ -1512,6 +1512,69 @@ html:not([data-bubble-theme="default"]) [data-bubble-theme-row="1"] {
   border-color: #fb7185;
 }
 
+[data-bubble-theme="queen"] .sy-chat-bubble-out,
+[data-bubble-theme="queen"] .sy-chat-bubble-in {
+  position: relative;
+  overflow: visible;
+  border-width: 1.5px;
+}
+
+[data-bubble-theme="queen"] .sy-chat-bubble-out {
+  background: linear-gradient(135deg, #ec4899 0%, #c026d3 55%, #db2777 100%);
+  color: #fff5fb;
+  border-color: #facc15;
+  box-shadow: 0 6px 18px -6px rgba(236, 72, 153, 0.55), 0 0 0 1px rgba(250, 204, 21, 0.28);
+}
+
+[data-bubble-theme="queen"] .sy-chat-bubble-in {
+  background: linear-gradient(135deg, #fff1f2 0%, #fce7f3 55%, #fae8ff 100%);
+  color: #701a75;
+  border-color: #f472b6;
+  box-shadow: 0 6px 16px -8px rgba(192, 38, 211, 0.35), 0 0 0 1px rgba(244, 114, 182, 0.22);
+}
+
+[data-bubble-theme="queen"] .sy-chat-bubble-out::before,
+[data-bubble-theme="queen"] .sy-chat-bubble-in::before {
+  content: "🎀";
+  position: absolute;
+  top: -10px;
+  left: -8px;
+  font-size: 13px;
+  line-height: 1;
+  pointer-events: none;
+  filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.25));
+}
+
+[data-bubble-theme="queen"] .sy-chat-bubble-out::after,
+[data-bubble-theme="queen"] .sy-chat-bubble-in::after {
+  content: "🌸";
+  position: absolute;
+  bottom: -9px;
+  right: -7px;
+  font-size: 12px;
+  line-height: 1;
+  pointer-events: none;
+  filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.22));
+}
+
+[data-bubble-theme="queen"] .sy-chat-bubble-in::before {
+  content: "🦋";
+  left: auto;
+  right: -9px;
+}
+
+[data-bubble-theme="queen"] .sy-chat-bubble-in::after {
+  content: "💖";
+  right: auto;
+  left: -8px;
+}
+
+[data-bubble-theme="queen"] .sy-bubble-mascot-queen {
+  top: -19px;
+  filter: drop-shadow(0 2px 5px rgba(236, 72, 153, 0.45));
+}
+
+
 @keyframes syBubblePopIn {
   from {
     opacity: 0;

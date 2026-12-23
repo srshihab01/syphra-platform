@@ -1,6 +1,7 @@
 import { GoogleGenAI } from '@google/genai';
 import { FieldValue } from 'firebase-admin/firestore';
 import { z } from 'zod';
+import { firebaseConfig } from './firebase-config.ts';
 import { getAdminFirestore, getAdminRtdb, isAdminConfigured } from './shared/firebaseAdmin.ts';
 import {
   extractBearerToken,
@@ -68,12 +69,59 @@ function normalizeBase64Payload(raw: string): string {
   return trimmed;
 }
 
+const ALLOWED_MEDIA_HOST_SUFFIXES = [
+  'res.cloudinary.com',
+  '.cloudinary.com',
+  'firebasestorage.googleapis.com',
+  '.firebasestorage.app',
+  'lh3.googleusercontent.com',
+];
+
+function isAllowedRemoteMediaUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (!host || host === 'localhost' || host.endsWith('.local') || /^[0-9.]+$/.test(host) || host.includes(':')) {
+      return false;
+    }
+    return ALLOWED_MEDIA_HOST_SUFFIXES.some((suffix) =>
+      suffix.startsWith('.') ? host.endsWith(suffix) : host === suffix,
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function verifyFirebaseIdTokenRest(idToken: string): Promise<string> {
+  const apiKey = firebaseConfig.apiKey;
+  if (!apiKey) {
+    throw new HttpError(503, 'Authentication verification is unavailable.');
+  }
+  const res = await fetch(
+    `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ idToken }),
+    },
+  );
+  if (!res.ok) {
+    throw new HttpError(401, 'Invalid or expired authentication token.');
+  }
+  const data = (await res.json()) as { users?: Array<{ localId?: string; disabled?: boolean }> };
+  const user = data.users?.[0];
+  if (!user?.localId) throw new HttpError(401, 'Invalid authentication token.');
+  if (user.disabled === true) throw new HttpError(403, 'Account is disabled.');
+  return user.localId;
+}
+
 async function resolveRemoteImageBase64(url: string): Promise<{ data: string; mimeType: 'image/jpeg' | 'image/png' | 'image/webp' } | null> {
-  if (!url || !/^https:\/\//i.test(url)) return null;
+  if (!url || !isAllowedRemoteMediaUrl(url)) return null;
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 7000);
-    const res = await fetch(url, { signal: controller.signal });
+    const res = await fetch(url, { signal: controller.signal, redirect: 'error' });
     clearTimeout(timer);
     if (!res.ok) return null;
     const ct = (res.headers.get('content-type') || '').toLowerCase();
@@ -170,8 +218,12 @@ export default async function handler(req: Request): Promise<Response> {
     if (isAdminConfigured()) {
       const caller = await verifyCaller(req, true);
       callerUid = caller.uid;
-    } else if (!extractBearerToken(req)) {
-      throw new HttpError(401, 'Missing Authorization Bearer token.');
+    } else {
+      const bearer = extractBearerToken(req);
+      if (!bearer) {
+        throw new HttpError(401, 'Missing Authorization Bearer token.');
+      }
+      callerUid = await verifyFirebaseIdTokenRest(bearer);
     }
 
     const body = ModerateMediaSchema.parse(await parseJsonBody(req));

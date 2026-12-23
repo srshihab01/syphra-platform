@@ -20,8 +20,17 @@
           ".write": "auth != null && (auth.token.admin === true || (auth.token.email == 'admin@nexgen.com' && auth.token.email_verified == true) || (auth.uid == $uid && newData.val() == null))"
         },
         "two_factor_pass": {
-          ".read": "auth != null && auth.uid == $uid",
-          ".write": "auth != null && auth.uid == $uid"
+          ".read": "false",
+          ".write": "false"
+        },
+        "email": {
+          ".write": "auth != null && auth.uid == $uid && !data.exists()"
+        },
+        "emailVerified": {
+          ".write": "false"
+        },
+        "verifiedEmail": {
+          ".write": "false"
         }
       }
     },
@@ -38,6 +47,16 @@
         ".read": "auth != null || !data.exists()",
         ".write": "auth != null && ((!data.exists() && newData.val() === auth.uid) || (data.val() === auth.uid && (newData.val() === auth.uid || newData.val() === null)))"
       }
+    },
+
+    "email_index": {
+      ".read": "false",
+      ".write": "false"
+    },
+
+    "email_otp_pending": {
+      ".read": "false",
+      ".write": "false"
     },
 
     "status": {
@@ -132,21 +151,21 @@
         ".read": "auth != null && auth.uid == $uid",
         ".write": "auth != null && (auth.uid == $uid || auth.token.admin === true || (auth.token.email == 'admin@nexgen.com' && auth.token.email_verified == true))",
         "$partnerId": {
-          ".write": "auth != null && (auth.uid == $uid || auth.uid == $partnerId || root.child('groups/' + $partnerId + '/members/' + auth.uid).exists())"
+          ".write": "auth != null && (auth.uid == $uid || (newData.exists() && (auth.uid == $partnerId || root.child('groups/' + $partnerId + '/members/' + auth.uid).exists())))"
         }
       }
     },
 
     "chats": {
       "$chatId": {
-        ".read": "auth != null && ($chatId.contains(auth.uid) || $chatId == 'nexgen_broadcast' || auth.token.admin === true || (auth.token.email == 'admin@nexgen.com' && auth.token.email_verified == true))",
+        ".read": "auth != null && ($chatId === auth.uid || $chatId.beginsWith(auth.uid + '_') || $chatId.endsWith('_' + auth.uid) || $chatId == 'nexgen_broadcast' || auth.token.admin === true || (auth.token.email == 'admin@nexgen.com' && auth.token.email_verified == true))",
         "messages": {
           ".indexOn": ["time"],
-          ".write": "auth != null && ($chatId.contains(auth.uid) || auth.token.admin === true || (auth.token.email == 'admin@nexgen.com' && auth.token.email_verified == true))"
+          ".write": "auth != null && ($chatId === auth.uid || $chatId.beginsWith(auth.uid + '_') || $chatId.endsWith('_' + auth.uid) || auth.token.admin === true || (auth.token.email == 'admin@nexgen.com' && auth.token.email_verified == true))"
         },
         "typing": {
           "$uid": {
-            ".write": "auth != null && auth.uid == $uid && $chatId.contains(auth.uid)"
+            ".write": "auth != null && auth.uid == $uid && ($chatId.beginsWith(auth.uid + '_') || $chatId.endsWith('_' + auth.uid))"
           }
         }
       }
@@ -269,7 +288,7 @@
         ".read": "auth != null && auth.uid == $uid",
         ".write": "auth != null && auth.uid == $uid",
         "$notifId": {
-          ".write": "auth != null && (auth.uid == $uid || (!data.exists() && newData.child('actorUid').val() === auth.uid && newData.child('recipientUid').val() === $uid))"
+          ".write": "auth != null && (auth.uid == $uid || (!data.exists() && newData.child('actorUid').val() === auth.uid && newData.child('recipientUid').val() === $uid && (newData.child('type').val() === 'reaction' || newData.child('type').val() === 'comment' || newData.child('type').val() === 'follow')))"
         }
       }
     },
@@ -277,7 +296,19 @@
     "user_security": {
       "$uid": {
         ".read": "auth != null && auth.uid == $uid",
-        ".write": "auth != null && auth.uid == $uid"
+        ".write": "auth != null && auth.uid == $uid",
+        "chatLockEnabled": {
+          ".write": "false"
+        },
+        "chatLockHash": {
+          ".write": "false"
+        },
+        "twoFactorEnabled": {
+          ".write": "false"
+        },
+        "twoFactorHash": {
+          ".write": "false"
+        }
       }
     }
   }

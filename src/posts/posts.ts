@@ -652,6 +652,7 @@ function resolveAuthorFallbackFromPost(post: PostRecord): UserProfile | null {
   const rawName = (post.authorName || '').trim();
   if (isPlaceholderAuthorName(rawName)) return null;
   const safeUsername = (post.authorUsername || '').trim();
+  const liveSelfVerified = appState.myData?.uid === post.authorUid ? appState.myData.isVerified : undefined;
   return {
     uid: post.authorUid,
     name: rawName,
@@ -661,7 +662,7 @@ function resolveAuthorFallbackFromPost(post: PostRecord): UserProfile | null {
     bio: '',
     pfp: embeddedPfp || buildAvatarFallback(rawName),
     joined: post.time,
-    isVerified: Boolean(post.authorVerified),
+    isVerified: liveSelfVerified !== undefined ? Boolean(liveSelfVerified) : Boolean(post.authorVerified),
   };
 }
 
@@ -1114,7 +1115,7 @@ export async function syncAuthorIdentityToOwnPosts(profile: UserProfile): Promis
     const displayPfp = sanitizeUrl(profile.pfp, buildAvatarFallback(safeName));
     document.querySelectorAll<HTMLElement>('[data-feed-author-name]').forEach((el) => {
       if (el.dataset.feedAuthorName === profile.uid) {
-        el.innerHTML = `${escapeHtml(safeName)}${badge}`;
+        el.innerHTML = `<span class="truncate leading-tight">${escapeHtml(safeName)}</span>${badge}`;
       }
     });
     document.querySelectorAll<HTMLImageElement>('[data-feed-author-pfp]').forEach((img) => {
@@ -1136,9 +1137,11 @@ function hydrateHomeAuthorsInBackground(items: EnrichedFeedPost[], myUid: string
       items
         .filter((item) => {
           if (!item.authorUid || hydratedFullProfiles.has(item.authorUid)) return false;
+          // Always hydrate once per session so fresh pfp and newly granted verified Blue Tick stay in sync
           const missingName = isPlaceholderAuthorName(item.author?.name);
           const missingPfp = !sanitizeCacheableImageUrl(item.author?.pfp);
-          return missingName || missingPfp;
+          const needsBadgeCheck = !item.author?.isVerified && item.authorUid !== myUid;
+          return missingName || missingPfp || needsBadgeCheck;
         })
         .map((item) => item.authorUid),
     ),
@@ -1149,11 +1152,12 @@ function hydrateHomeAuthorsInBackground(items: EnrichedFeedPost[], myUid: string
     missingUids.map(async (uid) => {
       const profile = await getCachedUserProfile(uid, { forceRefresh: true });
       if (!profile || isPlaceholderAuthorName(profile.name)) return;
+      hydratedFullProfiles.add(uid);
       const safePfp = sanitizeUrl(profile.pfp, buildAvatarFallback(profile.name));
       const badge = profile.isVerified ? getVerifiedBadgeMarkup(14) : '';
       document.querySelectorAll<HTMLElement>('[data-feed-author-name]').forEach((el) => {
         if (el.dataset.feedAuthorName === uid) {
-          el.innerHTML = `${escapeHtml(profile.name)}${badge}`;
+          el.innerHTML = `<span class="truncate leading-tight">${escapeHtml(profile.name)}</span>${badge}`;
         }
       });
       document.querySelectorAll<HTMLImageElement>('[data-feed-author-pfp]').forEach((img) => {
@@ -1389,7 +1393,7 @@ function buildFeedCardElement(item: EnrichedFeedPost, myUid: string): HTMLElemen
           <p data-feed-caption-text class="${captionTextClass}${isLongCaption ? ' line-clamp-2' : ''}">${collapsedCaptionHtml}</p>
           ${
             isLongCaption
-              ? `<button type="button" data-feed-see-more data-feed-see-more-inline aria-expanded="false" class="absolute bottom-0 right-0 pl-8 bg-gradient-to-l from-[var(--sy-surface)] via-[var(--sy-surface)] via-75% to-transparent text-[12px] leading-relaxed font-semibold text-[var(--sy-text-muted)] hover:opacity-80 cursor-pointer">... see more</button>`
+              ? `<button type="button" data-feed-see-more data-feed-see-more-inline aria-expanded="false" class="absolute bottom-0 right-0 pl-12 bg-gradient-to-l from-[var(--sy-surface)] from-65% via-[var(--sy-surface)] to-transparent text-[12px] leading-relaxed font-semibold text-[var(--sy-text-muted)] hover:opacity-80 cursor-pointer">... see more</button>`
               : ''
           }
         </div>
@@ -1428,7 +1432,7 @@ function buildFeedCardElement(item: EnrichedFeedPost, myUid: string): HTMLElemen
         </button>
         <div class="min-w-0 flex-1">
           <div class="flex items-center gap-1.5 flex-wrap">
-            <button type="button" data-feed-author-name="${escapeHtml(item.authorUid)}" onclick="viewUserProfile('${escapeHtml(item.authorUid)}')" class="text-[14px] font-extrabold truncate flex items-center gap-0.5 hover:text-blue-500 transition text-left">${escapeHtml(item.author.name)}${badge}</button>
+            <button type="button" data-feed-author-name="${escapeHtml(item.authorUid)}" onclick="viewUserProfile('${escapeHtml(item.authorUid)}')" class="text-[14px] font-extrabold inline-flex items-center min-w-0 max-w-full hover:text-blue-500 transition text-left"><span class="truncate leading-tight">${escapeHtml(item.author.name)}</span>${badge}</button>
             ${
               !isSelf
                 ? (() => {
@@ -3036,7 +3040,8 @@ export async function openPostDetail(
   if (pfpEl) pfpEl.src = sanitizeUrl(author?.pfp, buildAvatarFallback(author?.name || 'User'));
   if (nameEl) {
     const resolvedAuthorName = author?.name || author?.username || '';
-    nameEl.innerHTML = `${escapeHtml(resolvedAuthorName)}${author?.isVerified ? getVerifiedBadgeMarkup(14) : ''}`;
+    nameEl.classList.add('inline-flex', 'items-center', 'min-w-0', 'max-w-full');
+    nameEl.innerHTML = `<span class="truncate leading-tight">${escapeHtml(resolvedAuthorName)}</span>${author?.isVerified ? getVerifiedBadgeMarkup(14) : ''}`;
   }
   if (timeEl) timeEl.textContent = getRelativeTimeString(post.time);
   if (capEl) capEl.innerHTML = post.caption ? formatRichPostText(post.caption) : '';
@@ -3122,7 +3127,7 @@ export async function openPostDetail(
               <img src="${escapeHtml(avatar)}" alt="" class="w-7 h-7 rounded-full object-cover shrink-0">
               <div class="flex-1 min-w-0">
                 <div class="flex items-center justify-between gap-2">
-                  <span class="text-[11px] font-black truncate flex items-center">${escapeHtml(c.name)}${badge}</span>
+                  <span class="text-[11px] font-black inline-flex items-center min-w-0 max-w-full"><span class="truncate leading-tight">${escapeHtml(c.name)}</span>${badge}</span>
                   <span class="text-[9px] text-[var(--sy-text-muted)] shrink-0">${escapeHtml(getRelativeTimeString(c.time))}</span>
                 </div>
                 <p class="text-xs text-[var(--sy-text-secondary)] break-words whitespace-pre-wrap mt-0.5">${linkifyText(c.text)}</p>

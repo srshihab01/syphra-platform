@@ -216,6 +216,7 @@ interface ChatListMetaEntry {
 
 const chatListMetaMap = new Map<string, ChatListMetaEntry>();
 const myBlockedUidSet = new Set<string>();
+let activeBlocksListenerUid = '';
 export function getMyBlockedUidSet(): Set<string> {
   return myBlockedUidSet;
 }
@@ -439,7 +440,10 @@ function renderChatListSnapshot(
       unread: isUnread,
     });
 
-    const badge = isBroadcast && appState.broadcastConfig.isVerified ? getVerifiedBadgeMarkup(14) : '';
+    const isPartnerVerified = isBroadcast
+      ? Boolean(appState.broadcastConfig.isVerified)
+      : Boolean(appState.usersCache.get(partnerId)?.isVerified);
+    const badge = isPartnerVerified ? getVerifiedBadgeMarkup(14) : '';
     const pinIcon = isPinned
       ? `<i class="fas fa-thumbtack text-[10px] text-blue-500 rotate-45 shrink-0" aria-label="Pinned"></i>`
       : '';
@@ -463,7 +467,7 @@ function renderChatListSnapshot(
         <img data-chat-row-img src="${escapeHtml(pfp)}" alt="" class="w-12 h-12 rounded-full object-cover border border-[var(--sy-border)] shrink-0" loading="lazy">
         <div class="flex-1 min-w-0">
           <div class="flex items-center justify-between gap-2">
-            <span data-chat-row-title class="text-sm font-black truncate flex items-center gap-1">${escapeHtml(rawName)}${badge}</span>
+            <span data-chat-row-title class="text-sm font-black inline-flex items-center min-w-0 max-w-full"><span class="truncate leading-tight">${escapeHtml(rawName)}</span>${badge}</span>
             <span class="flex items-center gap-1.5 text-[10px] text-[var(--sy-text-muted)] shrink-0">${pinIcon}${muteIcon}${escapeHtml(timeLabel)}</span>
           </div>
           <div class="flex items-center justify-between gap-2 mt-0.5">
@@ -497,7 +501,8 @@ function renderChatListSnapshot(
     }
 
     const preferredPfp = (item.pfp || cachedPartner?.pfp || '').trim();
-    if (!preferredPfp) {
+    const needsVerifiedLookup = !partnerId.startsWith('-') && !cachedPartner;
+    if (!preferredPfp || needsVerifiedLookup) {
       needsMetaResolution.push([partnerId, { ...item, name: rawName }]);
     }
     const pfp = sanitizeUrl(preferredPfp, buildAvatarFallback(rawName));
@@ -526,7 +531,12 @@ function renderChatListSnapshot(
           }
           const titleEl = existingRow.querySelector<HTMLElement>('[data-chat-row-title]');
           const imgEl = existingRow.querySelector<HTMLImageElement>('[data-chat-row-img]');
-          if (titleEl) titleEl.textContent = meta.name;
+          if (titleEl) {
+            const isVerified = partnerId === 'nexgen_broadcast'
+              ? Boolean(appState.broadcastConfig.isVerified)
+              : Boolean(appState.usersCache.get(partnerId)?.isVerified);
+            titleEl.innerHTML = `<span class="truncate leading-tight">${escapeHtml(meta.name)}</span>${isVerified ? getVerifiedBadgeMarkup(14) : ''}`;
+          }
           if (imgEl) imgEl.src = safePfp;
         } else {
           const temp = document.createElement('div');
@@ -566,19 +576,23 @@ export function loadChatList(): void {
 
   if (!rtdb) return;
 
-  const unsubBlocks = onValue(
-    ref(rtdb, `blocks/${myUid}`),
-    (bSnap) => {
-      myBlockedUidSet.clear();
-      if (bSnap.exists()) {
-        Object.keys(bSnap.val() || {}).forEach((uid) => {
-          myBlockedUidSet.add(uid);
-        });
-      }
-    },
-    () => undefined,
-  );
-  appState.listeners.register('chat:my-blocks', unsubBlocks);
+  if (activeBlocksListenerUid !== myUid || !appState.listeners.has('chat:my-blocks')) {
+    activeBlocksListenerUid = myUid;
+    myBlockedUidSet.clear();
+    const unsubBlocks = onValue(
+      ref(rtdb, `blocks/${myUid}`),
+      (bSnap) => {
+        myBlockedUidSet.clear();
+        if (bSnap.exists()) {
+          Object.keys(bSnap.val() || {}).forEach((uid) => {
+            myBlockedUidSet.add(uid);
+          });
+        }
+      },
+      () => undefined,
+    );
+    appState.listeners.register('chat:my-blocks', unsubBlocks);
+  }
 
   let receivedLiveUpdate = false;
 
@@ -853,7 +867,11 @@ export async function openChat(partnerUid: string, partnerName: string, partnerP
   }
   if (nameEl) {
     const resolvedName = isBroadcast ? appState.broadcastConfig.name : partnerName;
-    nameEl.innerHTML = `${escapeHtml(resolvedName)}${isBroadcast && appState.broadcastConfig.isVerified ? getVerifiedBadgeMarkup(15) : ''}`;
+    const initialVerified = isBroadcast
+      ? Boolean(appState.broadcastConfig.isVerified)
+      : !isGroup && Boolean(appState.usersCache.get(partnerUid)?.isVerified);
+    nameEl.classList.add('inline-flex', 'items-center', 'min-w-0', 'max-w-full');
+    nameEl.innerHTML = `<span class="truncate leading-tight">${escapeHtml(resolvedName)}</span>${initialVerified ? getVerifiedBadgeMarkup(15) : ''}`;
   }
 
   phoneBtn?.classList.toggle('hidden', isGroup || isBroadcast);
@@ -893,7 +911,8 @@ export async function openChat(partnerUid: string, partnerName: string, partnerP
       const memberCount = grp.members ? Object.keys(grp.members).length : 0;
       if (statusEl) statusEl.textContent = `${memberCount} members`;
       if (nameEl) {
-        nameEl.innerHTML = `${escapeHtml(grp.name)}${grp.isVerified ? getVerifiedBadgeMarkup(15) : ''}`;
+        nameEl.classList.add('inline-flex', 'items-center', 'min-w-0', 'max-w-full');
+        nameEl.innerHTML = `<span class="truncate leading-tight">${escapeHtml(grp.name)}</span>${grp.isVerified ? getVerifiedBadgeMarkup(15) : ''}`;
       }
       if (grp.pfp) {
         const liveGroupPfp = sanitizeUrl(grp.pfp, buildAvatarFallback(grp.name));
@@ -904,7 +923,9 @@ export async function openChat(partnerUid: string, partnerName: string, partnerP
             const rowImg = row.querySelector<HTMLImageElement>('[data-chat-row-img]');
             if (rowImg) rowImg.src = liveGroupPfp;
             const rowTitle = row.querySelector<HTMLElement>('[data-chat-row-title]');
-            if (rowTitle && grp.name) rowTitle.textContent = grp.name;
+            if (rowTitle && grp.name) {
+              rowTitle.innerHTML = `<span class="truncate leading-tight">${escapeHtml(grp.name)}</span>${grp.isVerified ? getVerifiedBadgeMarkup(14) : ''}`;
+            }
           }
         });
       }
@@ -935,6 +956,31 @@ export async function openChat(partnerUid: string, partnerName: string, partnerP
       () => undefined,
     );
     appState.listeners.register('chat:active-meta', unsubStatus);
+
+    // Live-hydrate verified badge & name for 1:1 chat header + chat list row
+    void get(ref(rtdb, `users/${partnerUid}`)).then((uSnap) => {
+      if (sessionToken !== activeChatSessionToken || !uSnap.exists()) return;
+      const uVal = uSnap.val() as { name?: string; isVerified?: boolean; pfp?: string };
+      const liveName = (uVal.name || partnerName || '').trim();
+      const liveVerified = Boolean(uVal.isVerified);
+      const cached = appState.usersCache.get(partnerUid);
+      if (cached) {
+        cached.isVerified = liveVerified;
+        if (liveName) cached.name = liveName;
+      }
+      if (nameEl && liveName) {
+        nameEl.classList.add('inline-flex', 'items-center', 'min-w-0', 'max-w-full');
+        nameEl.innerHTML = `<span class="truncate leading-tight">${escapeHtml(liveName)}</span>${liveVerified ? getVerifiedBadgeMarkup(15) : ''}`;
+      }
+      document.querySelectorAll<HTMLElement>('[data-chat-partner-id]').forEach((row) => {
+        if (row.dataset.chatPartnerId === partnerUid) {
+          const rowTitle = row.querySelector<HTMLElement>('[data-chat-row-title]');
+          if (rowTitle && liveName) {
+            rowTitle.innerHTML = `<span class="truncate leading-tight">${escapeHtml(liveName)}</span>${liveVerified ? getVerifiedBadgeMarkup(14) : ''}`;
+          }
+        }
+      });
+    }).catch(() => undefined);
 
     const refreshBlocks = async () => {
       try {
@@ -2610,14 +2656,14 @@ export function setupChatInputAndMediaHandlers(): void {
           ? 'audio'
           : isMedia
             ? 'image'
-            : 'image';
-      let uploadedUrl = '';
-      if (isMedia || file.type.startsWith('audio/')) {
-        const res = await uploadMediaFile(file, uploadKind, { folder: 'syphra/chat' });
-        uploadedUrl = res.url;
-        if (isMedia) {
-          recordSessionGalleryItem(res.url, file.type.startsWith('video/') ? 'video' : 'image', file.name);
-        }
+            : 'file';
+      const uploadRes = await uploadMediaFile(file, uploadKind, {
+        folder: 'syphra/chat',
+        resourceType: uploadKind === 'file' ? 'raw' : undefined,
+      });
+      const uploadedUrl = uploadRes.url;
+      if (isMedia) {
+        recordSessionGalleryItem(uploadRes.url, file.type.startsWith('video/') ? 'video' : 'image', file.name);
       }
       await sendRichChatMessage({
         text: file.name,

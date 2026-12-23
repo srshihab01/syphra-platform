@@ -31,6 +31,13 @@ export default async function handler(req: Request): Promise<Response> {
     await enforceRateLimit(`notif_${caller.uid}`, 40, 60 * 1000);
 
     const body = CreateNotificationSchema.parse(await parseJsonBody(req));
+    const privilegedTypes = new Set(['security', 'system', 'verification']);
+    if (body.recipientUid !== caller.uid && privilegedTypes.has(body.type)) {
+      const isAdminCaller = caller.decoded.admin === true || caller.uid === 'nexgen_officials';
+      if (!isAdminCaller) {
+        return jsonResponse(403, { error: 'Not allowed to send this notification type to another user.' });
+      }
+    }
     const firestore = getAdminFirestore();
 
     let actorName = 'Syphra System';

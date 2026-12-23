@@ -193,6 +193,18 @@ export const CHAT_BUBBLE_THEMES: ChatBubbleThemeOption[] = [
     previewBg: 'linear-gradient(135deg, #fda4af 0%, #f43f5e 100%)',
     accent: '#e11d48',
   },
+  {
+    id: 'queen',
+    name: 'Queen',
+    outBg: 'linear-gradient(135deg, #ec4899 0%, #c026d3 55%, #db2777 100%)',
+    outText: '#fff5fb',
+    outBorder: '#facc15',
+    inBg: 'linear-gradient(135deg, #fff1f2 0%, #fce7f3 55%, #fae8ff 100%)',
+    inText: '#701a75',
+    inBorder: '#f472b6',
+    previewBg: 'linear-gradient(135deg, #facc15 0%, #ec4899 52%, #a855f7 100%)',
+    accent: '#f43f5e',
+  },
 ];
 
 let pendingBubbleThemeId: string | null = null;
@@ -332,6 +344,22 @@ export function getBubbleThemeCornerSvg(themeId: string, side: 'out' | 'in'): st
         <ellipse cx="28" cy="13" rx="14" ry="7" fill="${side === 'out' ? '#fda4af' : '#ffe4e6'}" stroke="#be123c" stroke-width="1.2"/>
         <circle cx="23" cy="12.5" r="1.4" fill="#4c0519"/>
         <circle cx="33" cy="12.5" r="1.4" fill="#4c0519"/>
+      </svg>`;
+
+    case 'queen':
+      return `<svg class="sy-bubble-mascot sy-bubble-mascot-queen ${side === 'out' ? 'sy-bubble-mascot-out' : 'sy-bubble-mascot-in'}" viewBox="0 0 74 24" width="66" height="22" aria-hidden="true">
+        <path d="M8 10 L10 5 L12 10 L16 11 L12 13 L10 17 L8 13 L4 11 Z" fill="#fde047" stroke="#ca8a04" stroke-width="0.9"/>
+        <path d="M23 19 L21 8 L29 14 L37 4 L45 14 L53 8 L51 19 Z" fill="url(#syQueenGold)" stroke="#92400e" stroke-width="1.3" stroke-linejoin="round"/>
+        <defs><linearGradient id="syQueenGold" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#fef08a"/><stop offset="50%" stop-color="#facc15"/><stop offset="100%" stop-color="#f59e0b"/></linearGradient></defs>
+        <circle cx="21" cy="7.5" r="2.2" fill="#f472b6" stroke="#9d174d" stroke-width="0.9"/>
+        <circle cx="37" cy="3.8" r="2.6" fill="#ec4899" stroke="#831843" stroke-width="0.9"/>
+        <circle cx="53" cy="7.5" r="2.2" fill="#f472b6" stroke="#9d174d" stroke-width="0.9"/>
+        <circle cx="37" cy="15" r="1.9" fill="#f43f5e"/>
+        <circle cx="29" cy="16" r="1.3" fill="#fff"/>
+        <circle cx="45" cy="16" r="1.3" fill="#fff"/>
+        <path d="M62 12 C62 9.5 58 9.5 58 12.2 C58 14.5 62 17 62 17 C62 17 66 14.5 66 12.2 C66 9.5 62 9.5 62 12 Z" fill="#fb7185" stroke="#be123c" stroke-width="0.9"/>
+        <circle cx="15" cy="17.5" r="2.1" fill="#f9a8d4" stroke="#db2777" stroke-width="0.8"/>
+        <circle cx="69" cy="7" r="1.6" fill="#fde047"/>
       </svg>`;
 
     default:

@@ -1,3 +1,4 @@
+import { t } from '../i18n/i18n';
 import { openBottomSheet, closeBottomSheet, registerSheetCloseHandler } from './bottomSheet';
 
 export interface ConfirmSheetOptions {
@@ -22,10 +23,10 @@ export function openConfirmSheet(options: ConfirmSheetOptions): Promise<boolean>
       return;
     }
 
-    titleEl.textContent = options.title;
-    msgEl.textContent = options.message;
-    confirmBtn.textContent = options.confirmLabel ?? 'Confirm';
-    cancelBtn.textContent = options.cancelLabel ?? 'Cancel';
+    titleEl.textContent = t(options.title);
+    msgEl.textContent = t(options.message);
+    confirmBtn.textContent = t(options.confirmLabel ?? 'Confirm');
+    cancelBtn.textContent = t(options.cancelLabel ?? 'Cancel');
     const isDanger = Boolean(options.danger ?? options.destructive);
     confirmBtn.className = isDanger
       ? 'flex-1 py-3 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white transition'
