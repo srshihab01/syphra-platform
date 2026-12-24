@@ -21,7 +21,7 @@ export const DEFAULT_BROADCAST_CONFIG: BroadcastChannelConfig = {
   phone: '+4257',
   email: 'admin@nexgen.com',
   isVerified: true,
-  channelLink: 'https://t.me/sr_mods_OFC',
+  channelLink: '',
 };
 
 export interface AppRuntimeState {

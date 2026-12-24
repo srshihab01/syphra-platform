@@ -10,11 +10,40 @@
 [functions]
   node_bundler = "esbuild"
   external_node_modules = ["firebase-admin", "nodemailer", "@google/genai", "google-auth-library"]
-  included_files = ["netlify/functions/**"]
 
 [[redirects]]
   from = "/api/*"
   to = "/.netlify/functions/:splat"
+  status = 200
+
+[[redirects]]
+  from = "/post/*"
+  to = "/.netlify/functions/share-preview"
+  status = 200
+
+[[redirects]]
+  from = "/reel/*"
+  to = "/.netlify/functions/share-preview"
+  status = 200
+
+[[redirects]]
+  from = "/video/*"
+  to = "/.netlify/functions/share-preview"
+  status = 200
+
+[[redirects]]
+  from = "/photo/*"
+  to = "/.netlify/functions/share-preview"
+  status = 200
+
+[[redirects]]
+  from = "/group/*"
+  to = "/.netlify/functions/share-preview"
+  status = 200
+
+[[redirects]]
+  from = "/@*"
+  to = "/.netlify/functions/share-preview"
   status = 200
 
 [[redirects]]

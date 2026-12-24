@@ -94,6 +94,13 @@
       }
     },
 
+    "share_index": {
+      "$postId": {
+        ".read": "auth != null",
+        ".write": "auth != null && ((!data.exists() && newData.child('authorUid').val() === auth.uid) || data.child('authorUid').val() === auth.uid || auth.token.admin === true || (auth.token.email == 'admin@nexgen.com' && auth.token.email_verified == true))"
+      }
+    },
+
     "post_reactions": {
       "$postKey": {
         ".read": "auth != null",

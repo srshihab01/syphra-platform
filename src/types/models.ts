@@ -47,6 +47,8 @@ export interface UserProfile {
   permanentlyDisabled?: boolean;
   warning?: UserWarning | null;
   twoFactorEnabled?: boolean;
+  emailVerified?: boolean;
+  verifiedEmail?: string;
   /** Legacy plaintext field migrated lazily on server sign-in; never created by new code */
   two_factor_pass?: string | null;
 }
@@ -214,6 +216,9 @@ export interface ChatMessage {
   forwarded?: boolean;
   isDeleted?: boolean;
   expiresAt?: number;
+  viewOnce?: boolean;
+  viewOnceOpened?: boolean;
+  viewOnceOpenedBy?: Record<string, boolean>;
 }
 
 export interface MemberRestriction {

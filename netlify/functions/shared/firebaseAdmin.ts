@@ -6,36 +6,58 @@ import { firebaseConfig } from '../firebase-config.ts';
 
 let adminApp: App | null = null;
 let initAttempted = false;
+let lastInitErrorCode: string | null = null;
+
+function stripEnvValue(raw: string | undefined): string {
+  const trimmed = (raw || '').trim();
+  if ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith("'") && trimmed.endsWith("'"))) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
 
 function parseServiceAccountFromEnv(): ServiceAccount | null {
-  const rawJson = (process.env.FIREBASE_SERVICE_ACCOUNT || process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '').trim();
+  const rawJson = stripEnvValue(process.env.FIREBASE_SERVICE_ACCOUNT || process.env.FIREBASE_SERVICE_ACCOUNT_JSON);
   if (rawJson) {
+    let parsed: {
+      project_id?: string;
+      client_email?: string;
+      private_key?: string;
+      projectId?: string;
+      clientEmail?: string;
+      privateKey?: string;
+    } | null = null;
     try {
-      const parsed = JSON.parse(rawJson) as {
-        project_id?: string;
-        client_email?: string;
-        private_key?: string;
-        projectId?: string;
-        clientEmail?: string;
-        privateKey?: string;
-      };
-      const projectId = parsed.project_id || parsed.projectId;
-      const clientEmail = parsed.client_email || parsed.clientEmail;
-      const privateKey = (parsed.private_key || parsed.privateKey || '').replace(/\\n/g, '\n');
+      parsed = JSON.parse(rawJson);
+    } catch {
+      try {
+        // Handle JSON pasted with unescaped literal newlines inside private_key
+        parsed = JSON.parse(rawJson.replace(/\r?\n/g, '\\n'));
+      } catch (err) {
+        lastInitErrorCode = 'INVALID_SERVICE_ACCOUNT_JSON';
+        console.error('Invalid FIREBASE_SERVICE_ACCOUNT env var:', err);
+      }
+    }
+    if (parsed) {
+      const projectId = (parsed.project_id || parsed.projectId || '').trim();
+      const clientEmail = (parsed.client_email || parsed.clientEmail || '').trim();
+      const privateKey = (parsed.private_key || parsed.privateKey || '').replace(/\\n/g, '\n').trim();
       if (projectId && clientEmail && privateKey) {
         return { projectId, clientEmail, privateKey };
       }
-    } catch (err) {
-      console.error('Invalid FIREBASE_SERVICE_ACCOUNT env var:', err);
+      lastInitErrorCode = 'MISSING_SERVICE_ACCOUNT_FIELDS';
     }
   }
 
-  const projectId = process.env.FIREBASE_PROJECT_ID?.trim();
-  const clientEmail = process.env.FIREBASE_CLIENT_EMAIL?.trim();
-  const privateKey = process.env.FIREBASE_PRIVATE_KEY?.replace(/\\n/g, '\n').trim();
+  const projectId = stripEnvValue(process.env.FIREBASE_PROJECT_ID);
+  const clientEmail = stripEnvValue(process.env.FIREBASE_CLIENT_EMAIL);
+  const privateKey = stripEnvValue(process.env.FIREBASE_PRIVATE_KEY).replace(/\\n/g, '\n').trim();
 
   if (projectId && clientEmail && privateKey) {
     return { projectId, clientEmail, privateKey };
+  }
+  if (!lastInitErrorCode) {
+    lastInitErrorCode = 'MISSING_ADMIN_ENV';
   }
   return null;
 }
@@ -44,6 +66,7 @@ export function getFirebaseAdminApp(): App | null {
   if (adminApp) return adminApp;
   if (getApps().length > 0) {
     adminApp = getApps()[0];
+    lastInitErrorCode = null;
     return adminApp;
   }
   if (initAttempted) return null;
@@ -55,15 +78,19 @@ export function getFirebaseAdminApp(): App | null {
   }
 
   const databaseURL =
-    process.env.FIREBASE_DB_URL?.trim() || process.env.FIREBASE_DATABASE_URL?.trim() || firebaseConfig.databaseURL;
+    stripEnvValue(process.env.FIREBASE_DB_URL) ||
+    stripEnvValue(process.env.FIREBASE_DATABASE_URL) ||
+    firebaseConfig.databaseURL;
 
   try {
     adminApp = initializeApp({
       credential: cert(serviceAccount),
       databaseURL,
     });
+    lastInitErrorCode = null;
     return adminApp;
   } catch (err) {
+    lastInitErrorCode = 'ADMIN_INIT_FAILED';
     console.error('Failed to initialize Firebase Admin SDK:', err);
     return null;
   }
@@ -71,6 +98,11 @@ export function getFirebaseAdminApp(): App | null {
 
 export function isAdminConfigured(): boolean {
   return getFirebaseAdminApp() !== null;
+}
+
+export function getFirebaseAdminInitError(): string | null {
+  getFirebaseAdminApp();
+  return lastInitErrorCode;
 }
 
 export function getAdminAuth(): Auth {

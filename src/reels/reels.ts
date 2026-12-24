@@ -1,11 +1,14 @@
-import { get, onValue, ref } from 'firebase/database';
+import { get, onValue, ref, set } from 'firebase/database';
 import { appState } from '../app/state';
+import { shouldAutoPreloadMedia } from '../utils/preferences';
+import { buildShareUrl } from '../utils/shareLinks';
 import { closeBottomSheet, openBottomSheet } from '../components/bottomSheet';
 import { showToast } from '../components/toast';
 import { rtdb } from '../firebase/client';
 import { switchTab } from '../navigation/navigation';
 import { isPostSavedInAnyCollection, openSaveToCollectionSheet } from '../posts/collections';
 import {
+  canAutoplayInContext,
   fetchReelsFast,
   getCachedFeedReels,
   getCachedUserProfile,
@@ -377,23 +380,7 @@ function formatCompactReelViews(count: number): string {
 }
 
 export function resumeActiveReelIfVisible(): void {
-  if (typeof document === 'undefined' || document.hidden) return;
-  if (appState.currentTab !== 'reels') return;
-  const blockers = [
-    'modal-user-profile',
-    'sheet-create-post',
-    'modal-chat-media-fullview',
-    'chat-room',
-    'modal-call-screen',
-    'modal-story-viewer',
-    'modal-story-creator',
-  ];
-  if (blockers.some((id) => {
-    const el = document.getElementById(id);
-    return el && !el.classList.contains('hidden');
-  })) {
-    return;
-  }
+  if (!canAutoplayInContext('reels')) return;
   const container = document.getElementById('reels-feed-container');
   const activeVideo =
     container?.querySelector<HTMLVideoElement>(`article[data-reel-index="${activeReelIndex}"] video.sy-reel-video`) ||
@@ -614,7 +601,8 @@ function createReelCard(reel: EnrichedFeedPost, index: number, myUid: string): H
   const collapsedCaption = isLongCaption
     ? (firstLineCaption.length > 42 ? firstLineCaption.slice(0, 42).trimEnd() : firstLineCaption)
     : rawCaption;
-  const initialPreload = index <= REELS_LOOKAHEAD_WINDOW ? 'auto' : 'none';
+  const allowAutoPreload = shouldAutoPreloadMedia();
+  const initialPreload = allowAutoPreload && index <= REELS_LOOKAHEAD_WINDOW ? 'auto' : 'none';
   const isSaved = isPostSavedInAnyCollection(reel.postId);
   const isOwnReel = reel.authorUid === myUid;
   const isFollowingAuthor = appState.followingUidSet.has(reel.authorUid);
@@ -1042,7 +1030,7 @@ function attachReelsObserverAndScroll(container: HTMLElement): void {
         entries.forEach((entry) => {
           const vid = entry.target as HTMLVideoElement;
           const idx = Number(vid.dataset.reelIndex ?? -1);
-          if (entry.isIntersecting && entry.intersectionRatio >= 0.6 && appState.currentTab === 'reels') {
+          if (entry.isIntersecting && entry.intersectionRatio >= 0.6 && canAutoplayInContext('reels')) {
             activeReelIndex = idx >= 0 ? idx : activeReelIndex;
             vid.muted = false;
             vid.playbackRate = reelPlaybackSpeed;
@@ -1119,7 +1107,7 @@ function renderReelsList(container: HTMLElement, reels: EnrichedFeedPost[], back
       const firstReel = reelsQueue[0];
       if (firstReel) recordPostView(firstReel.postId, firstReel.authorUid);
       const firstVid = container.querySelector<HTMLVideoElement>('video[data-reel-index="0"]');
-      if (firstVid) {
+      if (firstVid && canAutoplayInContext('reels')) {
         firstVid.muted = false;
         void firstVid.play().catch(() => undefined);
       }
@@ -1173,7 +1161,7 @@ export async function loadReelsFeed(forceRefresh = false, backgroundPreload = fa
         const activeVid = container.querySelector<HTMLVideoElement>(
           `video[data-reel-index="${activeReelIndex}"]`,
         );
-        if (activeVid) {
+        if (activeVid && canAutoplayInContext('reels')) {
           activeVid.muted = false;
           activeVid.playbackRate = reelPlaybackSpeed;
           activeVid.loop = !autoScrollToNextReel;
@@ -1433,13 +1421,19 @@ export function handleReelOptionAction(
   if (action === 'copy-link') {
     closeBottomSheet('sheet-reel-options');
     if (target) {
-      const url = `${window.location.origin}${window.location.pathname}?post=${encodeURIComponent(
-        `${target.authorUid}_${target.postId}`,
-      )}`;
+      const url = buildShareUrl('reel', target.postId);
+      if (appState.myData?.uid && target.authorUid === appState.myData.uid && rtdb) {
+        void set(ref(rtdb, `share_index/${target.postId}`), {
+          authorUid: target.authorUid,
+          postId: target.postId,
+          kind: 'reel',
+          updatedAt: Date.now(),
+        }).catch(() => undefined);
+      }
       if (navigator.clipboard?.writeText) {
         void navigator.clipboard.writeText(url).catch(() => undefined);
       }
-      showToast('Link copied', 'success');
+      showToast('Reel link copied', 'success');
     }
     return;
   }

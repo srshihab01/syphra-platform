@@ -1,5 +1,6 @@
 import { apiFetch } from '../services/api';
 import { isAppOnline, registerManagedXhr } from './network';
+import { getUploadCompressionSettings } from './preferences';
 
 let lastFilePickerOpenedAt = 0;
 let filePickerBusy = false;
@@ -508,9 +509,10 @@ export async function uploadMediaFile(
   options.onProgress?.(8);
 
   let preparedBlob: Blob = file;
-  if (kind === 'image' && !options.skipImageResize && file.size > 220 * 1024) {
+  if (kind === 'image' && !options.skipImageResize && file.size > 140 * 1024) {
     try {
-      const compressedDataUrl = await compressImageToDataUrl(file, 1080, 0.8);
+      const { maxWidth, quality } = getUploadCompressionSettings();
+      const compressedDataUrl = await compressImageToDataUrl(file, maxWidth, quality);
       const res = await fetch(compressedDataUrl);
       preparedBlob = await res.blob();
     } catch {

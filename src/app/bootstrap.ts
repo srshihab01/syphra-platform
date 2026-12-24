@@ -66,6 +66,8 @@ import {
   configureChatHooks,
   deleteChatFromConversationOptions,
   deleteSelectedMessage,
+  downloadActivePreviewMedia,
+  downloadChatMedia,
   executeSingleChatClear,
   filterActiveChatMessages,
   filterLocalChats,
@@ -88,6 +90,7 @@ import {
   openMessageReactionPanel,
   openReactionDetailsModal,
   openSingleChatClearSheet,
+  openViewOnceChatMedia,
   quickHeartMessage,
   replyToSelectedMessage,
   scrollToChatMessage,
@@ -102,6 +105,7 @@ import {
   toggleInChatSearch,
   toggleLocalChatsSearch,
   toggleMuteChatConversation,
+  togglePendingChatViewOnce,
   togglePinChatConversation,
   toggleUnreadChatConversation,
   toggleUnreadChatsFilter,
@@ -115,27 +119,18 @@ import {
   setAppLanguage,
 } from '../i18n/i18n';
 import {
-  applyArticleFormat,
-  articleRedo,
-  articleUndo,
   backspaceChatInput,
   closeChatAttachSheet,
   closeChatEmojiDrawer,
   insertEmojiIntoChatInput,
   openChatAttachSheet,
   selectEmojiCategory,
-  sendChatArticle,
   sendCuratedGif,
   sendCuratedSticker,
-  sendCurrentChatLocation,
   sendGalleryQuickItem,
-  sendPresetChatLocation,
-  sendSharedChatContact,
   setGalleryExpanded,
-  switchChatAttachTab,
   switchEmojiDrawerTab,
   toggleChatEmojiDrawer,
-  trackArticleBodyHistory,
   triggerAttachGalleryPicker,
   triggerAttachGenericFilePicker,
 } from '../chat/chatComposer';
@@ -163,6 +158,7 @@ import {
   saveEditedGroupInfo,
   selectRestrictMember,
   setupGroupPfpHandler,
+  shareActiveGroupLink,
   submitCreateGroup,
   submitGroupBlueTickRequest,
   switchGpProfileSubTab,
@@ -173,6 +169,7 @@ import {
   verifyGroupAuthority,
 } from '../groups/groups';
 import {
+  bindPwaInstallPromptListener,
   configureNavigationHooks,
   navigateFromDrawer,
   openDrawer,
@@ -186,6 +183,17 @@ import {
   openNotificationsPage,
 } from '../notifications/notifications';
 import { openInfoPage, openReportPage, openSupportPage, submitSupportTicket, submitUserReport } from '../pages/subpages';
+import {
+  closeGuestPublicViewer,
+  copyGuestPublicViewerLink,
+  openGuestPublicViewer,
+  proceedFromGuestViewerToSignIn,
+} from '../pages/publicViewer';
+import { loadAppConfig } from '../services/appConfig';
+import { applyAppFontSize } from '../utils/preferences';
+import { parseShareRoute } from '../utils/shareLinks';
+import { get, ref } from 'firebase/database';
+import { rtdb } from '../firebase/client';
 import {
   clearCreatePostFeeling,
   clearCreatePostLocation,
@@ -234,6 +242,8 @@ import {
   syncSavedCollectionsFromServer,
 } from '../posts/collections';
 import {
+  backToAccountEmailStep1,
+  checkUsernameAvailabilityLive,
   closeAvatarCropModal,
   closeCoverCropModal,
   closeUserProfileModal,
@@ -241,6 +251,8 @@ import {
   loadMyProfile,
   onAvatarCropZoomChange,
   onCoverCropZoomChange,
+  openAccountEmailSheet,
+  openAccountFieldSheet,
   openAvatarCropModal,
   openBlueTickRequestModal,
   openEditInfoModal,
@@ -248,15 +260,22 @@ import {
   openMyUserProfile,
   openReportFromProfile,
   profileStartChat,
+  resendAccountEmailOtp,
+  saveAccountSingleField,
   saveCroppedAvatarPhoto,
   saveCroppedCoverPhoto,
   saveEditedInfo,
   setupCoverUploadHandler,
   setupPfpUploadHandler,
+  shareMyProfileLink,
+  shareViewedProfileLink,
+  submitAccountEmailStep1,
+  submitAccountEmailVerifyOtp,
   submitBlueTickRequest,
   switchProfileSubTab,
   switchUpProfileSubTab,
   toggleFollowUser,
+  verifyMyAccountEmail,
   viewUserProfile,
 } from '../profile/profile';
 import {
@@ -322,13 +341,16 @@ import {
   updatePasswordAction,
   verify2FAAccountGate,
   verifyChatLockAccountGate,
+  verifyRecoveryEmail,
 } from '../security/security';
 import {
   clearLocalAppCache,
   closeSettingsSubPage,
   cycleStorageAutoDownload,
   cycleStorageUploadQuality,
+  exportMyAccountData,
   initSettingsCustomSelects,
+  openBlockedUsersFromPrivacy,
   openFaqDoc,
   toggleDataSaverMode,
   openNotificationsFromSettings,
@@ -336,12 +358,19 @@ import {
   openReportFromSettings,
   openSettingsSubPage,
   openSupportFromSettings,
+  backToDeleteAccountStep1,
+  confirmDeleteMyAccountWithOtp,
+  confirmDeleteMyAccountWithPassword,
+  requestDeleteMyAccount,
+  resendDeleteAccountOtp,
   saveAppearancePreference,
   saveHomeFollowPreference,
   saveNotificationPreference,
   savePrivacyPreference,
   saveProfileVisibilitySetting,
+  selectAppFontSize,
   selectAppearanceTheme,
+  shareSyphraApp,
   toggleAppearanceThemeSwitch,
   submitVerificationFromSubPage,
   syncTelegramSettingsOverview,
@@ -623,18 +652,13 @@ function exposeWindowBridge(): void {
     openChatAttachSheet,
     closeChatAttachSheet,
     setGalleryExpanded,
-    switchChatAttachTab,
     triggerAttachGalleryPicker,
     triggerAttachGenericFilePicker,
     sendGalleryQuickItem,
-    sendCurrentChatLocation,
-    sendPresetChatLocation,
-    trackArticleBodyHistory,
-    articleUndo,
-    articleRedo,
-    applyArticleFormat,
-    sendChatArticle,
-    sendSharedChatContact,
+    downloadChatMedia,
+    downloadActivePreviewMedia,
+    togglePendingChatViewOnce,
+    openViewOnceChatMedia,
     openAppMediaModal,
     closeAppMediaModal,
     openFullscreenVideoPreview,
@@ -678,11 +702,20 @@ function exposeWindowBridge(): void {
     viewUserProfile,
     switchProfileSubTab,
     switchUpProfileSubTab,
+    verifyMyAccountEmail,
     toggleFollowUser,
     profileStartChat,
     openReportFromProfile,
     openEditInfoModal,
     saveEditedInfo,
+    openAccountFieldSheet,
+    saveAccountSingleField,
+    checkUsernameAvailabilityLive,
+    openAccountEmailSheet,
+    backToAccountEmailStep1,
+    submitAccountEmailStep1,
+    submitAccountEmailVerifyOtp,
+    resendAccountEmailOtp,
     openMyFollowsModal,
     openBlueTickRequestModal,
     submitBlueTickRequest,
@@ -756,6 +789,7 @@ function exposeWindowBridge(): void {
     resendForgotPasswordOtp,
     submitForgotPasswordConfirmOtp,
     openVerifyEmailOtpSheet,
+    verifyRecoveryEmail,
     resendVerifyEmailOtp,
     submitVerifyEmailOtp,
     removeVerifiedAccountEmail,
@@ -809,8 +843,25 @@ function exposeWindowBridge(): void {
     openNotificationsFromSettings,
     openSupportFromSettings,
     openReportFromSettings,
+    openSupportPage,
+    openReportPage,
     openPrivacyActions,
     openFaqDoc,
+    selectAppFontSize,
+    exportMyAccountData,
+    requestDeleteMyAccount,
+    confirmDeleteMyAccountWithPassword,
+    confirmDeleteMyAccountWithOtp,
+    resendDeleteAccountOtp,
+    backToDeleteAccountStep1,
+    openBlockedUsersFromPrivacy,
+    shareSyphraApp,
+    shareMyProfileLink,
+    shareViewedProfileLink,
+    shareActiveGroupLink,
+    closeGuestPublicViewer,
+    copyGuestPublicViewerLink,
+    proceedFromGuestViewerToSignIn,
   };
 
   Object.entries(api).forEach(([key, fn]) => {
@@ -871,32 +922,56 @@ function setupPasswordErrorClearHandlers(root: ParentNode = document): void {
   });
 }
 
+function resolveInitialShareRoute() {
+  if (typeof window === 'undefined') return null;
+  return parseShareRoute(window.location.pathname || '/', window.location.search || '');
+}
+
+async function resolveProfileUidByHandle(handle: string): Promise<string | null> {
+  const clean = handle.trim().replace(/^@+/, '').toLowerCase();
+  if (!clean || !rtdb) return null;
+  try {
+    const snap = await get(ref(rtdb, `username_index/${clean}`));
+    if (snap.exists() && typeof snap.val() === 'string') {
+      return snap.val().trim() || null;
+    }
+    const direct = await get(ref(rtdb, `users/${clean}/name`));
+    if (direct.exists()) return clean;
+  } catch {
+    // ignore lookup errors
+  }
+  return null;
+}
+
 function handleInitialDeepLinks(): void {
   if (deepLinksHandled || typeof window === 'undefined') return;
   deepLinksHandled = true;
-  const params = new URLSearchParams(window.location.search);
-  const postParam = params.get('post');
-  const storyParam = params.get('story');
+  const route = resolveInitialShareRoute();
+  if (!route) return;
 
-  if (postParam) {
-    const sepIdx = postParam.indexOf('_');
-    const authorUid = sepIdx > 0 ? postParam.slice(0, sepIdx) : '';
-    const postId = sepIdx > 0 ? postParam.slice(sepIdx + 1) : postParam;
-    if (authorUid && postId) {
-      void openPostDetail(postId, authorUid);
-    }
-  } else if (storyParam) {
-    const sepIdx = storyParam.indexOf('_');
-    const ownerUid = sepIdx > 0 ? storyParam.slice(0, sepIdx) : storyParam;
-    const storyId = sepIdx > 0 ? storyParam.slice(sepIdx + 1) : undefined;
-    if (ownerUid) {
-      void openStoryByTarget(ownerUid, storyId);
-    }
+  if (route.kind === 'story' && route.authorUid) {
+    void openStoryByTarget(route.authorUid, route.storyId);
+  } else if (route.kind === 'group') {
+    openGroupProfile(route.id);
+  } else if (route.kind === 'profile' && route.username) {
+    void resolveProfileUidByHandle(route.username).then((uid) => {
+      if (uid) {
+        void viewUserProfile(uid);
+      } else {
+        void openGuestPublicViewer(route);
+      }
+    });
+  } else if (route.authorUid && route.postId) {
+    void openPostDetail(route.postId, route.authorUid);
+  } else {
+    void openGuestPublicViewer(route);
   }
 
-  if ((postParam || storyParam) && window.history?.replaceState) {
+  if (window.history?.replaceState && window.location.search.includes('__route=')) {
     try {
-      window.history.replaceState({}, document.title, window.location.pathname || '/');
+      const params = new URLSearchParams(window.location.search);
+      const cleanPath = params.get('__route') || '/';
+      window.history.replaceState({}, document.title, cleanPath);
     } catch {
       // ignore history restriction
     }
@@ -905,7 +980,10 @@ function handleInitialDeepLinks(): void {
 
 export async function bootstrapSyphraApp(): Promise<void> {
   applyAppTheme(getSavedTheme());
+  applyAppFontSize();
   applyChatBubbleThemeToDocument();
+  void loadAppConfig();
+  bindPwaInstallPromptListener();
 
   const mountTarget = document.getElementById('app');
   if (mountTarget) {
@@ -1000,6 +1078,12 @@ export async function bootstrapSyphraApp(): Promise<void> {
     });
 
     if (typeof window !== 'undefined') {
+      window.addEventListener('pagehide', () => {
+        pauseAllFeedVideos();
+      });
+      window.addEventListener('blur', () => {
+        pauseAllFeedVideos();
+      });
       window.addEventListener('pageshow', (ev) => {
         if ((ev as PageTransitionEvent).persisted) {
           resetAppToFreshHome();
@@ -1052,6 +1136,9 @@ export async function bootstrapSyphraApp(): Promise<void> {
     onOpenSecurityCenter: () => void openSecurityCenter(),
     onOpenSupport: openSupportPage,
     onOpenReport: () => openReportPage(),
+    onOpenCollections: () => openSavedCollectionsSubPage(),
+    onOpenMyGroups: () => openMyGroupsSheet(),
+    onShareApp: () => void shareSyphraApp(),
     onOpenInfoPage: openInfoPage,
     onRequireChatUnlock: async (onSuccess) => {
       const ok = await requireChatUnlock();
@@ -1176,6 +1263,7 @@ export async function bootstrapSyphraApp(): Promise<void> {
 
   onAuthStateChanged(auth, async (user) => {
     if (user) {
+      closeGuestPublicViewer();
       await checkUser(user);
     } else {
       appState.hasInitializedSucceeded = true;
@@ -1184,6 +1272,11 @@ export async function bootstrapSyphraApp(): Promise<void> {
       document.getElementById('screen-loading')?.classList.add('hidden');
       document.getElementById('screen-main')?.classList.add('hidden');
       document.getElementById('screen-welcome')?.classList.remove('hidden');
+
+      const guestRoute = resolveInitialShareRoute();
+      if (guestRoute && guestRoute.kind !== 'story') {
+        void openGuestPublicViewer(guestRoute);
+      }
     }
   });
 }

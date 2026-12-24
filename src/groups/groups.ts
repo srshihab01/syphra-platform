@@ -2,6 +2,7 @@ import { get, onValue, push, ref, remove, set, update } from 'firebase/database'
 import { appState, BRAND_FALLBACK_ICON } from '../app/state';
 import { closeBottomSheet, openBottomSheet } from '../components/bottomSheet';
 import { showToast } from '../components/toast';
+import { buildShareUrl } from '../utils/shareLinks';
 import { rtdb } from '../firebase/client';
 import { pushAppNotification } from '../notifications/notifications';
 import { extractModerationFrames, scheduleThreePassSafetyCheck } from '../moderation/safetyGuard';
@@ -153,6 +154,26 @@ export function closeGroupProfileModal(): void {
   const videosGrid = document.getElementById('gp-videos-grid');
   if (photosGrid) photosGrid.innerHTML = '';
   if (videosGrid) videosGrid.innerHTML = '';
+}
+
+export async function shareActiveGroupLink(): Promise<void> {
+  const groupId = appState.activeGroupId;
+  if (!groupId) return;
+  const url = buildShareUrl('group', groupId);
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(url);
+      showToast('Group link copied!', 'success');
+      return;
+    }
+    if (navigator.share) {
+      await navigator.share({ title: 'Join this group on Syphra', url });
+      return;
+    }
+    showToast(url, 'info');
+  } catch {
+    showToast('Unable to copy link automatically.', 'info');
+  }
 }
 
 export function openGroupProfile(groupId: string): void {

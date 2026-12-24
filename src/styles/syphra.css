@@ -1650,3 +1650,16 @@ html:not([data-bubble-theme="default"]) [data-bubble-theme-row="1"] {
 #chat-room[data-room-theme] .sy-chat-bubble-in [data-chat-bubble-mascot-slot] {
   display: none;
 }
+
+html.sy-font-sm {
+  font-size: 14.5px;
+}
+
+html.sy-font-md {
+  font-size: 16px;
+}
+
+html.sy-font-lg {
+  font-size: 17.5px;
+}
+

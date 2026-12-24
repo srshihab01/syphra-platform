@@ -62,7 +62,7 @@ function saveAutoCache(lang: string): void {
 
 function shouldQueueForAutoTranslate(text: string): boolean {
   if (!text || text.length < 2 || text.length > 160) return false;
-  if (currentLang === 'en' || currentLang === 'bn-BD' || currentLang === 'bn-IN') return false;
+  if (currentLang === 'en' || currentLang === 'bn-BD') return false;
   if (!/[A-Za-z]{2,}/.test(text)) return false;
   if (text.includes('@') || /^https?:\/\//i.test(text) || /^Syphra$/i.test(text)) return false;
   const cache = getAutoCache(currentLang);
@@ -83,7 +83,7 @@ function scheduleAutoFlush(): void {
 
 async function flushAutoTranslateQueue(): Promise<void> {
   const lang = currentLang;
-  if (lang === 'en' || lang === 'bn-BD' || lang === 'bn-IN') {
+  if (lang === 'en' || lang === 'bn-BD') {
     pendingQueue.clear();
     return;
   }

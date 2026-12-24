@@ -98,16 +98,54 @@ async function sendViaBrevo(opts: SyphraMailOptions): Promise<void> {
   }
 }
 
-async function sendViaSmtp(opts: SyphraMailOptions): Promise<void> {
-  const cfg = getSmtpConfig();
-  if (!cfg) throw new Error('SMTP mailer is not configured.');
+export function classifyMailError(err: unknown): { code: string; message: string } {
+  const e = err as { code?: string; responseCode?: number; message?: string } | null;
+  const msg = String(e?.message || '').toLowerCase();
+  const code = String(e?.code || '').toUpperCase();
+  const respCode = Number(e?.responseCode || 0);
+  if (code === 'EAUTH' || respCode === 534 || respCode === 535 || msg.includes('invalid login') || msg.includes('username and password')) {
+    return {
+      code: 'SMTP_AUTH_FAILED',
+      message: 'Gmail SMTP rejected the login. Use a 16-character Google App Password (with 2-Step Verification enabled).',
+    };
+  }
+  if (code === 'ETIMEDOUT' || code === 'ESOCKET' || msg.includes('timeout')) {
+    return {
+      code: 'SMTP_TIMEOUT',
+      message: 'Gmail SMTP connection timed out on the server. Consider adding Brevo API key as a fast HTTP mailer.',
+    };
+  }
+  if (code === 'ECONNECTION' || code === 'ECONNREFUSED' || code === 'ENOTFOUND' || code === 'EHOSTUNREACH') {
+    return {
+      code: 'SMTP_CONNECTION_FAILED',
+      message: 'Unable to reach the SMTP mail server. Check SMTP_HOST/SMTP_PORT or use Brevo API key.',
+    };
+  }
+  if (msg.includes('brevo api error')) {
+    return {
+      code: 'BREVO_API_ERROR',
+      message: 'Brevo email service rejected the request. Check BREVO_API_KEY and verified sender email.',
+    };
+  }
+  return {
+    code: 'MAIL_SEND_FAILED',
+    message: 'Email server could not send the verification code right now.',
+  };
+}
+
+async function sendViaSmtpWithPort(
+  cfg: NonNullable<ReturnType<typeof getSmtpConfig>>,
+  port: number,
+  opts: SyphraMailOptions,
+): Promise<void> {
   const transporter = nodemailer.createTransport({
     host: cfg.host,
-    port: cfg.port,
-    secure: cfg.port === 465,
-    connectionTimeout: 5000,
-    greetingTimeout: 5000,
-    socketTimeout: 7000,
+    port,
+    secure: port === 465,
+    requireTLS: port === 587,
+    connectionTimeout: 3500,
+    greetingTimeout: 3500,
+    socketTimeout: 5000,
     auth: {
       user: cfg.user,
       pass: cfg.pass,
@@ -120,6 +158,23 @@ async function sendViaSmtp(opts: SyphraMailOptions): Promise<void> {
     text: opts.text,
     html: opts.html,
   });
+}
+
+async function sendViaSmtp(opts: SyphraMailOptions): Promise<void> {
+  const cfg = getSmtpConfig();
+  if (!cfg) throw new Error('SMTP mailer is not configured.');
+  try {
+    await sendViaSmtpWithPort(cfg, cfg.port, opts);
+  } catch (err) {
+    const info = classifyMailError(err);
+    // If Gmail port 465 times out or refuses connection, try port 587 STARTTLS once automatically
+    if (cfg.port === 465 && (info.code === 'SMTP_TIMEOUT' || info.code === 'SMTP_CONNECTION_FAILED')) {
+      console.warn('[Syphra Mailer] SMTP port 465 failed, retrying port 587 STARTTLS...');
+      await sendViaSmtpWithPort(cfg, 587, opts);
+      return;
+    }
+    throw err;
+  }
 }
 
 /**

@@ -12,6 +12,7 @@ import {
 } from 'firebase/firestore';
 import { appState, BRAND_FALLBACK_ICON } from '../app/state';
 import { showToast } from '../components/toast';
+import { isNotifAlertsEnabled, isNotifSoundsEnabled } from '../utils/preferences';
 import { firestore, rtdb } from '../firebase/client';
 import { t } from '../i18n/i18n';
 import { apiFetch } from '../services/api';
@@ -264,6 +265,7 @@ export function initNotificationsListener(uid: string): void {
   localNotifications = readLocalNotifications(uid);
   remoteNotifications = [];
   rtdbNotifications = [];
+  rtdbNotificationsLoaded = false;
   syncNotificationsUI();
 
   // 1. Firestore listener without composite orderBy index requirement (sorted client-side via toEpochMs)
@@ -305,6 +307,8 @@ export function initNotificationsListener(uid: string): void {
             syncNotificationsUI();
             return;
           }
+          const prevUnreadIds = new Set(rtdbNotifications.filter((n) => !n.read).map((n) => n.id));
+          const hadInitialSnapshot = rtdbNotificationsLoaded;
           const raw = snap.val() as Record<string, Partial<NotificationRecord>>;
           rtdbNotifications = Object.entries(raw)
             .filter(([, val]) => Boolean(val && typeof val === 'object'))
@@ -321,6 +325,20 @@ export function initNotificationsListener(uid: string): void {
               read: Boolean(val.read),
               createdAt: toEpochMs(val.createdAt),
             }));
+          rtdbNotificationsLoaded = true;
+          if (hadInitialSnapshot) {
+            const newest = rtdbNotifications
+              .filter((n) => !n.read && !prevUnreadIds.has(n.id) && n.actorUid !== uid)
+              .sort((a, b) => toEpochMs(b.createdAt) - toEpochMs(a.createdAt))[0];
+            if (newest) {
+              if (isNotifAlertsEnabled()) {
+                showToast(`${newest.title}: ${newest.body}`.slice(0, 96), 'info', { durationMs: 3200 });
+              }
+              if (isNotifSoundsEnabled()) {
+                playSoftNotificationChime();
+              }
+            }
+          }
           syncNotificationsUI();
         },
         (err) => {
@@ -331,6 +349,31 @@ export function initNotificationsListener(uid: string): void {
     } catch {
       // ignore if RTDB unavailable
     }
+  }
+}
+
+let rtdbNotificationsLoaded = false;
+
+function playSoftNotificationChime(): void {
+  try {
+    if (typeof window === 'undefined') return;
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.value = 660;
+    gain.gain.value = 0.04;
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.14);
+    setTimeout(() => {
+      void ctx.close().catch(() => undefined);
+    }, 250);
+  } catch {
+    // ignore autoplay restriction
   }
 }
 

@@ -18,6 +18,7 @@ import { syncTelegramSettingsOverview } from '../settings/settings';
 import { apiFetch } from '../services/api';
 import type { SecurityEventRecord, UserProfile, UserSessionRecord } from '../types/models';
 import { createManagedAbortController, requireOnline, runLockedAction } from '../utils/network';
+import { startOtpResendTimer, stopOtpResendTimer } from '../utils/otpTimer';
 import {
   buildAvatarFallback,
   escapeHtml,
@@ -135,7 +136,9 @@ async function readUserSecurityNode(uid: string): Promise<Record<string, unknown
 
 let chatLockEnabledCache: boolean | null = null;
 let chatLockRecoveryEmailCache = '';
+let chatLockRecoveryEmailVerifiedCache = false;
 let twoFactorRecoveryEmailCache = '';
+let twoFactorRecoveryEmailVerifiedCache = false;
 let chatLockGateVerified = false;
 let twoFactorGateVerified = false;
 let activeRecoveryTarget: 'chatlock' | '2fa' = 'chatlock';
@@ -429,6 +432,13 @@ export async function refreshChatLockStatus(): Promise<boolean> {
     if (typeof res.recoveryEmail === 'string') {
       chatLockRecoveryEmailCache = res.recoveryEmail;
     }
+    const sec = uid ? await readUserSecurityNode(uid) : {};
+    if (typeof sec.chatLockRecoveryEmail === 'string' && !chatLockRecoveryEmailCache) {
+      chatLockRecoveryEmailCache = sec.chatLockRecoveryEmail;
+    }
+    chatLockRecoveryEmailVerifiedCache = Boolean(
+      chatLockRecoveryEmailCache && sec.chatLockRecoveryEmailVerified === true,
+    );
   } catch {
     if (uid) {
       const sec = await readUserSecurityNode(uid);
@@ -436,6 +446,9 @@ export async function refreshChatLockStatus(): Promise<boolean> {
       if (typeof sec.chatLockRecoveryEmail === 'string') {
         chatLockRecoveryEmailCache = sec.chatLockRecoveryEmail;
       }
+      chatLockRecoveryEmailVerifiedCache = Boolean(
+        chatLockRecoveryEmailCache && sec.chatLockRecoveryEmailVerified === true,
+      );
     } else {
       chatLockEnabledCache = readCachedChatLockEnabled(uid) ?? false;
     }
@@ -456,6 +469,13 @@ export async function refreshChatLockStatus(): Promise<boolean> {
   }
   syncSecurityCenterStatusPills();
   return chatLockEnabledCache;
+}
+
+export function isChatLockCurrentlyEnabled(): boolean {
+  if (chatLockEnabledCache !== null) return chatLockEnabledCache;
+  const uid = auth?.currentUser?.uid || appState.myData?.uid || '';
+  if (!uid) return false;
+  return Boolean(readCachedChatLockEnabled(uid));
 }
 
 const CHATLOCK_AUTOLOCK_KEY = 'syphra_chatlock_autolock_min';
@@ -500,11 +520,28 @@ function syncRecoveryEmailLabels(): void {
       ? maskEmailAddress(chatLockRecoveryEmailCache)
       : 'Not set';
   }
+  const clVerifyBtn = document.getElementById('btn-chatlock-verify-recovery');
+  const clVerifiedBadge = document.getElementById('chatlock-recovery-verified-badge');
+  if (clVerifyBtn) {
+    clVerifyBtn.classList.toggle('hidden', !chatLockRecoveryEmailCache || chatLockRecoveryEmailVerifiedCache);
+  }
+  if (clVerifiedBadge) {
+    clVerifiedBadge.classList.toggle('hidden', !chatLockRecoveryEmailCache || !chatLockRecoveryEmailVerifiedCache);
+  }
+
   const tfaLabel = document.getElementById('twofa-recovery-label');
   if (tfaLabel) {
     tfaLabel.textContent = twoFactorRecoveryEmailCache
       ? maskEmailAddress(twoFactorRecoveryEmailCache)
       : 'Not set';
+  }
+  const tfaVerifyBtn = document.getElementById('btn-twofa-verify-recovery');
+  const tfaVerifiedBadge = document.getElementById('twofa-recovery-verified-badge');
+  if (tfaVerifyBtn) {
+    tfaVerifyBtn.classList.toggle('hidden', !twoFactorRecoveryEmailCache || twoFactorRecoveryEmailVerifiedCache);
+  }
+  if (tfaVerifiedBadge) {
+    tfaVerifiedBadge.classList.toggle('hidden', !twoFactorRecoveryEmailCache || !twoFactorRecoveryEmailVerifiedCache);
   }
 }
 
@@ -1058,8 +1095,6 @@ export function show2FAForm(kind: 'setup' | 'change' = 'setup'): void {
     const el = document.getElementById(id) as HTMLInputElement | null;
     if (el) el.value = '';
   });
-  const recEl = document.getElementById('setup-2fa-recovery') as HTMLInputElement | null;
-  if (recEl) recEl.value = twoFactorRecoveryEmailCache || '';
   setPasswordInlineError('setup-2fa-error', null);
   const titleEl = document.getElementById('twofa-form-title');
   const saveBtn = document.getElementById('btn-save-2fa');
@@ -1109,6 +1144,15 @@ export async function open2FASetupModal(): Promise<void> {
       if (typeof res.recoveryEmail === 'string') {
         twoFactorRecoveryEmailCache = res.recoveryEmail;
       }
+      if (uid) {
+        const sec = await readUserSecurityNode(uid);
+        if (typeof sec.twoFactorRecoveryEmail === 'string' && !twoFactorRecoveryEmailCache) {
+          twoFactorRecoveryEmailCache = sec.twoFactorRecoveryEmail;
+        }
+        twoFactorRecoveryEmailVerifiedCache = Boolean(
+          twoFactorRecoveryEmailCache && sec.twoFactorRecoveryEmailVerified === true,
+        );
+      }
     } catch {
       if (uid) {
         const sec = await readUserSecurityNode(uid);
@@ -1118,6 +1162,9 @@ export async function open2FASetupModal(): Promise<void> {
         if (typeof sec.twoFactorRecoveryEmail === 'string') {
           twoFactorRecoveryEmailCache = sec.twoFactorRecoveryEmail;
         }
+        twoFactorRecoveryEmailVerifiedCache = Boolean(
+          twoFactorRecoveryEmailCache && sec.twoFactorRecoveryEmailVerified === true,
+        );
       }
     } finally {
       cleanup();
@@ -1167,7 +1214,6 @@ export async function save2FASettings(): Promise<void> {
   const curPass = (document.getElementById('setup-2fa-current-pass') as HTMLInputElement | null)?.value ?? '';
   const code = (document.getElementById('setup-2fa-new-pass') as HTMLInputElement | null)?.value ?? '';
   const conf = (document.getElementById('setup-2fa-conf-pass') as HTMLInputElement | null)?.value ?? '';
-  const rawRecovery = (document.getElementById('setup-2fa-recovery') as HTMLInputElement | null)?.value.trim() ?? '';
   setPasswordInlineError('setup-2fa-error', null);
 
   if (!twoFactorGateVerified && !curPass) {
@@ -1182,11 +1228,6 @@ export async function save2FASettings(): Promise<void> {
     setPasswordInlineError('setup-2fa-error', 'Passcodes do not match.');
     return;
   }
-  if (rawRecovery && !isValidEmailAddress(rawRecovery)) {
-    setPasswordInlineError('setup-2fa-error', 'Please enter a valid real recovery email address.');
-    return;
-  }
-  const cleanRecovery = rawRecovery ? rawRecovery.toLowerCase() : '';
 
   const user = auth.currentUser;
   if (!user || !user.email) {
@@ -1199,7 +1240,6 @@ export async function save2FASettings(): Promise<void> {
       appState.myData.twoFactorEnabled = true;
       appState.myData.two_factor_pass = null;
     }
-    if (cleanRecovery) twoFactorRecoveryEmailCache = cleanRecovery;
     syncTelegramSettingsOverview();
     syncSecurityCenterStatusPills();
     syncRecoveryEmailLabels();
@@ -1227,7 +1267,6 @@ export async function save2FASettings(): Promise<void> {
         body: JSON.stringify({
           action: 'enable',
           passcode: code,
-          ...(cleanRecovery ? { recoveryEmail: cleanRecovery } : {}),
         }),
       });
       markEnabled();
@@ -1238,7 +1277,6 @@ export async function save2FASettings(): Promise<void> {
           await update(ref(rtdb, `user_security/${user.uid}`), {
             twoFactorEnabled: true,
             twoFactorHash,
-            ...(cleanRecovery ? { twoFactorRecoveryEmail: cleanRecovery } : {}),
             twoFactorUpdatedAt: Date.now(),
           });
           await update(ref(rtdb, `users/${user.uid}`), {
@@ -1377,12 +1415,24 @@ export async function saveRecoveryEmailAction(): Promise<void> {
   const endpoint = target === '2fa' ? '/api/security-2fa' : '/api/security-chatlock';
   const fieldName = target === '2fa' ? 'twoFactorRecoveryEmail' : 'chatLockRecoveryEmail';
 
+  const verifiedField = target === '2fa' ? 'twoFactorRecoveryEmailVerified' : 'chatLockRecoveryEmailVerified';
+
   const onSaved = () => {
-    if (target === '2fa') twoFactorRecoveryEmailCache = cleanEmail;
-    else chatLockRecoveryEmailCache = cleanEmail;
+    if (target === '2fa') {
+      twoFactorRecoveryEmailCache = cleanEmail;
+      twoFactorRecoveryEmailVerifiedCache = false;
+    } else {
+      chatLockRecoveryEmailCache = cleanEmail;
+      chatLockRecoveryEmailVerifiedCache = false;
+    }
+    if (uid && rtdb) {
+      void update(ref(rtdb, `user_security/${uid}`), {
+        [verifiedField]: false,
+      }).catch(() => undefined);
+    }
     syncRecoveryEmailLabels();
     closeBottomSheet('sheet-recovery-email');
-    showToast('Recovery email saved!', 'success');
+    showToast('Recovery email added! Tap Verify to confirm with a 6-digit code.', 'success');
   };
 
   await runLockedAction(`security:recovery:${target}`, async () => {
@@ -1397,6 +1447,7 @@ export async function saveRecoveryEmailAction(): Promise<void> {
         try {
           await update(ref(rtdb, `user_security/${uid}`), {
             [fieldName]: cleanEmail,
+            [verifiedField]: false,
             updatedAt: Date.now(),
           });
           onSaved();
@@ -1416,6 +1467,7 @@ export async function saveRecoveryEmailAction(): Promise<void> {
 
 let pendingResetEmail = '';
 let pendingVerifyEmail = '';
+let pendingVerifyMode: 'account' | 'recovery-2fa' | 'recovery-chatlock' = 'account';
 let pendingVerifyOnSuccess: ((verifiedEmail: string) => void) | null = null;
 
 function setForgotPasswordStep(step: 1 | 2): void {
@@ -1447,6 +1499,7 @@ export function openForgotPasswordSheet(prefillEmail?: string): void {
   setPasswordInlineError('forgot-password-error', null);
   setPasswordInlineError('forgot-password-step2-error', null);
   setForgotPasswordStep(1);
+  stopOtpResendTimer('btn-resend-forgot-otp', 'Resend 6-digit code');
   openBottomSheet('sheet-forgot-password');
   setTimeout(() => input?.focus(), 60);
 }
@@ -1490,7 +1543,11 @@ export async function submitForgotPasswordEmail(): Promise<void> {
           );
           return;
         }
-        setPasswordInlineError('forgot-password-error', data.error || 'Unable to send reset code right now.');
+        const fallbackMsg =
+          !data.error && res.status
+            ? `Unable to send reset code (HTTP ${res.status}). Check /.netlify/functions/health for details.`
+            : 'Unable to send reset code right now.';
+        setPasswordInlineError('forgot-password-error', data.error || fallbackMsg);
         return;
       }
 
@@ -1498,6 +1555,7 @@ export async function submitForgotPasswordEmail(): Promise<void> {
       const targetLabel = document.getElementById('forgot-password-email-label');
       if (targetLabel) targetLabel.textContent = email;
       setForgotPasswordStep(2);
+      startOtpResendTimer('btn-resend-forgot-otp', 60, 'Resend 6-digit code');
       setTimeout(() => (document.getElementById('forgot-password-otp') as HTMLInputElement | null)?.focus(), 60);
       showToast('Password reset code sent! Check your inbox.', 'success');
     } catch (err) {
@@ -1572,17 +1630,28 @@ export async function submitForgotPasswordConfirmOtp(): Promise<void> {
   });
 }
 
-async function sendVerifyOtpRequest(email: string): Promise<{ ok: boolean; error?: string }> {
+async function sendVerifyOtpRequest(
+  email: string,
+  mode: 'account' | 'recovery-2fa' | 'recovery-chatlock' = 'account',
+): Promise<{ ok: boolean; error?: string }> {
   const user = auth.currentUser;
   if (!user) return { ok: false, error: 'Please sign in first.' };
   const token = await user.getIdToken();
+  const payload =
+    mode === 'account'
+      ? { action: 'send_verify_otp', email }
+      : {
+          action: 'send_recovery_otp',
+          target: mode === 'recovery-2fa' ? '2fa' : 'chatlock',
+          email,
+        };
   const res = await fetch('/.netlify/functions/auth-email-otp', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${token}`,
     },
-    body: JSON.stringify({ action: 'send_verify_otp', email }),
+    body: JSON.stringify(payload),
   });
   const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
   if (!res.ok || !data.ok) {
@@ -1591,9 +1660,15 @@ async function sendVerifyOtpRequest(email: string): Promise<{ ok: boolean; error
   return { ok: true };
 }
 
+function setVerifyOtpStatusText(htmlText: string): void {
+  const statusEl = document.getElementById('verify-email-otp-status');
+  if (statusEl) statusEl.innerHTML = htmlText;
+}
+
 export async function openVerifyEmailOtpSheet(
   rawEmail: string,
   onVerified?: (verifiedEmail: string) => void,
+  mode: 'account' | 'recovery-2fa' | 'recovery-chatlock' = 'account',
 ): Promise<boolean> {
   if (!requireOnline()) return false;
   const email = (rawEmail || '').trim().toLowerCase();
@@ -1603,39 +1678,83 @@ export async function openVerifyEmailOtpSheet(
   }
 
   pendingVerifyEmail = email;
+  pendingVerifyMode = mode;
   pendingVerifyOnSuccess = onVerified || null;
 
-  const targetEl = document.getElementById('verify-email-otp-target');
+  const titleEl = document.getElementById('verify-email-otp-title');
   const codeInput = document.getElementById('verify-email-otp-code') as HTMLInputElement | null;
-  if (targetEl) targetEl.textContent = email;
+  if (titleEl) {
+    titleEl.textContent =
+      mode === 'recovery-2fa'
+        ? 'Verify 2FA Recovery Email'
+        : mode === 'recovery-chatlock'
+          ? 'Verify Recovery Email'
+          : 'Verify Email';
+  }
   if (codeInput) codeInput.value = '';
   setPasswordInlineError('verify-email-otp-error', null);
+  setVerifyOtpStatusText(
+    `Sending a 6-digit verification code to <strong data-i18n-skip class="text-[var(--sy-text)]">${escapeHtml(email)}</strong>...`,
+  );
+
+  // Open the bottom sheet immediately so the user sees the 6-digit code sending state right away
+  openBottomSheet('sheet-verify-email-otp');
+  setTimeout(() => codeInput?.focus(), 80);
 
   try {
-    const result = await sendVerifyOtpRequest(email);
+    const result = await sendVerifyOtpRequest(email, mode);
     if (!result.ok) {
-      showToast(result.error || 'Unable to send verification code.', 'error');
+      setVerifyOtpStatusText(
+        `Enter the 6-digit verification code for <strong data-i18n-skip class="text-[var(--sy-text)]">${escapeHtml(email)}</strong>.`,
+      );
+      setPasswordInlineError('verify-email-otp-error', result.error || 'Unable to send verification code.');
       return false;
     }
-    openBottomSheet('sheet-verify-email-otp');
-    setTimeout(() => codeInput?.focus(), 60);
-    showToast('Verification code sent! Check your inbox.', 'success');
+    setVerifyOtpStatusText(
+      `A 6-digit verification code has been sent to <strong data-i18n-skip class="text-[var(--sy-text)]">${escapeHtml(email)}</strong>. Enter it below.`,
+    );
+    startOtpResendTimer('btn-resend-verify-otp', 60, 'Resend 6-digit code');
+    showToast('6-digit verification code sent! Check your inbox.', 'success');
     return true;
   } catch (err) {
-    showToast(formatFriendlyError(err, 'Unable to send verification code.'), 'error');
+    setPasswordInlineError('verify-email-otp-error', formatFriendlyError(err, 'Unable to send verification code.'));
     return false;
   }
+}
+
+export async function verifyRecoveryEmail(target: '2fa' | 'chatlock'): Promise<void> {
+  const email = target === '2fa' ? twoFactorRecoveryEmailCache : chatLockRecoveryEmailCache;
+  if (!email) {
+    openRecoveryEmailSheet(target);
+    return;
+  }
+  await openVerifyEmailOtpSheet(
+    email,
+    () => {
+      if (target === '2fa') twoFactorRecoveryEmailVerifiedCache = true;
+      else chatLockRecoveryEmailVerifiedCache = true;
+      syncRecoveryEmailLabels();
+    },
+    target === '2fa' ? 'recovery-2fa' : 'recovery-chatlock',
+  );
 }
 
 export async function resendVerifyEmailOtp(): Promise<void> {
   if (!pendingVerifyEmail) return;
   setPasswordInlineError('verify-email-otp-error', null);
+  setVerifyOtpStatusText(
+    `Sending a new 6-digit verification code to <strong data-i18n-skip class="text-[var(--sy-text)]">${escapeHtml(pendingVerifyEmail)}</strong>...`,
+  );
   try {
-    const res = await sendVerifyOtpRequest(pendingVerifyEmail);
+    const res = await sendVerifyOtpRequest(pendingVerifyEmail, pendingVerifyMode);
     if (!res.ok) {
       setPasswordInlineError('verify-email-otp-error', res.error || 'Unable to resend code.');
       return;
     }
+    setVerifyOtpStatusText(
+      `A new 6-digit verification code has been sent to <strong data-i18n-skip class="text-[var(--sy-text)]">${escapeHtml(pendingVerifyEmail)}</strong>.`,
+    );
+    startOtpResendTimer('btn-resend-verify-otp', 60, 'Resend 6-digit code');
     showToast('Verification code sent! Check your inbox.', 'success');
   } catch (err) {
     setPasswordInlineError('verify-email-otp-error', formatFriendlyError(err, 'Unable to resend code.'));
@@ -1658,17 +1777,26 @@ export async function submitVerifyEmailOtp(): Promise<void> {
   await runLockedAction('auth:verify-email-otp', async () => {
     try {
       const token = await user.getIdToken();
+      const payload =
+        pendingVerifyMode === 'account'
+          ? {
+              action: 'confirm_verify_otp',
+              email: pendingVerifyEmail,
+              code,
+            }
+          : {
+              action: 'confirm_recovery_otp',
+              target: pendingVerifyMode === 'recovery-2fa' ? '2fa' : 'chatlock',
+              email: pendingVerifyEmail,
+              code,
+            };
       const res = await fetch('/.netlify/functions/auth-email-otp', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({
-          action: 'confirm_verify_otp',
-          email: pendingVerifyEmail,
-          code,
-        }),
+        body: JSON.stringify(payload),
       });
       const data = (await res.json().catch(() => ({}))) as { ok?: boolean; email?: string; error?: string };
       if (!res.ok || !data.ok) {
@@ -1677,15 +1805,34 @@ export async function submitVerifyEmailOtp(): Promise<void> {
       }
 
       const verifiedEmail = data.email || pendingVerifyEmail;
-      if (appState.myData) {
+      if (pendingVerifyMode === 'account' && appState.myData) {
         appState.myData.email = verifiedEmail;
+        appState.myData.verifiedEmail = verifiedEmail;
+        appState.myData.emailVerified = true;
+        await user.getIdToken(true).catch(() => {});
       }
-      await user.getIdToken(true).catch(() => {});
+      if (pendingVerifyMode === 'recovery-2fa') {
+        twoFactorRecoveryEmailCache = verifiedEmail;
+        twoFactorRecoveryEmailVerifiedCache = true;
+        syncRecoveryEmailLabels();
+      }
+      if (pendingVerifyMode === 'recovery-chatlock') {
+        chatLockRecoveryEmailCache = verifiedEmail;
+        chatLockRecoveryEmailVerifiedCache = true;
+        syncRecoveryEmailLabels();
+      }
+      const modeWas = pendingVerifyMode;
       const cb = pendingVerifyOnSuccess;
       pendingVerifyEmail = '';
+      pendingVerifyMode = 'account';
       pendingVerifyOnSuccess = null;
       closeBottomSheet('sheet-verify-email-otp');
-      showToast('Email verified and linked to your account!', 'success');
+      showToast(
+        modeWas === 'account'
+          ? 'Email verified and linked to your account!'
+          : 'Recovery email verified successfully!',
+        'success',
+      );
       cb?.(verifiedEmail);
     } catch (err) {
       setPasswordInlineError('verify-email-otp-error', formatFriendlyError(err, 'Verification failed.'));
@@ -1718,12 +1865,15 @@ export async function removeVerifiedAccountEmail(): Promise<boolean> {
       return false;
     }
     const phoneDigits = (appState.myData?.phone || '').replace(/\D/g, '');
-    if (appState.myData && phoneDigits) {
-      appState.myData.email = `user_${phoneDigits}@nexagen.com`;
+    if (appState.myData) {
+      if (phoneDigits) appState.myData.email = `user_${phoneDigits}@nexagen.com`;
+      appState.myData.emailVerified = false;
+      appState.myData.verifiedEmail = '';
     }
-    const input = document.getElementById('edit-email-input') as HTMLInputElement | null;
+    const input = document.getElementById('account-email-input') as HTMLInputElement | null;
     if (input) input.value = '';
-    document.getElementById('btn-remove-verified-email')?.classList.add('hidden');
+    document.getElementById('btn-account-email-remove')?.classList.add('hidden');
+    syncTelegramSettingsOverview();
     await user.getIdToken(true).catch(() => {});
     showToast('Email removed and freed for reuse.', 'success');
     return true;

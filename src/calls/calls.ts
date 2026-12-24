@@ -6,6 +6,7 @@ import { getSortedChatRoomId, stopAllVoiceNotePlayback } from '../chat/chat';
 import { pauseAllFeedVideos } from '../posts/posts';
 import type { CallRecord } from '../types/models';
 import { onNetworkOffline, requireOnline, runLockedAction } from '../utils/network';
+import { isNotifSoundsEnabled } from '../utils/preferences';
 import { buildAvatarFallback, sanitizeUrl } from '../utils/sanitize';
 
 const RTC_CONFIG: RTCConfiguration = {
@@ -213,6 +214,7 @@ export function scheduleCallControlsAutoHide(): void {
 
 function startRingtone(): void {
   stopRingtone();
+  if (!isNotifSoundsEnabled()) return;
   try {
     const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;

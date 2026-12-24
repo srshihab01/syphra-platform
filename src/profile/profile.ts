@@ -2,6 +2,7 @@ import { get, onValue, push, ref, remove, set, update } from 'firebase/database'
 import { appState, BRAND_FALLBACK_ICON } from '../app/state';
 import { closeBottomSheet, openBottomSheet, registerSheetCloseHandler } from '../components/bottomSheet';
 import { showToast } from '../components/toast';
+import { buildShareUrl } from '../utils/shareLinks';
 import { rtdb } from '../firebase/client';
 import { extractModerationFrames, scheduleThreePassSafetyCheck } from '../moderation/safetyGuard';
 import { syncDrawerProfileCard, switchTab } from '../navigation/navigation';
@@ -11,6 +12,7 @@ import { openReportPage } from '../pages/subpages';
 import { openFullscreenVideoPreview, openPhotoGalleryPreview } from '../chat/chat';
 import {
   appendFeedCards,
+  canAutoplayInContext,
   canViewerAccessPostVisibility,
   fetchActiveContactUidSet,
   getCachedUserProfile,
@@ -24,7 +26,9 @@ import {
   type EnrichedFeedPost,
 } from '../posts/posts';
 import { deriveVideoThumbnailUrl, openReelFromHomeShelf } from '../reels/reels';
-import { openVerifyEmailOtpSheet, removeVerifiedAccountEmail } from '../security/security';
+import { openVerifyEmailOtpSheet } from '../security/security';
+import { auth } from '../firebase/client';
+import { startOtpResendTimer, stopOtpResendTimer } from '../utils/otpTimer';
 import { syncTelegramSettingsOverview } from '../settings/settings';
 import { hydrateProfileStoryRing } from '../stories/stories';
 import { applyStoryRingToElement } from '../stories/storyRing';
@@ -95,11 +99,25 @@ export function loadMyProfile(): void {
         : `${user.phone}${phoneVis === 'contacts' ? ' (Contacts)' : ''}`;
   }
   if (emailEl) {
-    emailEl.textContent = !user.email
+    const publicEmail = getPublicEmail(user.email);
+    const isVerifiedEmail = Boolean(
+      publicEmail &&
+        user.emailVerified &&
+        (!user.verifiedEmail || user.verifiedEmail.trim().toLowerCase() === publicEmail.toLowerCase()),
+    );
+    emailEl.textContent = !publicEmail
       ? 'Not set'
       : emailVis === 'private'
         ? 'Hidden'
-        : `${user.email}${emailVis === 'contacts' ? ' (Contacts)' : ''}`;
+        : `${publicEmail}${emailVis === 'contacts' ? ' (Contacts)' : ''}`;
+    const verifyBtn = document.getElementById('btn-prof-verify-email');
+    const verifiedBadge = document.getElementById('prof-email-verified-badge');
+    if (verifyBtn) {
+      verifyBtn.classList.toggle('hidden', !publicEmail || isVerifiedEmail);
+    }
+    if (verifiedBadge) {
+      verifiedBadge.classList.toggle('hidden', !publicEmail || !isVerifiedEmail);
+    }
   }
   if (imgEl) imgEl.src = safePfp;
   applyStoryRingToElement(document.getElementById('prof-img-ring'), user.uid, 'profile');
@@ -259,7 +277,7 @@ function observeProfileFeedVideos(container: HTMLElement): void {
       (entries) => {
         entries.forEach((entry) => {
           const video = entry.target as HTMLVideoElement;
-          if (entry.isIntersecting && entry.intersectionRatio >= 0.6) {
+          if (entry.isIntersecting && entry.intersectionRatio >= 0.6 && canAutoplayInContext('profile')) {
             void video.play().catch(() => undefined);
           } else {
             video.pause();
@@ -579,6 +597,38 @@ export function openMyUserProfile(): void {
   void switchTab('profile');
 }
 
+async function copyProfileShareUrl(handleOrUid: string, label: string): Promise<void> {
+  const url = buildShareUrl('profile', handleOrUid);
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(url);
+      showToast(`${label} link copied!`, 'success');
+      return;
+    }
+    if (navigator.share) {
+      await navigator.share({ title: `${label} on Syphra`, url });
+      return;
+    }
+    showToast(url, 'info');
+  } catch {
+    showToast('Unable to copy link automatically.', 'info');
+  }
+}
+
+export async function shareMyProfileLink(): Promise<void> {
+  const user = appState.myData;
+  if (!user) return;
+  await copyProfileShareUrl(user.username || user.uid, 'Profile');
+}
+
+export async function shareViewedProfileLink(): Promise<void> {
+  const user = appState.viewingProfileUserObj;
+  const uid = appState.viewingProfileUid;
+  const handle = user?.username || uid;
+  if (!handle) return;
+  await copyProfileShareUrl(handle, user?.name || 'Profile');
+}
+
 export function closeUserProfileModal(): void {
   profileViewToken += 1;
   document.getElementById('modal-user-profile')?.classList.add('hidden');
@@ -691,11 +741,43 @@ export async function viewUserProfile(targetUid: string): Promise<void> {
 
   if (token !== profileViewToken) return;
 
+  const buttonsEl = document.getElementById('up-buttons-container');
+  const tabsBarEl = document.getElementById('up-tabs-bar');
+  const notFoundEl = document.getElementById('up-not-found-state');
+  const allSecEl = document.getElementById('up-all-section');
+  const photosSecEl = document.getElementById('up-photos-section');
+  const reelsSecEl = document.getElementById('up-reels-section');
+  const videosSecEl = document.getElementById('up-videos-section');
+  const detailsSecEl = document.getElementById('up-details-section');
+
   if (!userObj) {
-    showToast('User profile not found.', 'error');
-    closeUserProfileModal();
+    appState.usersCache.invalidate(targetUid);
+    if (nameEl) {
+      nameEl.classList.add('inline-flex', 'items-center', 'min-w-0', 'max-w-full');
+      nameEl.innerHTML = `<span class="truncate leading-tight">Account Not Found</span>`;
+    }
+    if (userEl) userEl.textContent = '';
+    if (bioEl) bioEl.textContent = '';
+    if (imgEl) imgEl.src = buildAvatarFallback('?');
+    applyCoverPhotoLayout('up', '');
+    applyStoryRingToElement(document.getElementById('up-img-ring'), '', 'profile');
+    if (followingCountEl) followingCountEl.textContent = '0';
+    if (followersCountEl) followersCountEl.textContent = '0';
+    if (postsCountEl) postsCountEl.textContent = '0';
+    buttonsEl?.classList.add('hidden');
+    tabsBarEl?.classList.add('hidden');
+    allSecEl?.classList.add('hidden');
+    photosSecEl?.classList.add('hidden');
+    reelsSecEl?.classList.add('hidden');
+    videosSecEl?.classList.add('hidden');
+    detailsSecEl?.classList.add('hidden');
+    notFoundEl?.classList.remove('hidden');
     return;
   }
+
+  buttonsEl?.classList.remove('hidden');
+  tabsBarEl?.classList.remove('hidden');
+  notFoundEl?.classList.add('hidden');
 
   appState.viewingProfileUserObj = userObj;
 
@@ -822,12 +904,8 @@ export function openEditInfoModal(): void {
   (document.getElementById('edit-username-input') as HTMLInputElement).value = user.username || '';
   (document.getElementById('edit-bio-input') as HTMLTextAreaElement).value = user.bio || '';
   (document.getElementById('edit-phone-input') as HTMLInputElement).value = user.phone || '';
-  const publicEmail = getPublicEmail(user.email);
-  (document.getElementById('edit-email-input') as HTMLInputElement).value = publicEmail;
-  document.getElementById('btn-remove-verified-email')?.classList.toggle('hidden', !publicEmail);
   document.getElementById('edit-username-error')?.classList.add('hidden');
   document.getElementById('edit-phone-error')?.classList.add('hidden');
-  document.getElementById('edit-email-error')?.classList.add('hidden');
   openBottomSheet('sheet-edit-info');
 }
 
@@ -841,27 +919,16 @@ export async function saveEditedInfo(): Promise<void> {
   const bio = (document.getElementById('edit-bio-input') as HTMLTextAreaElement).value.trim();
   const rawPhone = (document.getElementById('edit-phone-input') as HTMLInputElement).value.trim();
   const normalizedPhone = rawPhone ? rawPhone.replace(/[\s\-()]/g, '') : '';
-  const email = (document.getElementById('edit-email-input') as HTMLInputElement).value.trim().toLowerCase();
 
   const uErr = document.getElementById('edit-username-error');
   const pErr = document.getElementById('edit-phone-error');
-  const eErr = document.getElementById('edit-email-error');
   uErr?.classList.add('hidden');
   pErr?.classList.add('hidden');
-  eErr?.classList.add('hidden');
 
   if (!name || !username || !/^[a-z0-9_]{3,24}$/.test(username)) {
     if (uErr) {
       uErr.textContent = 'Username must be 3-24 characters (letters, numbers, underscores).';
       uErr.classList.remove('hidden');
-    }
-    return;
-  }
-
-  if (email && !isValidEmailAddress(email)) {
-    if (eErr) {
-      eErr.textContent = 'Please enter a valid real email address (e.g. name@gmail.com).';
-      eErr.classList.remove('hidden');
     }
     return;
   }
@@ -922,18 +989,6 @@ export async function saveEditedInfo(): Promise<void> {
     nextPhone = normalizedPhone;
   }
 
-  const publicCurrentEmail = getPublicEmail(user.email);
-  const emailChangedToNew = Boolean(email && email !== publicCurrentEmail);
-  const emailCleared = Boolean(!email && publicCurrentEmail);
-
-  if (emailCleared && !(nextPhone || '').replace(/\D/g, '')) {
-    if (eErr) {
-      eErr.textContent = 'Please link a phone number before removing your login email.';
-      eErr.classList.remove('hidden');
-    }
-    return;
-  }
-
   try {
     await update(ref(rtdb), updates);
   } catch (err) {
@@ -948,41 +1003,505 @@ export async function saveEditedInfo(): Promise<void> {
   user.phone = nextPhone;
   writeMeCache(user);
 
-  if (emailCleared) {
-    const removed = await removeVerifiedAccountEmail();
-    if (!removed) {
-      if (eErr) {
-        eErr.textContent = 'Profile saved, but could not remove email right now.';
-        eErr.classList.remove('hidden');
-      }
-      return;
-    }
-    syncDrawerProfileCard();
-    loadMyProfile();
-    syncTelegramSettingsOverview();
-    void syncAuthorIdentityToOwnPosts(user);
-    closeBottomSheet('sheet-edit-info');
-    return;
-  }
-
   syncDrawerProfileCard();
   loadMyProfile();
   syncTelegramSettingsOverview();
   void syncAuthorIdentityToOwnPosts(user);
   closeBottomSheet('sheet-edit-info');
+  showToast('Profile info updated!', 'success');
+}
 
-  if (emailChangedToNew) {
-    showToast('Profile saved. Verify your new email with the 6-digit code.', 'info');
-    void openVerifyEmailOtpSheet(email, (verifiedEmail) => {
-      user.email = verifiedEmail;
-      writeMeCache(user);
-      loadMyProfile();
-      syncTelegramSettingsOverview();
+// =========================================================================
+// TELEGRAM-STYLE 1-BY-1 ACCOUNT FIELD SHEETS
+// =========================================================================
+
+let usernameCheckTimer: ReturnType<typeof setTimeout> | null = null;
+let usernameCheckSeq = 0;
+let lastUsernameCheckState: 'idle' | 'checking' | 'available' | 'same' | 'taken' | 'invalid' = 'idle';
+
+function setUsernameLiveStatus(
+  text: string,
+  tone: 'muted' | 'green' | 'red' | 'amber',
+): void {
+  const el = document.getElementById('single-username-status');
+  if (!el) return;
+  el.textContent = text;
+  el.className =
+    tone === 'green'
+      ? 'text-[11px] font-bold mt-2 min-h-[16px] text-emerald-500'
+      : tone === 'red'
+        ? 'text-[11px] font-bold mt-2 min-h-[16px] text-rose-500'
+        : tone === 'amber'
+          ? 'text-[11px] font-bold mt-2 min-h-[16px] text-amber-500'
+          : 'text-[11px] font-bold mt-2 min-h-[16px] text-[var(--sy-text-muted)]';
+}
+
+export function checkUsernameAvailabilityLive(rawValue: string): void {
+  const user = appState.myData;
+  if (!user) return;
+  const clean = rawValue.trim().replace(/^@+/, '').toLowerCase();
+  if (usernameCheckTimer) {
+    clearTimeout(usernameCheckTimer);
+    usernameCheckTimer = null;
+  }
+
+  if (!clean) {
+    lastUsernameCheckState = 'invalid';
+    setUsernameLiveStatus('Enter a username (3–24 characters).', 'muted');
+    return;
+  }
+  if (!/^[a-z0-9_]{3,24}$/.test(clean)) {
+    lastUsernameCheckState = 'invalid';
+    setUsernameLiveStatus('Use 3–24 lowercase letters, numbers, or underscores.', 'red');
+    return;
+  }
+  if (clean === (user.username || '').toLowerCase()) {
+    lastUsernameCheckState = 'same';
+    setUsernameLiveStatus('This is your current username.', 'muted');
+    return;
+  }
+
+  const seq = ++usernameCheckSeq;
+  lastUsernameCheckState = 'checking';
+  setUsernameLiveStatus('Checking availability...', 'amber');
+
+  usernameCheckTimer = setTimeout(async () => {
+    try {
+      const snap = await get(ref(rtdb, `username_index/${clean}`));
+      if (seq !== usernameCheckSeq) return;
+      if (snap.exists() && snap.val() !== user.uid) {
+        lastUsernameCheckState = 'taken';
+        setUsernameLiveStatus(`@${clean} is already taken.`, 'red');
+      } else {
+        lastUsernameCheckState = 'available';
+        setUsernameLiveStatus(`@${clean} is available!`, 'green');
+      }
+    } catch {
+      if (seq !== usernameCheckSeq) return;
+      lastUsernameCheckState = 'idle';
+      setUsernameLiveStatus('Could not check right now. Tap Save to verify.', 'muted');
+    }
+  }, 320);
+}
+
+export function openAccountFieldSheet(field: 'name' | 'username' | 'bio' | 'phone'): void {
+  const user = appState.myData;
+  if (!user) return;
+  if (field === 'name') {
+    const input = document.getElementById('single-name-input') as HTMLInputElement | null;
+    if (input) input.value = user.name || '';
+    document.getElementById('single-name-error')?.classList.add('hidden');
+    openBottomSheet('sheet-edit-name');
+    setTimeout(() => input?.focus(), 60);
+    return;
+  }
+  if (field === 'username') {
+    const input = document.getElementById('single-username-input') as HTMLInputElement | null;
+    if (input) input.value = user.username || '';
+    lastUsernameCheckState = 'same';
+    setUsernameLiveStatus('This is your current username.', 'muted');
+    openBottomSheet('sheet-edit-username');
+    setTimeout(() => input?.focus(), 60);
+    return;
+  }
+  if (field === 'bio') {
+    const input = document.getElementById('single-bio-input') as HTMLTextAreaElement | null;
+    if (input) input.value = user.bio || '';
+    document.getElementById('single-bio-error')?.classList.add('hidden');
+    openBottomSheet('sheet-edit-bio');
+    setTimeout(() => input?.focus(), 60);
+    return;
+  }
+  const input = document.getElementById('single-phone-input') as HTMLInputElement | null;
+  if (input) input.value = user.phone || '';
+  document.getElementById('single-phone-error')?.classList.add('hidden');
+  openBottomSheet('sheet-edit-phone');
+  setTimeout(() => input?.focus(), 60);
+}
+
+export async function saveAccountSingleField(field: 'name' | 'username' | 'bio' | 'phone'): Promise<void> {
+  const user = appState.myData;
+  if (!user || !requireOnline()) return;
+
+  const setErr = (id: string, msg: string | null) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    if (msg) {
+      el.textContent = msg;
+      el.classList.remove('hidden');
+    } else {
+      el.textContent = '';
+      el.classList.add('hidden');
+    }
+  };
+
+  if (field === 'name') {
+    const name = ((document.getElementById('single-name-input') as HTMLInputElement | null)?.value || '').trim();
+    setErr('single-name-error', null);
+    if (!name) {
+      setErr('single-name-error', 'Name cannot be empty.');
+      return;
+    }
+    await runLockedAction('account:edit-name', async () => {
+      try {
+        await update(ref(rtdb, `users/${user.uid}`), { name });
+        user.name = name;
+        writeMeCache(user);
+        syncDrawerProfileCard();
+        loadMyProfile();
+        syncTelegramSettingsOverview();
+        void syncAuthorIdentityToOwnPosts(user);
+        closeBottomSheet('sheet-edit-name');
+        showToast('Name updated!', 'success');
+      } catch {
+        setErr('single-name-error', 'Unable to update name right now.');
+      }
     });
     return;
   }
 
-  showToast('Profile info updated!', 'success');
+  if (field === 'bio') {
+    const bio = ((document.getElementById('single-bio-input') as HTMLTextAreaElement | null)?.value || '').trim();
+    setErr('single-bio-error', null);
+    await runLockedAction('account:edit-bio', async () => {
+      try {
+        await update(ref(rtdb, `users/${user.uid}`), { bio });
+        user.bio = bio;
+        writeMeCache(user);
+        loadMyProfile();
+        syncTelegramSettingsOverview();
+        closeBottomSheet('sheet-edit-bio');
+        showToast('Bio updated!', 'success');
+      } catch {
+        setErr('single-bio-error', 'Unable to update bio right now.');
+      }
+    });
+    return;
+  }
+
+  if (field === 'username') {
+    const raw = (document.getElementById('single-username-input') as HTMLInputElement | null)?.value || '';
+    const username = raw.trim().replace(/^@+/, '').toLowerCase();
+    if (!/^[a-z0-9_]{3,24}$/.test(username)) {
+      setUsernameLiveStatus('Use 3–24 lowercase letters, numbers, or underscores.', 'red');
+      return;
+    }
+    if (username === (user.username || '').toLowerCase()) {
+      closeBottomSheet('sheet-edit-username');
+      return;
+    }
+    if (lastUsernameCheckState === 'taken') {
+      setUsernameLiveStatus(`@${username} is already taken.`, 'red');
+      return;
+    }
+    const now = Date.now();
+    const cooldownMs = 14 * 24 * 60 * 60 * 1000;
+    if (user.usernameChangedAt && now - user.usernameChangedAt < cooldownMs) {
+      setUsernameLiveStatus('Username can only be changed once every 14 days.', 'red');
+      return;
+    }
+    await runLockedAction('account:edit-username', async () => {
+      try {
+        const existing = await get(ref(rtdb, `username_index/${username}`));
+        if (existing.exists() && existing.val() !== user.uid) {
+          lastUsernameCheckState = 'taken';
+          setUsernameLiveStatus(`@${username} is already taken.`, 'red');
+          return;
+        }
+        const updates: Record<string, unknown> = {
+          [`username_index/${username}`]: user.uid,
+          [`users/${user.uid}/username`]: username,
+          [`users/${user.uid}/usernameChangedAt`]: now,
+        };
+        if (user.username) updates[`username_index/${user.username}`] = null;
+        await update(ref(rtdb), updates);
+        user.username = username;
+        user.usernameChangedAt = now;
+        writeMeCache(user);
+        syncDrawerProfileCard();
+        loadMyProfile();
+        syncTelegramSettingsOverview();
+        void syncAuthorIdentityToOwnPosts(user);
+        closeBottomSheet('sheet-edit-username');
+        showToast('Username updated!', 'success');
+      } catch {
+        setUsernameLiveStatus('Unable to update username right now.', 'red');
+      }
+    });
+    return;
+  }
+
+  // phone
+  const rawPhone = ((document.getElementById('single-phone-input') as HTMLInputElement | null)?.value || '').trim();
+  const normalizedPhone = rawPhone ? rawPhone.replace(/[\s\-()]/g, '') : '';
+  setErr('single-phone-error', null);
+  if (!normalizedPhone || !/^\+[1-9]\d{6,14}$/.test(normalizedPhone)) {
+    setErr('single-phone-error', 'Enter a valid phone number with country code (e.g. +8801712345678).');
+    return;
+  }
+  if (normalizedPhone === (user.phone || '')) {
+    closeBottomSheet('sheet-edit-phone');
+    return;
+  }
+  await runLockedAction('account:edit-phone', async () => {
+    try {
+      const existingPhone = await get(ref(rtdb, `phone_index/${normalizedPhone}`));
+      if (existingPhone.exists() && existingPhone.val() !== user.uid) {
+        setErr('single-phone-error', 'This phone number is already linked to another account.');
+        return;
+      }
+      const updates: Record<string, unknown> = {
+        [`phone_index/${normalizedPhone}`]: user.uid,
+        [`users/${user.uid}/phone`]: normalizedPhone,
+        [`users/${user.uid}/phoneChangedAt`]: Date.now(),
+      };
+      if (user.phone) updates[`phone_index/${user.phone}`] = null;
+      await update(ref(rtdb), updates);
+      user.phone = normalizedPhone;
+      writeMeCache(user);
+      loadMyProfile();
+      syncTelegramSettingsOverview();
+      closeBottomSheet('sheet-edit-phone');
+      showToast('Phone number updated!', 'success');
+    } catch {
+      setErr('single-phone-error', 'Unable to update phone number right now.');
+    }
+  });
+}
+
+// =========================================================================
+// 2-STEP ACCOUNT EMAIL + VERIFICATION OTP SHEET (Settings → Account → Email)
+// =========================================================================
+
+let pendingAccountEmailInput = '';
+
+function setAccountEmailSheetStep(step: 1 | 2): void {
+  document.getElementById('account-email-step-1')?.classList.toggle('hidden', step !== 1);
+  document.getElementById('account-email-step-2')?.classList.toggle('hidden', step !== 2);
+}
+
+export function backToAccountEmailStep1(): void {
+  setAccountEmailSheetStep(1);
+  stopOtpResendTimer('btn-resend-account-email-otp', 'Resend 6-digit code');
+  document.getElementById('account-email-step2-error')?.classList.add('hidden');
+}
+
+export function openAccountEmailSheet(): void {
+  const user = appState.myData;
+  if (!user) return;
+  const current = getPublicEmail(user.email);
+  const input = document.getElementById('account-email-input') as HTMLInputElement | null;
+  const otpInput = document.getElementById('account-email-otp-input') as HTMLInputElement | null;
+  if (input) input.value = current;
+  if (otpInput) otpInput.value = '';
+  document.getElementById('btn-account-email-remove')?.classList.toggle('hidden', !current);
+  document.getElementById('account-email-step1-error')?.classList.add('hidden');
+  document.getElementById('account-email-step2-error')?.classList.add('hidden');
+  stopOtpResendTimer('btn-resend-account-email-otp', 'Resend 6-digit code');
+  pendingAccountEmailInput = current;
+  setAccountEmailSheetStep(1);
+  openBottomSheet('sheet-account-email-verify');
+  setTimeout(() => input?.focus(), 60);
+}
+
+async function sendAccountEmailOtpRequest(email: string): Promise<{ ok: boolean; error?: string }> {
+  const currentUser = auth?.currentUser;
+  if (!currentUser) return { ok: false, error: 'Please sign in again.' };
+  const token = await currentUser.getIdToken();
+  const res = await fetch('/.netlify/functions/auth-email-otp', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ action: 'send_verify_otp', email }),
+  });
+  const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+  if (!res.ok || !data.ok) {
+    return { ok: false, error: data.error || 'Unable to send verification code.' };
+  }
+  return { ok: true };
+}
+
+export async function submitAccountEmailStep1(): Promise<void> {
+  const user = appState.myData;
+  if (!user || !requireOnline()) return;
+  const input = document.getElementById('account-email-input') as HTMLInputElement | null;
+  const errEl = document.getElementById('account-email-step1-error');
+  const nextBtn = document.getElementById('btn-account-email-next') as HTMLButtonElement | null;
+  const email = (input?.value || '').trim().toLowerCase();
+
+  const showErr = (msg: string | null) => {
+    if (!errEl) return;
+    if (msg) {
+      errEl.textContent = msg;
+      errEl.classList.remove('hidden');
+    } else {
+      errEl.textContent = '';
+      errEl.classList.add('hidden');
+    }
+  };
+  showErr(null);
+
+  if (!email || !isValidEmailAddress(email)) {
+    showErr('Please enter a valid real email address (e.g. name@gmail.com).');
+    return;
+  }
+
+  await runLockedAction('account:email-step1', async () => {
+    if (nextBtn) nextBtn.disabled = true;
+    try {
+      const currentEmail = getPublicEmail(user.email);
+      if (email !== currentEmail) {
+        await update(ref(rtdb, `users/${user.uid}`), {
+          email,
+          emailVerified: false,
+          verifiedEmail: null,
+        });
+        user.email = email;
+        user.emailVerified = false;
+        user.verifiedEmail = '';
+        writeMeCache(user);
+        loadMyProfile();
+        syncTelegramSettingsOverview();
+      }
+
+      pendingAccountEmailInput = email;
+      const otpInput = document.getElementById('account-email-otp-input') as HTMLInputElement | null;
+      if (otpInput) otpInput.value = '';
+      const statusEl = document.getElementById('account-email-step2-status');
+      if (statusEl) {
+        statusEl.innerHTML = `Sending a 6-digit verification code to <strong data-i18n-skip class="text-[var(--sy-text)]">${escapeHtml(email)}</strong>...`;
+      }
+      setAccountEmailSheetStep(2);
+
+      const sent = await sendAccountEmailOtpRequest(email);
+      if (!sent.ok) {
+        const err2 = document.getElementById('account-email-step2-error');
+        if (err2) {
+          err2.textContent = sent.error || 'Unable to send verification code.';
+          err2.classList.remove('hidden');
+        }
+        if (statusEl) {
+          statusEl.innerHTML = `Enter the 6-digit verification code for <strong data-i18n-skip class="text-[var(--sy-text)]">${escapeHtml(email)}</strong>.`;
+        }
+        return;
+      }
+
+      if (statusEl) {
+        statusEl.innerHTML = `Enter the 6-digit code sent to <strong data-i18n-skip class="text-[var(--sy-text)]">${escapeHtml(email)}</strong>.`;
+      }
+      startOtpResendTimer('btn-resend-account-email-otp', 60, 'Resend 6-digit code');
+      setTimeout(() => otpInput?.focus(), 60);
+      showToast('6-digit verification code sent! Check your inbox.', 'success');
+    } catch (err) {
+      showErr(formatFriendlyError(err, 'Unable to update email right now.'));
+    } finally {
+      if (nextBtn) nextBtn.disabled = false;
+    }
+  });
+}
+
+export async function resendAccountEmailOtp(): Promise<void> {
+  if (!pendingAccountEmailInput || !requireOnline()) return;
+  const err2 = document.getElementById('account-email-step2-error');
+  if (err2) {
+    err2.textContent = '';
+    err2.classList.add('hidden');
+  }
+  const sent = await sendAccountEmailOtpRequest(pendingAccountEmailInput);
+  if (!sent.ok) {
+    if (err2) {
+      err2.textContent = sent.error || 'Unable to resend verification code.';
+      err2.classList.remove('hidden');
+    }
+    return;
+  }
+  startOtpResendTimer('btn-resend-account-email-otp', 60, 'Resend 6-digit code');
+  showToast('New verification code sent!', 'success');
+}
+
+export async function submitAccountEmailVerifyOtp(): Promise<void> {
+  const user = appState.myData;
+  const currentUser = auth?.currentUser;
+  if (!user || !currentUser || !requireOnline()) return;
+  const otpInput = document.getElementById('account-email-otp-input') as HTMLInputElement | null;
+  const err2 = document.getElementById('account-email-step2-error');
+  const confirmBtn = document.getElementById('btn-account-email-confirm') as HTMLButtonElement | null;
+  const code = (otpInput?.value || '').replace(/\D/g, '').trim();
+
+  const showErr = (msg: string | null) => {
+    if (!err2) return;
+    if (msg) {
+      err2.textContent = msg;
+      err2.classList.remove('hidden');
+    } else {
+      err2.textContent = '';
+      err2.classList.add('hidden');
+    }
+  };
+  showErr(null);
+
+  if (!/^\d{6}$/.test(code)) {
+    showErr('Enter the 6-digit verification code.');
+    return;
+  }
+
+  await runLockedAction('account:email-verify-otp', async () => {
+    if (confirmBtn) confirmBtn.disabled = true;
+    try {
+      const token = await currentUser.getIdToken();
+      const res = await fetch('/.netlify/functions/auth-email-otp', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          action: 'confirm_verify_otp',
+          email: pendingAccountEmailInput,
+          code,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string; email?: string };
+      if (!res.ok || !data.ok) {
+        showErr(data.error || 'Incorrect verification code.');
+        return;
+      }
+      const verified = (data.email || pendingAccountEmailInput).trim().toLowerCase();
+      user.email = verified;
+      user.verifiedEmail = verified;
+      user.emailVerified = true;
+      writeMeCache(user);
+      stopOtpResendTimer('btn-resend-account-email-otp', 'Resend 6-digit code');
+      loadMyProfile();
+      syncTelegramSettingsOverview();
+      closeBottomSheet('sheet-account-email-verify');
+      showToast('Account email verified!', 'success');
+    } catch (err) {
+      showErr(formatFriendlyError(err, 'Unable to verify code right now.'));
+    } finally {
+      if (confirmBtn) confirmBtn.disabled = false;
+    }
+  });
+}
+
+export function verifyMyAccountEmail(): void {
+  const user = appState.myData;
+  if (!user) return;
+  const email = getPublicEmail(user.email);
+  if (!email) {
+    showToast('Add an email address first.', 'warning');
+    return;
+  }
+  void openVerifyEmailOtpSheet(email, (verifiedEmail) => {
+    user.email = verifiedEmail;
+    user.verifiedEmail = verifiedEmail;
+    user.emailVerified = true;
+    writeMeCache(user);
+    loadMyProfile();
+    syncTelegramSettingsOverview();
+  });
 }
 
 export async function openMyFollowsModal(mode: 'following' | 'followers', targetUid?: string): Promise<void> {
@@ -1057,9 +1576,9 @@ export async function openMyFollowsModal(mode: 'following' | 'followers', target
         const uname = (u?.username || '').trim();
         return `
           <button type="button" onclick="closeBottomSheet('sheet-my-follows'); viewUserProfile('${escapeHtml(id)}')" class="w-full p-2.5 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] flex items-center gap-3 text-left">
-            <img src="${escapeHtml(avatar)}" alt="" class="w-9 h-9 rounded-full object-cover">
-            <div class="min-w-0">
-              <p class="text-xs font-bold truncate">${escapeHtml(resolvedName)}</p>
+            <img src="${escapeHtml(avatar)}" alt="" class="w-9 h-9 rounded-full object-cover shrink-0">
+            <div class="min-w-0 flex-1">
+              <p class="text-xs font-bold flex items-center gap-1 min-w-0"><span class="truncate">${escapeHtml(resolvedName)}</span>${u?.isVerified ? getVerifiedBadgeMarkup(14) : ''}</p>
               ${uname ? `<p class="text-[10px] text-[var(--sy-text-muted)] truncate">@${escapeHtml(uname)}</p>` : ''}
             </div>
           </button>`;

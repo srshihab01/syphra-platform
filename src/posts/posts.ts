@@ -1,6 +1,8 @@
 import { get, onValue, push, ref, remove, set, update } from 'firebase/database';
 import { addDoc, collection, serverTimestamp } from 'firebase/firestore';
 import { appState } from '../app/state';
+import { shouldAutoPreloadMedia } from '../utils/preferences';
+import { buildPostShareUrl, resolvePostShareKind } from '../utils/shareLinks';
 import { isFeatureAllowed } from '../auth/auth';
 import {
   fetchResolvedShareChats,
@@ -598,37 +600,54 @@ export async function getCachedUserProfile(
   if (existing && !options?.forceRefresh) return existing;
 
   const pending = (async () => {
-    const tryFetch = async () => {
-      const snap = await withTimeout(get(ref(rtdb, `users/${uid}`)), 5000, null);
-      if (snap && snap.exists()) {
-        const profile = normalizeUserProfile(uid, snap.val() as Record<string, unknown>);
-        if (profile) {
-          const merged: UserProfile = {
-            ...cached,
-            ...profile,
-            pfp: profile.pfp || sanitizeCacheableImageUrl(cached?.pfp) || '',
-            coverPhoto:
-              profile.coverPhoto === '' ? '' : profile.coverPhoto || sanitizeCacheableImageUrl(cached?.coverPhoto) || '',
-          };
-          hydratedFullProfiles.add(uid);
-          appState.usersCache.set(uid, merged);
-          if (appState.myData?.uid === uid) {
-            appState.myData = { ...appState.myData, ...merged };
-          }
-          if (!isPlaceholderAuthorName(merged.name)) {
-            schedulePersistUsersCache(merged);
-          }
-          return merged;
+    const evictDeleted = () => {
+      hydratedFullProfiles.delete(uid);
+      appState.usersCache.invalidate(uid);
+    };
+    const tryFetch = async (): Promise<{ status: 'found'; profile: UserProfile } | { status: 'deleted' } | { status: 'error' }> => {
+      try {
+        const snap = await withTimeout(get(ref(rtdb, `users/${uid}`)), 5000, null);
+        if (!snap) return { status: 'error' };
+        if (!snap.exists()) return { status: 'deleted' };
+        const raw = snap.val() as Record<string, unknown>;
+        if (!raw || raw.deletedAt) return { status: 'deleted' };
+        const profile = normalizeUserProfile(uid, raw);
+        if (!profile) return { status: 'deleted' };
+        const merged: UserProfile = {
+          ...cached,
+          ...profile,
+          pfp: profile.pfp || sanitizeCacheableImageUrl(cached?.pfp) || '',
+          coverPhoto:
+            profile.coverPhoto === '' ? '' : profile.coverPhoto || sanitizeCacheableImageUrl(cached?.coverPhoto) || '',
+        };
+        hydratedFullProfiles.add(uid);
+        appState.usersCache.set(uid, merged);
+        if (appState.myData?.uid === uid) {
+          appState.myData = { ...appState.myData, ...merged };
         }
+        if (!isPlaceholderAuthorName(merged.name)) {
+          schedulePersistUsersCache(merged);
+        }
+        return { status: 'found', profile: merged };
+      } catch {
+        return { status: 'error' };
       }
-      return null;
     };
     try {
       const first = await tryFetch();
-      if (first) return first;
+      if (first.status === 'found') return first.profile;
+      if (first.status === 'deleted') {
+        evictDeleted();
+        return null;
+      }
       await new Promise((r) => setTimeout(r, 200));
       const second = await tryFetch();
-      return second || (cached && !isPlaceholderAuthorName(cached.name) ? cached : null);
+      if (second.status === 'found') return second.profile;
+      if (second.status === 'deleted') {
+        evictDeleted();
+        return null;
+      }
+      return cached && !isPlaceholderAuthorName(cached.name) ? cached : null;
     } catch {
       return cached && !isPlaceholderAuthorName(cached.name) ? cached : null;
     }
@@ -776,10 +795,54 @@ function syncFeedMuteButtonUi(videoEl: HTMLVideoElement, muteBtn: HTMLButtonElem
 }
 
 let userUnmutedGestureBound = false;
+export function canAutoplayInContext(context: 'home' | 'reels' | 'profile'): boolean {
+  if (typeof document === 'undefined' || document.hidden) return false;
+  if (appState.currentChatWithId) return false;
+
+  const alwaysBlockers = [
+    'chat-room',
+    'modal-call-screen',
+    'modal-story-viewer',
+    'modal-story-creator',
+    'modal-chat-media-fullview',
+    'sheet-create-post',
+    'sheet-captured-preview',
+    'screen-settings-devices',
+    'screen-settings-privacy',
+    'screen-settings-notifications',
+    'screen-settings-storage',
+    'screen-settings-language',
+    'screen-settings-chatlock',
+    'screen-settings-2fa',
+    'screen-chat-bubble-themes',
+    'modal-group-profile',
+  ];
+  if (
+    alwaysBlockers.some((id) => {
+      const el = document.getElementById(id);
+      return el && !el.classList.contains('hidden');
+    })
+  ) {
+    return false;
+  }
+
+  if (context === 'profile') {
+    const upModal = document.getElementById('modal-user-profile');
+    const upOpen = Boolean(upModal && !upModal.classList.contains('hidden'));
+    return upOpen || appState.currentTab === 'profile';
+  }
+
+  const upModal = document.getElementById('modal-user-profile');
+  if (upModal && !upModal.classList.contains('hidden')) return false;
+
+  return appState.currentTab === context;
+}
+
 function bindOneTimeAutoUnmute(): void {
   if (userUnmutedGestureBound || typeof document === 'undefined') return;
   userUnmutedGestureBound = true;
   const unlock = () => {
+    if (!canAutoplayInContext('home')) return;
     document.querySelectorAll<HTMLVideoElement>('video.sy-feed-video').forEach((v) => {
       if (!v.paused && v.dataset.userMuted !== 'true') {
         v.muted = false;
@@ -802,11 +865,15 @@ function setupVideoViewportObserver(): void {
         const video = entry.target as HTMLVideoElement;
         const host = video.closest('[data-feed-video-host]');
         const muteBtn = host?.querySelector<HTMLButtonElement>('[data-feed-mute-btn]') || null;
-        if (entry.isIntersecting && entry.intersectionRatio >= 0.5) {
+        if (entry.isIntersecting && entry.intersectionRatio >= 0.5 && canAutoplayInContext('home')) {
           const preferUnmuted = video.dataset.userMuted !== 'true';
           video.muted = !preferUnmuted;
           syncFeedMuteButtonUi(video, muteBtn);
           void video.play().catch(() => {
+            if (!canAutoplayInContext('home')) {
+              video.pause();
+              return;
+            }
             if (preferUnmuted) {
               // Browser autoplay policy blocked unmuted autoplay — start muted until user interacts
               video.muted = true;
@@ -1338,7 +1405,7 @@ function buildFeedCardElement(item: EnrichedFeedPost, myUid: string): HTMLElemen
         : '';
     mediaMarkup = `
       <div data-post-media-wrap data-feed-video-host class="relative w-full overflow-hidden bg-black select-none min-h-[210px] cursor-pointer">
-        <video data-feed-post-id="${escapeHtml(item.postId)}" data-feed-author-uid="${escapeHtml(item.authorUid)}" class="sy-feed-video w-full max-h-[500px] object-cover block bg-black" src="${escapeHtml(safeMediaUrl)}" ${resolvedPoster ? `poster="${escapeHtml(resolvedPoster)}"` : ''} playsinline loop preload="metadata"></video>
+        <video data-feed-post-id="${escapeHtml(item.postId)}" data-feed-author-uid="${escapeHtml(item.authorUid)}" class="sy-feed-video w-full max-h-[500px] object-cover block bg-black" src="${escapeHtml(safeMediaUrl)}" ${resolvedPoster ? `poster="${escapeHtml(resolvedPoster)}"` : ''} playsinline loop preload="${shouldAutoPreloadMedia() ? 'metadata' : 'none'}"></video>
         ${item.isReel ? '<span class="absolute top-3 left-3 z-20 px-2.5 py-1 rounded-full bg-black/55 backdrop-blur-md border border-white/15 text-white text-[10px] font-extrabold tracking-wide pointer-events-none"><i class="fas fa-clapperboard mr-1 text-blue-400"></i>Reel</span>' : ''}
         ${audioBadge}
         <div data-feed-seek-flash class="pointer-events-none opacity-0 transition-opacity duration-200 absolute inset-0 flex items-center justify-center z-20">
@@ -2870,6 +2937,14 @@ export async function submitUnifiedPost(): Promise<void> {
       if (snapReelAudio) payload.reelAudio = snapReelAudio;
 
       await set(newPostRef, payload);
+      if (newPostRef.key) {
+        void set(ref(rtdb, `share_index/${newPostRef.key}`), {
+          authorUid: uid,
+          postId: newPostRef.key,
+          kind: resolvePostShareKind({ postType, isReel: snapMode === 'reel' }),
+          updatedAt: now,
+        }).catch(() => undefined);
+      }
       setProgress(100);
 
       if ((snapMode === 'reel' || postType === 'video') && newPostRef.key) {
@@ -3384,7 +3459,31 @@ export async function copyCurrentShareLink(): Promise<void> {
   const postId = appState.currentlySharingPostId;
   const authorUid = appState.currentlySharingAuthorUid;
   const myUid = appState.myData?.uid;
-  const shareUrl = `${window.location.origin}/?post=${encodeURIComponent(`${authorUid || ''}_${postId || ''}`)}`;
+  const registryRec = postId ? appState.postsRegistry[postId] : undefined;
+  const shareUrl = buildPostShareUrl(
+    registryRec
+      ? {
+          id: postId || '',
+          authorUid: authorUid || '',
+          postType: registryRec.type,
+          mediaType: registryRec.type,
+          isReel: Boolean(registryRec.isReel),
+        }
+      : null,
+    authorUid || undefined,
+    postId || undefined,
+  );
+
+  // Best-effort index entry for clean single-ID resolution
+  if (postId && authorUid && myUid && authorUid === myUid && rtdb) {
+    void set(ref(rtdb, `share_index/${postId}`), {
+      authorUid,
+      postId,
+      kind: resolvePostShareKind(registryRec ? { postType: registryRec.type, isReel: Boolean(registryRec.isReel) } : null),
+      updatedAt: Date.now(),
+    }).catch(() => undefined);
+  }
+
   try {
     await navigator.clipboard.writeText(shareUrl);
     if (authorUid && postId && myUid && authorUid !== myUid) {
@@ -3396,7 +3495,7 @@ export async function copyCurrentShareLink(): Promise<void> {
         targetId: `post:${authorUid}:${postId}`,
       });
     }
-    showToast('Post link copied to clipboard!', 'success');
+    showToast('Share link copied to clipboard!', 'success');
   } catch {
     showToast('Unable to copy link automatically.', 'info');
   }

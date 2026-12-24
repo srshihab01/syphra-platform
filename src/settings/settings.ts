@@ -1,5 +1,7 @@
 import { equalTo, get, orderByChild, push, query, ref, update } from 'firebase/database';
+import { EmailAuthProvider, reauthenticateWithCredential, signOut } from 'firebase/auth';
 import { appState } from '../app/state';
+import { closeBottomSheet, openBottomSheet } from '../components/bottomSheet';
 import { openConfirmSheet } from '../components/confirmModal';
 import {
   registerCustomSelectHandler,
@@ -8,11 +10,14 @@ import {
 } from '../components/customSelect';
 import { showToast } from '../components/toast';
 import { auth, rtdb } from '../firebase/client';
+import { APP_VERSION, applyAppFontSize, getAppFontSize, type AppFontSize } from '../utils/preferences';
+import { getActiveOrigin } from '../utils/shareLinks';
 import { applyTranslationsToDom } from '../i18n/i18n';
 import { openNotificationsPage, pushAppNotification } from '../notifications/notifications';
 import { openInfoPage, openReportPage, openSupportPage } from '../pages/subpages';
 import { isHomeFollowButtonEnabled, syncHomeFollowButtonVisibility } from '../posts/posts';
 import {
+  isChatLockCurrentlyEnabled,
   open2FASetupModal,
   openChatLockSetup,
   openPrivacySecurityModal,
@@ -24,6 +29,7 @@ import { syncSavedAccountsBadge } from '../auth/accounts';
 import type { ProfileVisibility, ThemeMode } from '../types/models';
 import { clearAllAppCaches, writeMeCache } from '../utils/appCache';
 import { requireOnline, runLockedAction } from '../utils/network';
+import { startOtpResendTimer, stopOtpResendTimer } from '../utils/otpTimer';
 import {
   buildAvatarFallback,
   escapeHtml,
@@ -86,6 +92,15 @@ export function syncTelegramSettingsOverview(overrideTheme?: ThemeMode): void {
     if (accPhone) accPhone.textContent = resolvedPhone || 'Not set';
     if (accEmail) accEmail.textContent = resolvedEmail || 'Not set';
     if (accBio) accBio.textContent = user.bio || 'No bio added yet.';
+    const accVerifyBtn = document.getElementById('set-acc-email-verify-btn');
+    const accVerifiedBadge = document.getElementById('set-acc-email-verified-badge');
+    const isAccEmailVerified = Boolean(
+      resolvedEmail &&
+        user.emailVerified === true &&
+        (!user.verifiedEmail || user.verifiedEmail.trim().toLowerCase() === resolvedEmail.toLowerCase()),
+    );
+    accVerifyBtn?.classList.toggle('hidden', !resolvedEmail || isAccEmailVerified);
+    accVerifiedBadge?.classList.toggle('hidden', !resolvedEmail || !isAccEmailVerified);
 
     // Single-account top Settings profile card
     const cardPfp = document.getElementById('settings-card-pfp') as HTMLImageElement | null;
@@ -124,9 +139,15 @@ export function syncTelegramSettingsOverview(overrideTheme?: ThemeMode): void {
 
   const toggleDataSaver = document.getElementById('toggle-data-saver') as HTMLInputElement | null;
   if (toggleDataSaver) toggleDataSaver.checked = dataSaver;
+  const storageDataSaver = document.getElementById('storage-data-saver-toggle') as HTMLInputElement | null;
+  if (storageDataSaver) storageDataSaver.checked = dataSaver;
 
   const toggleHomeFollow = document.getElementById('toggle-home-follow-btn') as HTMLInputElement | null;
   if (toggleHomeFollow) toggleHomeFollow.checked = isHomeFollowButtonEnabled();
+
+  // Sync font size selector buttons
+  syncFontSizeButtonsUi();
+  syncSecurityHealthCheckup();
 
   // Sync profile privacy visibility custom selectors
   const followingVisEl = document.getElementById('privacy-following-visibility') as HTMLInputElement | null;
@@ -150,6 +171,9 @@ export function syncTelegramSettingsOverview(overrideTheme?: ThemeMode): void {
   if (toggleLight) toggleLight.checked = theme === 'light';
   syncBubbleThemeSettingsLabel();
   syncSavedAccountsBadge();
+  document.querySelectorAll<HTMLElement>('[data-syphra-version]').forEach((el) => {
+    el.textContent = `v${APP_VERSION}`;
+  });
 }
 
 export function initSettingsCustomSelects(): void {
@@ -295,6 +319,10 @@ export function savePrivacyPreference(
   if (!el) return;
   if (typeof localStorage !== 'undefined') {
     localStorage.setItem(key, el.checked ? 'true' : 'false');
+  }
+  if (key === 'syphra_data_saver') {
+    const mirror = document.getElementById('storage-data-saver-toggle') as HTMLInputElement | null;
+    if (mirror) mirror.checked = el.checked;
   }
   showToast(`${label} ${el.checked ? 'enabled' : 'disabled'}`, 'success');
 }
@@ -565,4 +593,367 @@ export function openPrivacyActions(action: 'chatlock' | '2fa' | 'password' | 'de
 
 export function openFaqDoc(doc: 'about' | 'contact' | 'disclaimer' | 'privacy' | 'terms'): void {
   openInfoPage(doc);
+}
+
+export function syncFontSizeButtonsUi(): void {
+  const active = getAppFontSize();
+  document.querySelectorAll<HTMLButtonElement>('[data-font-size-btn]').forEach((btn) => {
+    const isSelected = btn.dataset.fontSizeBtn === active;
+    btn.classList.toggle('bg-blue-600', isSelected);
+    btn.classList.toggle('text-white', isSelected);
+    btn.classList.toggle('border-blue-600', isSelected);
+    btn.classList.toggle('bg-[var(--sy-surface-muted)]', !isSelected);
+    btn.classList.toggle('text-[var(--sy-text-secondary)]', !isSelected);
+    btn.classList.toggle('border-[var(--sy-border)]', !isSelected);
+  });
+}
+
+export function selectAppFontSize(size: AppFontSize): void {
+  applyAppFontSize(size);
+  syncFontSizeButtonsUi();
+  showToast(`Font size set to ${size}`, 'success');
+}
+
+export function syncSecurityHealthCheckup(): void {
+  const user = appState.myData;
+  const emailVerified = Boolean(
+    auth?.currentUser?.emailVerified ||
+      (user?.emailVerified && getPublicEmail(user?.verifiedEmail || user?.email)),
+  );
+  const twoFaOn = Boolean(user?.twoFactorEnabled || user?.two_factor_pass);
+  const chatLockOn = isChatLockCurrentlyEnabled();
+
+  const score = [emailVerified, twoFaOn, chatLockOn].filter(Boolean).length;
+  const scoreEl = document.getElementById('security-health-score');
+  if (scoreEl) {
+    scoreEl.textContent = `${score}/3 Protected`;
+    scoreEl.className =
+      score === 3
+        ? 'text-[11px] font-extrabold px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-500 shrink-0'
+        : score >= 1
+          ? 'text-[11px] font-extrabold px-2.5 py-1 rounded-full bg-amber-500/15 text-amber-500 shrink-0'
+          : 'text-[11px] font-extrabold px-2.5 py-1 rounded-full bg-rose-500/15 text-rose-500 shrink-0';
+  }
+
+  const paintRow = (id: string, ok: boolean, yesLabel: string, noLabel: string) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.textContent = ok ? yesLabel : noLabel;
+    el.className = ok ? 'text-[11px] font-bold text-emerald-500' : 'text-[11px] font-bold text-amber-500';
+  };
+  paintRow('sec-check-email', emailVerified, 'Verified', 'Not Verified');
+  paintRow('sec-check-2fa', twoFaOn, 'Active', 'Off');
+  paintRow('sec-check-chatlock', chatLockOn, 'Active', 'Off');
+}
+
+export function openBlockedUsersFromPrivacy(): void {
+  void openSecurityCenter();
+}
+
+export async function exportMyAccountData(): Promise<void> {
+  const user = appState.myData;
+  if (!user) return;
+  try {
+    const exportPayload = {
+      exportedAt: new Date().toISOString(),
+      app: 'Syphra',
+      version: APP_VERSION,
+      profile: {
+        uid: user.uid,
+        name: user.name,
+        username: user.username,
+        bio: user.bio,
+        phone: user.phone || '',
+        email: getPublicEmail(user.email) || getPublicEmail(auth?.currentUser?.email) || '',
+        isVerified: Boolean(user.isVerified),
+        followingVisibility: user.followingVisibility || 'public',
+        postsVisibility: user.postsVisibility || 'public',
+        phoneVisibility: user.phoneVisibility || 'private',
+        emailVisibility: user.emailVisibility || 'private',
+      },
+      preferences: {
+        theme: getSavedTheme(),
+        fontSize: getAppFontSize(),
+        notificationsAlerts: localStorage.getItem('syphra_notif_alerts') !== 'false',
+        notificationsSounds: localStorage.getItem('syphra_notif_sounds') !== 'false',
+        readReceipts: localStorage.getItem('syphra_read_receipts') !== 'false',
+        enterSends: localStorage.getItem('syphra_enter_sends') !== 'false',
+        dataSaver: localStorage.getItem('syphra_data_saver') === 'true',
+        autoDownloadRule: localStorage.getItem('syphra_auto_download_rule') || 'Wi-Fi Only',
+        uploadQuality: localStorage.getItem('syphra_upload_quality') || 'HD Quality',
+      },
+    };
+    const blob = new Blob([JSON.stringify(exportPayload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `syphra-data-${(user.username || user.uid.slice(0, 8)).replace(/[^a-zA-Z0-9_-]/g, '')}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast('Your Syphra data export has started.', 'success');
+  } catch {
+    showToast('Unable to export your data right now.', 'error');
+  }
+}
+
+function setDeleteAccountStep(step: 1 | 2): void {
+  document.getElementById('delete-account-step-1')?.classList.toggle('hidden', step !== 1);
+  document.getElementById('delete-account-step-2')?.classList.toggle('hidden', step !== 2);
+}
+
+export function backToDeleteAccountStep1(): void {
+  setDeleteAccountStep(1);
+  stopOtpResendTimer('btn-resend-delete-otp', 'Resend 6-digit code');
+  const errEl = document.getElementById('delete-account-otp-error');
+  if (errEl) {
+    errEl.textContent = '';
+    errEl.classList.add('hidden');
+  }
+}
+
+export async function requestDeleteMyAccount(): Promise<void> {
+  if (!requireOnline()) return;
+  const currentUser = auth?.currentUser;
+  const myUid = appState.myData?.uid;
+  if (!currentUser || !myUid) return;
+
+  const passInput = document.getElementById('delete-account-pass-input') as HTMLInputElement | null;
+  const otpInput = document.getElementById('delete-account-otp-input') as HTMLInputElement | null;
+  const errEl = document.getElementById('delete-account-error');
+  const otpErrEl = document.getElementById('delete-account-otp-error');
+  if (passInput) passInput.value = '';
+  if (otpInput) otpInput.value = '';
+  if (errEl) {
+    errEl.textContent = '';
+    errEl.classList.add('hidden');
+  }
+  if (otpErrEl) {
+    otpErrEl.textContent = '';
+    otpErrEl.classList.add('hidden');
+  }
+  stopOtpResendTimer('btn-resend-delete-otp', 'Resend 6-digit code');
+  setDeleteAccountStep(1);
+  openBottomSheet('sheet-delete-account-confirm');
+  setTimeout(() => passInput?.focus(), 60);
+}
+
+async function finalizeServerAccountDeletion(code?: string): Promise<{ ok: boolean; error?: string }> {
+  const currentUser = auth?.currentUser;
+  if (!currentUser) return { ok: false, error: 'Please sign in again.' };
+  const token = await currentUser.getIdToken(true);
+  const res = await fetch('/.netlify/functions/delete-account', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      action: 'confirm_delete',
+      ...(code ? { code } : {}),
+    }),
+  });
+  const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+  if (!res.ok || !data.ok) {
+    return { ok: false, error: data.error || 'Unable to delete account right now.' };
+  }
+  return { ok: true };
+}
+
+async function requestServerDeleteOtp(): Promise<{ ok: boolean; requiresOtp?: boolean; maskedEmail?: string; error?: string }> {
+  const currentUser = auth?.currentUser;
+  if (!currentUser) return { ok: false, error: 'Please sign in again.' };
+  const token = await currentUser.getIdToken(true);
+  const res = await fetch('/.netlify/functions/delete-account', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ action: 'send_delete_otp' }),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    requiresOtp?: boolean;
+    maskedEmail?: string;
+    error?: string;
+  };
+  if (!res.ok || !data.ok) {
+    return { ok: false, error: data.error || 'Unable to send deletion verification code.' };
+  }
+  return { ok: true, requiresOtp: data.requiresOtp, maskedEmail: data.maskedEmail };
+}
+
+export async function confirmDeleteMyAccountWithPassword(): Promise<void> {
+  if (!requireOnline()) return;
+  const currentUser = auth?.currentUser;
+  const myUid = appState.myData?.uid;
+  if (!currentUser || !myUid) return;
+
+  const passInput = document.getElementById('delete-account-pass-input') as HTMLInputElement | null;
+  const errEl = document.getElementById('delete-account-error');
+  const submitBtn = document.getElementById('btn-confirm-delete-account') as HTMLButtonElement | null;
+  const password = passInput?.value ?? '';
+
+  const showErr = (msg: string) => {
+    if (errEl) {
+      errEl.textContent = msg;
+      errEl.classList.remove('hidden');
+    }
+  };
+
+  if (errEl) {
+    errEl.textContent = '';
+    errEl.classList.add('hidden');
+  }
+
+  if (!password) {
+    showErr('Please enter your account password to confirm deletion.');
+    return;
+  }
+  if (!currentUser.email) {
+    showErr('Unable to verify account credentials right now.');
+    return;
+  }
+
+  await runLockedAction('settings:delete-account', async () => {
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      const cred = EmailAuthProvider.credential(currentUser.email!, password);
+      await reauthenticateWithCredential(currentUser, cred);
+
+      const otpRes = await requestServerDeleteOtp();
+      if (!otpRes.ok) {
+        showErr(otpRes.error || 'Unable to start account deletion right now.');
+        return;
+      }
+
+      if (otpRes.requiresOtp) {
+        const statusEl = document.getElementById('delete-account-otp-status');
+        if (statusEl) {
+          statusEl.textContent = `A 6-digit verification code was sent to ${otpRes.maskedEmail || 'your verified email'}. Enter it below to permanently delete your account and all data.`;
+        }
+        const otpInput = document.getElementById('delete-account-otp-input') as HTMLInputElement | null;
+        if (otpInput) otpInput.value = '';
+        setDeleteAccountStep(2);
+        startOtpResendTimer('btn-resend-delete-otp', 60, 'Resend 6-digit code');
+        setTimeout(() => otpInput?.focus(), 60);
+        showToast('Deletion verification code sent to your email.', 'info');
+        return;
+      }
+
+      // No verified account email linked — proceed immediately with full server-side purge
+      const delRes = await finalizeServerAccountDeletion();
+      if (!delRes.ok) {
+        showErr(delRes.error || 'Unable to delete account right now.');
+        return;
+      }
+      closeBottomSheet('sheet-delete-account-confirm');
+      await signOut(auth).catch(() => undefined);
+      clearAllAppCaches();
+      showToast('Account and all data permanently deleted.', 'success');
+      window.location.reload();
+    } catch (err) {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/wrong-password' || code === 'auth/invalid-credential' || code === 'auth/invalid-login-credentials') {
+        showErr('Incorrect password. Please try again.');
+      } else if (code === 'auth/too-many-requests') {
+        showErr('Too many attempts. Please wait a few minutes and try again.');
+      } else if (code === 'auth/requires-recent-login') {
+        showErr('Session expired. Please sign out, sign back in, and try again.');
+        await signOut(auth).catch(() => undefined);
+      } else {
+        showErr('Unable to delete account right now. Please try again.');
+      }
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
+    }
+  });
+}
+
+export async function confirmDeleteMyAccountWithOtp(): Promise<void> {
+  if (!requireOnline()) return;
+  const otpInput = document.getElementById('delete-account-otp-input') as HTMLInputElement | null;
+  const errEl = document.getElementById('delete-account-otp-error');
+  const btn = document.getElementById('btn-confirm-delete-account-otp') as HTMLButtonElement | null;
+  const code = (otpInput?.value ?? '').replace(/\D/g, '').trim();
+
+  const showErr = (msg: string) => {
+    if (errEl) {
+      errEl.textContent = msg;
+      errEl.classList.remove('hidden');
+    }
+  };
+  if (errEl) {
+    errEl.textContent = '';
+    errEl.classList.add('hidden');
+  }
+
+  if (!/^\d{6}$/.test(code)) {
+    showErr('Enter the 6-digit verification code sent to your email.');
+    return;
+  }
+
+  await runLockedAction('settings:delete-account-otp', async () => {
+    if (btn) btn.disabled = true;
+    try {
+      const delRes = await finalizeServerAccountDeletion(code);
+      if (!delRes.ok) {
+        showErr(delRes.error || 'Could not verify deletion code.');
+        return;
+      }
+      stopOtpResendTimer('btn-resend-delete-otp', 'Resend 6-digit code');
+      closeBottomSheet('sheet-delete-account-confirm');
+      await signOut(auth).catch(() => undefined);
+      clearAllAppCaches();
+      showToast('Account and all data permanently deleted.', 'success');
+      window.location.reload();
+    } catch {
+      showErr('Unable to delete account right now. Please try again.');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+}
+
+export async function resendDeleteAccountOtp(): Promise<void> {
+  if (!requireOnline()) return;
+  const errEl = document.getElementById('delete-account-otp-error');
+  if (errEl) {
+    errEl.textContent = '';
+    errEl.classList.add('hidden');
+  }
+  const otpRes = await requestServerDeleteOtp();
+  if (!otpRes.ok) {
+    if (errEl) {
+      errEl.textContent = otpRes.error || 'Unable to resend code right now.';
+      errEl.classList.remove('hidden');
+    }
+    return;
+  }
+  startOtpResendTimer('btn-resend-delete-otp', 60, 'Resend 6-digit code');
+  showToast('New 6-digit deletion code sent.', 'success');
+}
+
+export async function shareSyphraApp(): Promise<void> {
+  const url = getActiveOrigin();
+  try {
+    if (navigator.share) {
+      await navigator.share({
+        title: 'Syphra',
+        text: 'Join me on Syphra!',
+        url,
+      });
+      return;
+    }
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(url);
+      showToast('Syphra link copied!', 'success');
+      return;
+    }
+    showToast(url, 'info');
+  } catch {
+    // user cancelled share sheet
+  }
 }

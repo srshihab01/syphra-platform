@@ -27,6 +27,9 @@ export interface NavigationHooks {
   onOpenSecurityCenter?: () => void;
   onOpenSupport?: () => void;
   onOpenReport?: () => void;
+  onOpenCollections?: () => void;
+  onOpenMyGroups?: () => void;
+  onShareApp?: () => void;
   onOpenInfoPage?: (page: Exclude<SubPage, 'notifications' | 'support' | 'report'>) => void;
   onRequireChatUnlock?: (onSuccess: () => void) => Promise<void> | void;
 }
@@ -272,6 +275,23 @@ export function navigateFromDrawer(action: string): void {
     navHooks.onOpenSecurityCenter?.();
     return;
   }
+  if (action === 'collections') {
+    navHooks.onPauseVideos?.();
+    navHooks.onOpenCollections?.();
+    return;
+  }
+  if (action === 'groups') {
+    navHooks.onOpenMyGroups?.();
+    return;
+  }
+  if (action === 'share-app') {
+    navHooks.onShareApp?.();
+    return;
+  }
+  if (action === 'install-app') {
+    void triggerPwaInstallPrompt();
+    return;
+  }
   if (action === 'support') {
     appState.activeSubPage = 'support';
     navHooks.onOpenSupport?.();
@@ -291,6 +311,39 @@ export function navigateFromDrawer(action: string): void {
   ) {
     appState.activeSubPage = action;
     navHooks.onOpenInfoPage?.(action);
+  }
+}
+
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+}
+
+let deferredInstallPrompt: BeforeInstallPromptEvent | null = null;
+
+export function bindPwaInstallPromptListener(): void {
+  if (typeof window === 'undefined') return;
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    deferredInstallPrompt = e as BeforeInstallPromptEvent;
+    document.getElementById('drawer-install-app-btn')?.classList.remove('hidden');
+  });
+  window.addEventListener('appinstalled', () => {
+    deferredInstallPrompt = null;
+    document.getElementById('drawer-install-app-btn')?.classList.add('hidden');
+  });
+}
+
+async function triggerPwaInstallPrompt(): Promise<void> {
+  if (!deferredInstallPrompt) return;
+  try {
+    await deferredInstallPrompt.prompt();
+    await deferredInstallPrompt.userChoice;
+  } catch {
+    // ignore cancelled prompt
+  } finally {
+    deferredInstallPrompt = null;
+    document.getElementById('drawer-install-app-btn')?.classList.add('hidden');
   }
 }
 

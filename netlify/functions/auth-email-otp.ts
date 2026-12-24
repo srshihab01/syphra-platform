@@ -1,7 +1,12 @@
 import crypto from 'node:crypto';
 import { z } from 'zod';
-import { getAdminAuth, getAdminRtdb, isAdminConfigured } from './shared/firebaseAdmin.ts';
-import { buildSyphraOtpEmailTemplate, getMailerConfigStatus, sendSyphraMail } from './shared/mailer.ts';
+import { getAdminAuth, getAdminRtdb, getFirebaseAdminInitError, isAdminConfigured } from './shared/firebaseAdmin.ts';
+import {
+  buildSyphraOtpEmailTemplate,
+  classifyMailError,
+  getMailerConfigStatus,
+  sendSyphraMail,
+} from './shared/mailer.ts';
 import {
   enforceRateLimit,
   getClientIp,
@@ -106,6 +111,17 @@ const EmailOtpActionSchema = z.discriminatedUnion('action', [
     code: z.string().regex(/^\d{6}$/, 'Enter the 6-digit verification code.'),
     newPassword: z.string().min(6, 'Password must be at least 6 characters.').max(128),
   }),
+  z.object({
+    action: z.literal('send_recovery_otp'),
+    target: z.enum(['2fa', 'chatlock']),
+    email: z.string().min(3).max(160),
+  }),
+  z.object({
+    action: z.literal('confirm_recovery_otp'),
+    target: z.enum(['2fa', 'chatlock']),
+    email: z.string().min(3).max(160),
+    code: z.string().regex(/^\d{6}$/, 'Enter the 6-digit verification code.'),
+  }),
 ]);
 
 async function findUidByRealEmail(email: string): Promise<{ uid: string; authEmail: string } | null> {
@@ -183,10 +199,14 @@ export default async function handler(req: Request): Promise<Response> {
     }
 
     if (!isAdminConfigured()) {
+      const initErr = getFirebaseAdminInitError();
       return jsonResponse(503, {
         ok: false,
-        code: 'ADMIN_UNAVAILABLE',
-        error: 'Server security credentials are not configured yet.',
+        code: initErr || 'ADMIN_UNAVAILABLE',
+        error:
+          initErr === 'INVALID_SERVICE_ACCOUNT_JSON'
+            ? 'FIREBASE_SERVICE_ACCOUNT JSON is invalid. Paste the raw JSON without outer quotes.'
+            : 'Server security credentials are not configured yet.',
       });
     }
 
@@ -260,12 +280,23 @@ export default async function handler(req: Request): Promise<Response> {
         expiresMinutes: 10,
         siteUrl,
       });
-      const mailResult = await sendSyphraMail({
-        to: email,
-        subject: tpl.subject,
-        html: tpl.html,
-        text: tpl.text,
-      });
+      let mailResult: { provider: 'brevo' | 'smtp'; usedBackup: boolean };
+      try {
+        mailResult = await sendSyphraMail({
+          to: email,
+          subject: tpl.subject,
+          html: tpl.html,
+          text: tpl.text,
+        });
+      } catch (mailErr) {
+        const info = classifyMailError(mailErr);
+        console.error('[auth-email-otp] reset mail send failed:', info.code, mailErr);
+        return jsonResponse(502, {
+          ok: false,
+          code: info.code,
+          error: info.message,
+        });
+      }
 
       await logSecurityEvent(account.uid, 'password_reset_otp_sent', `Reset OTP sent via ${mailResult.provider}`);
       return jsonResponse(200, {
@@ -389,12 +420,23 @@ export default async function handler(req: Request): Promise<Response> {
         expiresMinutes: 10,
         siteUrl,
       });
-      const mailResult = await sendSyphraMail({
-        to: email,
-        subject: tpl.subject,
-        html: tpl.html,
-        text: tpl.text,
-      });
+      let mailResult: { provider: 'brevo' | 'smtp'; usedBackup: boolean };
+      try {
+        mailResult = await sendSyphraMail({
+          to: email,
+          subject: tpl.subject,
+          html: tpl.html,
+          text: tpl.text,
+        });
+      } catch (mailErr) {
+        const info = classifyMailError(mailErr);
+        console.error('[auth-email-otp] verify mail send failed:', info.code, mailErr);
+        return jsonResponse(502, {
+          ok: false,
+          code: info.code,
+          error: info.message,
+        });
+      }
 
       return jsonResponse(200, {
         ok: true,
@@ -528,6 +570,131 @@ export default async function handler(req: Request): Promise<Response> {
       await rtdb.ref().update(updates);
       await logSecurityEvent(caller.uid, 'email_removed', 'Removed linked email and freed it for reuse');
       return jsonResponse(200, { ok: true, removed: true });
+    }
+
+    // Send 6-digit OTP to verify 2FA or Chat Lock recovery email
+    if (body.action === 'send_recovery_otp') {
+      const email = body.email.trim().toLowerCase();
+      if (!isStrictRealEmail(email)) {
+        return jsonResponse(400, {
+          ok: false,
+          code: 'INVALID_EMAIL',
+          error: 'Please enter a valid real email address (e.g. name@gmail.com).',
+        });
+      }
+      await enforceRateLimit(`rec_otp_uid_${caller.uid}_${body.target}`, 6, 15 * 60 * 1000);
+      await enforceRateLimit(`rec_otp_ip_${ip}`, 12, 15 * 60 * 1000);
+
+      if (!mailerStatus.configured) {
+        return jsonResponse(503, {
+          ok: false,
+          code: 'MAILER_UNCONFIGURED',
+          error: 'Email OTP service is not configured yet. Please add Brevo API key or Gmail SMTP credentials in Netlify.',
+        });
+      }
+
+      const emailHash = hashEmailKey(email);
+      const code = generateSixDigitOtp();
+      const scopeKey = `recovery:${caller.uid}:${body.target}:${emailHash}`;
+      const record: PendingOtpRecord = {
+        email,
+        emailHash,
+        otpHash: hashOtpCode(code, scopeKey),
+        targetUid: caller.uid,
+        createdAt: Date.now(),
+        expiresAt: Date.now() + OTP_TTL_MS,
+        attempts: 0,
+        purpose: 'verify',
+      };
+      await rtdb.ref(`email_otp_pending/recovery_${caller.uid}_${body.target}`).set(record);
+
+      const tpl = buildSyphraOtpEmailTemplate({
+        purpose: 'verify',
+        code,
+        recipientEmail: email,
+        expiresMinutes: 10,
+        siteUrl,
+      });
+      let mailResult: { provider: 'brevo' | 'smtp'; usedBackup: boolean };
+      try {
+        mailResult = await sendSyphraMail({
+          to: email,
+          subject: tpl.subject,
+          html: tpl.html,
+          text: tpl.text,
+        });
+      } catch (mailErr) {
+        const info = classifyMailError(mailErr);
+        console.error('[auth-email-otp] recovery mail send failed:', info.code, mailErr);
+        return jsonResponse(502, {
+          ok: false,
+          code: info.code,
+          error: info.message,
+        });
+      }
+
+      return jsonResponse(200, {
+        ok: true,
+        sent: true,
+        provider: mailResult.provider,
+        usedBackup: mailResult.usedBackup,
+        expiresInSec: 600,
+      });
+    }
+
+    // Confirm 6-digit OTP for 2FA or Chat Lock recovery email
+    if (body.action === 'confirm_recovery_otp') {
+      const email = body.email.trim().toLowerCase();
+      if (!isStrictRealEmail(email)) {
+        return jsonResponse(400, { ok: false, error: 'Please enter a valid email address.' });
+      }
+      await enforceRateLimit(`rec_confirm_uid_${caller.uid}_${body.target}`, 12, 15 * 60 * 1000);
+      await enforceRateLimit(`rec_confirm_ip_${ip}`, 20, 15 * 60 * 1000);
+
+      const emailHash = hashEmailKey(email);
+      const otpRef = rtdb.ref(`email_otp_pending/recovery_${caller.uid}_${body.target}`);
+      const snap = await otpRef.get();
+      if (!snap.exists()) {
+        return jsonResponse(400, { ok: false, error: 'No active verification code found. Please request a new code.' });
+      }
+      const pending = snap.val() as PendingOtpRecord;
+      if (pending.targetUid !== caller.uid || pending.email !== email || pending.emailHash !== emailHash) {
+        return jsonResponse(400, { ok: false, error: 'Email mismatch. Please request a fresh verification code.' });
+      }
+      if (Date.now() > Number(pending.expiresAt || 0)) {
+        await otpRef.remove();
+        return jsonResponse(400, { ok: false, error: 'Verification code has expired. Please request a new code.' });
+      }
+      if ((pending.attempts || 0) >= OTP_MAX_ATTEMPTS) {
+        await otpRef.remove();
+        return jsonResponse(429, { ok: false, error: 'Too many wrong attempts. Please request a new code.' });
+      }
+
+      const expected = hashOtpCode(body.code, `recovery:${caller.uid}:${body.target}:${emailHash}`);
+      if (!timingSafeHexEqual(expected, pending.otpHash)) {
+        const tx = await otpRef.child('attempts').transaction((cur) => Number(cur || 0) + 1);
+        const nextAttempts = Number(tx.snapshot.val() || 0);
+        if (nextAttempts >= OTP_MAX_ATTEMPTS) {
+          await otpRef.remove().catch(() => {});
+          return jsonResponse(429, { ok: false, error: 'Too many wrong attempts. Please request a new code.' });
+        }
+        return jsonResponse(403, { ok: false, error: 'Incorrect 6-digit verification code.' });
+      }
+
+      const fieldEmail = body.target === '2fa' ? 'twoFactorRecoveryEmail' : 'chatLockRecoveryEmail';
+      const fieldVerified = body.target === '2fa' ? 'twoFactorRecoveryEmailVerified' : 'chatLockRecoveryEmailVerified';
+      await rtdb.ref(`user_security/${caller.uid}`).update({
+        [fieldEmail]: email,
+        [fieldVerified]: true,
+        updatedAt: Date.now(),
+      });
+      await otpRef.remove();
+      await logSecurityEvent(
+        caller.uid,
+        `${body.target}_recovery_email_verified`,
+        `Verified ${body.target.toUpperCase()} recovery email ${email}`,
+      );
+      return jsonResponse(200, { ok: true, verified: true, target: body.target, email });
     }
 
     return jsonResponse(400, { ok: false, error: 'Unsupported action.' });

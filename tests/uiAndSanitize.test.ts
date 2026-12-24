@@ -104,13 +104,15 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
     expect(auth?.innerHTML).toContain('./assets/brand.png');
   });
 
-  it('includes strictly 3 configurable social links (Telegram, YouTube, TikTok) inside the left slide-out drawer', () => {
+  it('includes strictly 3 configurable social links (Telegram, YouTube, TikTok) hydrated dynamically inside the left slide-out drawer', () => {
     const drawer = document.getElementById('syphra-drawer-panel');
     expect(drawer).not.toBeNull();
     expect(SOCIAL_LINKS).toHaveLength(3);
+    expect(SOCIAL_LINKS.map((item) => item.label)).toEqual(['Telegram', 'YouTube', 'TikTok']);
+    expect(document.getElementById('drawer-social-section')).not.toBeNull();
+    expect(document.getElementById('drawer-social-links-grid')).not.toBeNull();
     SOCIAL_LINKS.forEach((item) => {
-      expect(drawer?.innerHTML).toContain(item.label);
-      expect(drawer?.innerHTML).toContain(item.url);
+      expect(item.url).toBe('');
     });
     ['Facebook', 'WhatsApp', 'Instagram'].forEach((removedLabel) => {
       expect(drawer?.innerHTML).not.toContain(removedLabel);
@@ -1572,7 +1574,8 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
 
     const drawerSecBtn = document.querySelector('[data-drawer-nav="security"]');
     expect(drawerSecBtn).not.toBeNull();
-    expect(document.querySelector('#syphra-drawer-panel .grid-cols-3')?.querySelectorAll('a').length).toBe(3);
+    expect(document.getElementById('drawer-social-links-grid')).not.toBeNull();
+    expect(document.getElementById('drawer-social-section')?.classList.contains('hidden')).toBe(true);
 
     openDrawer();
     expect(appState.isDrawerOpen).toBe(true);
@@ -3700,14 +3703,17 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
     expect(html).toContain('data-emoji-drawer-tab="gifs"');
     expect(html).toContain('data-emoji-drawer-tab="stickers"');
 
-    // Attach sheet has 5 tabs (Gallery, File, Location, Article, Contact) with no lock/star/AI buttons
+    // Attach sheet has clean 3-button Camera/Gallery/File bar (no Location, Article, Contact, or floating nav)
     const attachEnd = html.indexOf('id="sheet-challenge-password"');
     const attachHtml = html.slice(themeSheetEnd, attachEnd);
-    expect(attachHtml).toContain('data-attach-nav="gallery"');
-    expect(attachHtml).toContain('data-attach-nav="file"');
-    expect(attachHtml).toContain('data-attach-nav="location"');
-    expect(attachHtml).toContain('data-attach-nav="article"');
-    expect(attachHtml).toContain('data-attach-nav="contact"');
+    expect(attachHtml).toContain('data-attach-action="camera"');
+    expect(attachHtml).toContain('data-attach-action="gallery"');
+    expect(attachHtml).toContain('data-attach-action="file"');
+    expect(attachHtml).not.toContain('chat-attach-bottom-nav');
+    expect(attachHtml).not.toContain('chat-attach-tab-location');
+    expect(attachHtml).not.toContain('chat-attach-tab-article');
+    expect(attachHtml).not.toContain('chat-attach-tab-contact');
+    expect(attachHtml).not.toContain('data-attach-nav=');
     expect(attachHtml).toContain('id="chat-gallery-expanded-header"');
     expect(attachHtml).not.toContain('fa-lock');
     expect(attachHtml).not.toContain('fa-star');

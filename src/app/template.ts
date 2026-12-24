@@ -2,7 +2,9 @@ import { BRAND_FALLBACK_ICON } from './state';
 import { SOCIAL_LINKS } from '../navigation/socialConfig';
 
 function renderSocialIcons(): string {
-  return SOCIAL_LINKS.map(
+  const configured = SOCIAL_LINKS.filter((s) => Boolean(s.url));
+  if (configured.length === 0) return '';
+  return configured.map(
     (s) => `
       <a
         href="${s.url}"
@@ -119,7 +121,7 @@ export function renderAppShellHtml(): string {
     <div class="my-auto flex flex-col items-center">
       <img src="${BRAND_FALLBACK_ICON}" alt="Syphra Brand" class="w-24 h-24 rounded-[28px] mb-6 shadow-2xl border border-white/15 object-cover">
       <h1 class="text-4xl font-extrabold tracking-tight name-font">Syphra</h1>
-      <p class="text-blue-200/80 mt-2 text-sm max-w-xs font-medium">Private Messenger for the next generation with speed, reels, stories, and security.</p>
+      <p class="text-blue-200/80 mt-2 text-sm max-w-xs font-medium">Fast messaging, reels, stories, calls, and communities — all in one place.</p>
     </div>
     <div class="w-full max-w-sm mx-auto pb-6">
       <button onclick="showAuthScreen()" class="w-full py-4 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-sm shadow-xl shadow-blue-600/25 flex items-center justify-center gap-2 transition active:scale-95">
@@ -135,7 +137,6 @@ export function renderAppShellHtml(): string {
         <img src="${BRAND_FALLBACK_ICON}" alt="Syphra" class="w-11 h-11 rounded-2xl shadow-lg object-cover border border-[var(--sy-border)]">
         <div>
           <h1 class="text-2xl font-black tracking-tight name-font">Syphra</h1>
-          <p class="text-[10px] uppercase tracking-widest text-blue-500 font-bold">Private Messenger</p>
         </div>
       </div>
       <h2 id="auth-title" class="text-2xl font-black tracking-tight">Welcome to Syphra</h2>
@@ -414,11 +415,14 @@ export function renderAppShellHtml(): string {
             <p id="prof-bio" class="text-xs text-slate-300 whitespace-pre-wrap break-words leading-relaxed font-medium"></p>
           </div>
 
-          <div class="grid grid-cols-2 gap-2 mb-5">
-            <button onclick="openEditInfoModal()" class="sy-preserved-card bg-[#18181b] hover:bg-zinc-800 border border-zinc-800 py-3 px-3 rounded-2xl flex items-center justify-center gap-1.5 transition text-xs font-bold text-slate-200">
-              <i class="fas fa-pen text-blue-400"></i> Edit Info
+          <div class="grid grid-cols-3 gap-2 mb-5">
+            <button type="button" onclick="openSettingsSubPage('screen-settings-account')" class="sy-preserved-card bg-[#18181b] hover:bg-zinc-800 border border-zinc-800 py-3 px-2.5 rounded-2xl flex items-center justify-center gap-1.5 transition text-xs font-bold text-slate-200">
+              <i class="fas fa-pen text-blue-400"></i> Edit
             </button>
-            <button onclick="switchTab('settings')" class="sy-preserved-card bg-[#18181b] hover:bg-zinc-800 border border-zinc-800 py-3 px-3 rounded-2xl flex items-center justify-center gap-1.5 transition text-xs font-bold text-slate-200">
+            <button type="button" onclick="shareMyProfileLink()" class="sy-preserved-card bg-[#18181b] hover:bg-zinc-800 border border-zinc-800 py-3 px-2.5 rounded-2xl flex items-center justify-center gap-1.5 transition text-xs font-bold text-slate-200">
+              <i class="fas fa-share-nodes text-emerald-400"></i> Share
+            </button>
+            <button onclick="switchTab('settings')" class="sy-preserved-card bg-[#18181b] hover:bg-zinc-800 border border-zinc-800 py-3 px-2.5 rounded-2xl flex items-center justify-center gap-1.5 transition text-xs font-bold text-slate-200">
               <i class="fas fa-cog text-blue-400"></i> Settings
             </button>
           </div>
@@ -473,12 +477,16 @@ export function renderAppShellHtml(): string {
                 <p id="prof-phone" class="text-sm truncate">...</p>
               </div>
             </div>
-            <div class="flex items-center gap-3">
-              <div class="w-9 h-9 rounded-xl bg-emerald-500/10 text-emerald-500 flex items-center justify-center shrink-0"><i class="fas fa-envelope text-xs"></i></div>
-              <div class="min-w-0">
-                <p class="text-[11px] text-[var(--sy-text-muted)]">Email Address</p>
-                <p id="prof-email" class="text-sm truncate">Not set</p>
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-3 min-w-0">
+                <div class="w-9 h-9 rounded-xl bg-emerald-500/10 text-emerald-500 flex items-center justify-center shrink-0"><i class="fas fa-envelope text-xs"></i></div>
+                <div class="min-w-0">
+                  <p class="text-[11px] text-[var(--sy-text-muted)]">Email Address</p>
+                  <p id="prof-email" class="text-sm truncate">Not set</p>
+                </div>
               </div>
+              <button id="btn-prof-verify-email" type="button" onclick="verifyMyAccountEmail()" class="hidden px-2.5 py-1 rounded-full bg-amber-400/20 text-amber-500 hover:bg-amber-400/30 border border-amber-400/40 text-[10.5px] font-black uppercase tracking-wide shrink-0 transition active:scale-95">Verify</button>
+              <span id="prof-email-verified-badge" class="hidden px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-500 text-[10px] font-extrabold shrink-0"><i class="fas fa-check-circle mr-1"></i>Verified</span>
             </div>
           </div>
         </div>
@@ -513,7 +521,7 @@ export function renderAppShellHtml(): string {
               </button>
             </div>
             <div class="flex items-center gap-1.5 shrink-0">
-              <button type="button" onclick="openEditInfoModal()" class="px-3 py-1.5 rounded-full bg-[var(--sy-surface-muted)] hover:opacity-85 text-xs font-bold text-[var(--sy-text)] transition">Edit</button>
+              <button type="button" onclick="openSettingsSubPage('screen-settings-account')" class="px-3 py-1.5 rounded-full bg-[var(--sy-surface-muted)] hover:opacity-85 text-xs font-bold text-[var(--sy-text)] transition">Edit</button>
               <button type="button" onclick="openSettingsSubPage('screen-settings-account')" aria-label="View account details" class="w-8 h-8 rounded-full bg-blue-500/10 text-blue-500 hover:bg-blue-500/20 flex items-center justify-center transition">
                 <i class="fas fa-user text-xs"></i>
               </button>
@@ -671,6 +679,7 @@ export function renderAppShellHtml(): string {
               <span class="text-sm font-extrabold">Log Out</span>
             </button>
           </div>
+          <p class="text-center text-[11px] font-semibold text-[var(--sy-text-muted)] py-5">Syphra Web <span data-syphra-version>v1.0.0</span></p>
         </div>
       </section>
     </main>
@@ -731,7 +740,6 @@ export function renderAppShellHtml(): string {
           <img src="${BRAND_FALLBACK_ICON}" alt="Syphra" class="w-9 h-9 rounded-xl object-cover border border-[var(--sy-border)] shrink-0">
           <div class="min-w-0">
             <p class="text-sm font-black leading-none name-font truncate">Syphra</p>
-            <p class="text-[8px] font-extrabold uppercase tracking-wider text-blue-500 mt-1 truncate">PRIVATE MESSENGER</p>
           </div>
         </div>
         <button id="drawer-theme-toggle" type="button" aria-label="Toggle theme" class="w-8 h-8 rounded-full border border-[var(--sy-border)] bg-[var(--sy-surface-muted)] hover:opacity-90 flex items-center justify-center transition active:scale-90 shrink-0">
@@ -741,10 +749,10 @@ export function renderAppShellHtml(): string {
 
       <div class="flex-1 overflow-y-auto px-2.5 py-2.5 space-y-3 hide-scrollbar">
         <div class="space-y-0.5">
-          <p class="px-2.5 text-[9.5px] font-black uppercase tracking-widest text-[var(--sy-text-muted)]">Core Platform</p>
-          <button data-drawer-nav="home" class="sy-drawer-item is-drawer-active w-full px-2 py-2 rounded-xl flex items-center gap-2.5 text-[12px] font-bold hover:bg-[var(--sy-surface-muted)] transition">
+          <p class="px-2.5 text-[9.5px] font-black uppercase tracking-widest text-[var(--sy-text-muted)]">Platform</p>
+          <button data-drawer-nav="home" class="sy-drawer-item w-full px-2 py-2 rounded-xl flex items-center gap-2.5 text-[12px] font-bold hover:bg-[var(--sy-surface-muted)] transition">
             <span data-drawer-indicator class="w-1 h-4 rounded-full bg-transparent transition-colors shrink-0"></span>
-            <svg class="w-[18px] h-[18px] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V9.5"/></svg>
+            <svg class="w-[18px] h-[18px] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 10v9.5a1.5 1.5 0 0 0 1.5 1.5H10v-5.5a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1V21h3.5a1.5 1.5 0 0 0 1.5-1.5V10"/></svg>
             <span class="truncate">Home Feed</span>
           </button>
           <button data-drawer-nav="chats" class="sy-drawer-item w-full px-2 py-2 rounded-xl flex items-center gap-2.5 text-[12px] font-bold hover:bg-[var(--sy-surface-muted)] transition">
@@ -754,9 +762,18 @@ export function renderAppShellHtml(): string {
           </button>
           <button data-drawer-nav="reels" class="sy-drawer-item w-full px-2 py-2 rounded-xl flex items-center gap-2.5 text-[12px] font-bold hover:bg-[var(--sy-surface-muted)] transition">
             <span data-drawer-indicator class="w-1 h-4 rounded-full bg-transparent transition-colors shrink-0"></span>
-            <svg class="w-[18px] h-[18px] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18"/><path d="M8.5 4l2.5 5"/><path d="M13.5 4l2.5 5"/><polygon points="10.5 12 15.5 14.5 10.5 17 10.5 12"/></svg>
+            <svg class="w-[18px] h-[18px] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="5"/><polygon points="10 8.5 16 12 10 15.5 10 8.5"/></svg>
             <span class="truncate">Reels</span>
           </button>
+          <button data-drawer-nav="profile" class="sy-drawer-item w-full px-2 py-2 rounded-xl flex items-center gap-2.5 text-[12px] font-bold hover:bg-[var(--sy-surface-muted)] transition">
+            <span data-drawer-indicator class="w-1 h-4 rounded-full bg-transparent transition-colors shrink-0"></span>
+            <svg class="w-[18px] h-[18px] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 20c0-4 3.6-7 8-7s8 3 8 7"/></svg>
+            <span class="truncate">Profile</span>
+          </button>
+        </div>
+
+        <div class="space-y-0.5">
+          <p class="px-2.5 text-[9.5px] font-black uppercase tracking-widest text-[var(--sy-text-muted)]">Shortcuts</p>
           <button data-drawer-nav="notifications" class="sy-drawer-item w-full px-2 py-2 rounded-xl flex items-center justify-between gap-1.5 text-[12px] font-bold hover:bg-[var(--sy-surface-muted)] transition">
             <span class="flex items-center gap-2.5 min-w-0">
               <span data-drawer-indicator class="w-1 h-4 rounded-full bg-transparent transition-colors shrink-0"></span>
@@ -765,25 +782,30 @@ export function renderAppShellHtml(): string {
             </span>
             <span id="drawer-notif-badge" class="hidden px-1.5 py-0.5 rounded-full bg-red-500 text-white text-[9px] font-extrabold shrink-0">0</span>
           </button>
-          <button data-drawer-nav="profile" class="sy-drawer-item w-full px-2 py-2 rounded-xl flex items-center gap-2.5 text-[12px] font-bold hover:bg-[var(--sy-surface-muted)] transition">
+          <button data-drawer-nav="collections" class="sy-drawer-item w-full px-2 py-2 rounded-xl flex items-center gap-2.5 text-[12px] font-bold hover:bg-[var(--sy-surface-muted)] transition">
             <span data-drawer-indicator class="w-1 h-4 rounded-full bg-transparent transition-colors shrink-0"></span>
-            <svg class="w-[18px] h-[18px] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 20a8 8 0 0 1 16 0"/></svg>
-            <span class="truncate">Profile</span>
+            <svg class="w-[18px] h-[18px] shrink-0 text-amber-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
+            <span class="truncate">Saved Collections</span>
           </button>
-        </div>
-
-        <div class="space-y-0.5">
-          <p class="px-2.5 text-[9.5px] font-black uppercase tracking-widest text-[var(--sy-text-muted)]">Preferences</p>
-          <button data-drawer-nav="settings" class="sy-drawer-item w-full px-2 py-2 rounded-xl flex items-center gap-2.5 text-[12px] font-bold hover:bg-[var(--sy-surface-muted)] transition">
+          <button data-drawer-nav="groups" class="sy-drawer-item w-full px-2 py-2 rounded-xl flex items-center gap-2.5 text-[12px] font-bold hover:bg-[var(--sy-surface-muted)] transition">
             <span data-drawer-indicator class="w-1 h-4 rounded-full bg-transparent transition-colors shrink-0"></span>
-            <svg class="w-[18px] h-[18px] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.79 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-            <span class="truncate">Settings</span>
+            <svg class="w-[18px] h-[18px] shrink-0 text-violet-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+            <span class="truncate">My Groups</span>
           </button>
           <button data-drawer-nav="security" class="sy-drawer-item w-full px-2 py-2 rounded-xl flex items-center gap-2.5 text-[12px] font-bold hover:bg-[var(--sy-surface-muted)] transition">
             <span data-drawer-indicator class="w-1 h-4 rounded-full bg-transparent transition-colors shrink-0"></span>
             <svg class="w-[18px] h-[18px] shrink-0 text-blue-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9.5 12l2 2 3.5-3.5"/></svg>
-            <span class="truncate">Security &amp; Sessions</span>
+            <span class="truncate">Security &amp; Devices</span>
           </button>
+          <button data-drawer-nav="settings" class="sy-drawer-item w-full px-2 py-2 rounded-xl flex items-center gap-2.5 text-[12px] font-bold hover:bg-[var(--sy-surface-muted)] transition">
+            <span data-drawer-indicator class="w-1 h-4 rounded-full bg-transparent transition-colors shrink-0"></span>
+            <svg class="w-[18px] h-[18px] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.79 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            <span class="truncate">Settings</span>
+          </button>
+        </div>
+
+        <div class="space-y-0.5">
+          <p class="px-2.5 text-[9.5px] font-black uppercase tracking-widest text-[var(--sy-text-muted)]">Help &amp; App</p>
           <button data-drawer-nav="support" class="sy-drawer-item w-full px-2 py-2 rounded-xl flex items-center gap-2.5 text-[12px] font-bold hover:bg-[var(--sy-surface-muted)] transition">
             <span data-drawer-indicator class="w-1 h-4 rounded-full bg-transparent transition-colors shrink-0"></span>
             <svg class="w-[18px] h-[18px] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 0 1 5 .5c0 1.5-2.5 2-2.5 3.5"/><circle cx="12" cy="17" r=".75" fill="currentColor" stroke="none"/></svg>
@@ -794,10 +816,20 @@ export function renderAppShellHtml(): string {
             <svg class="w-[18px] h-[18px] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3v18"/><path d="M5 4h11l-2 4 2 4H5"/></svg>
             <span class="truncate">Report Issue</span>
           </button>
+          <button data-drawer-nav="share-app" class="sy-drawer-item w-full px-2 py-2 rounded-xl flex items-center gap-2.5 text-[12px] font-bold hover:bg-[var(--sy-surface-muted)] transition">
+            <span data-drawer-indicator class="w-1 h-4 rounded-full bg-transparent transition-colors shrink-0"></span>
+            <svg class="w-[18px] h-[18px] shrink-0 text-emerald-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+            <span class="truncate">Share Syphra</span>
+          </button>
+          <button id="drawer-install-app-btn" data-drawer-nav="install-app" class="hidden sy-drawer-item w-full px-2 py-2 rounded-xl flex items-center gap-2.5 text-[12px] font-bold text-blue-500 hover:bg-blue-500/10 transition">
+            <span data-drawer-indicator class="w-1 h-4 rounded-full bg-transparent transition-colors shrink-0"></span>
+            <svg class="w-[18px] h-[18px] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            <span class="truncate">Install App</span>
+          </button>
         </div>
 
         <div class="space-y-0.5">
-          <p class="px-2.5 text-[9.5px] font-black uppercase tracking-widest text-[var(--sy-text-muted)]">Company</p>
+          <p class="px-2.5 text-[9.5px] font-black uppercase tracking-widest text-[var(--sy-text-muted)]">About &amp; Legal</p>
           <button data-drawer-nav="about" class="sy-drawer-item w-full px-2 py-1.5 rounded-xl flex items-center gap-2.5 text-[12px] font-semibold hover:bg-[var(--sy-surface-muted)] transition">
             <span data-drawer-indicator class="w-1 h-4 rounded-full bg-transparent transition-colors shrink-0"></span>
             <svg class="w-[18px] h-[18px] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4"/><circle cx="12" cy="8.5" r=".75" fill="currentColor" stroke="none"/></svg>
@@ -806,7 +838,7 @@ export function renderAppShellHtml(): string {
           <button data-drawer-nav="contact" class="sy-drawer-item w-full px-2 py-1.5 rounded-xl flex items-center gap-2.5 text-[12px] font-semibold hover:bg-[var(--sy-surface-muted)] transition">
             <span data-drawer-indicator class="w-1 h-4 rounded-full bg-transparent transition-colors shrink-0"></span>
             <svg class="w-[18px] h-[18px] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/></svg>
-            <span class="truncate">Contact</span>
+            <span class="truncate">Contact Us</span>
           </button>
           <button data-drawer-nav="disclaimer" class="sy-drawer-item w-full px-2 py-1.5 rounded-xl flex items-center gap-2.5 text-[12px] font-semibold hover:bg-[var(--sy-surface-muted)] transition">
             <span data-drawer-indicator class="w-1 h-4 rounded-full bg-transparent transition-colors shrink-0"></span>
@@ -825,10 +857,11 @@ export function renderAppShellHtml(): string {
           </button>
         </div>
 
-        <div class="space-y-1.5 pt-1">
-          <p class="px-2 text-[9.5px] font-black uppercase tracking-widest text-[var(--sy-text-muted)]">Follow Us</p>
-          <div class="px-2 grid grid-cols-3 gap-2">${renderSocialIcons()}</div>
+        <div id="drawer-social-section" class="hidden space-y-1.5 pt-1">
+          <p class="px-2 text-[9.5px] font-black uppercase tracking-widest text-[var(--sy-text-muted)]">Official Channels</p>
+          <div id="drawer-social-links-grid" class="px-2 grid grid-cols-3 gap-2">${renderSocialIcons()}</div>
         </div>
+        <p class="px-2.5 pt-1 text-[10px] font-semibold text-[var(--sy-text-muted)]">Syphra <span data-syphra-version>v1.0.0</span></p>
       </div>
 
       <!-- Pinned User Profile Card -->
@@ -1035,21 +1068,24 @@ export function renderAppShellHtml(): string {
         <button type="button" onclick="closeSettingsSubPage('screen-settings-account')" aria-label="Back" class="w-9 h-9 rounded-full bg-[var(--sy-surface-muted)] flex items-center justify-center text-[var(--sy-text)] hover:opacity-85 transition"><i class="fas fa-arrow-left text-sm"></i></button>
         <h1 class="text-base font-black name-font">Account</h1>
       </div>
-      <button type="button" onclick="openEditInfoModal()" class="text-xs font-extrabold text-blue-500 hover:underline px-2 py-1">Edit</button>
+      <span class="text-[11px] font-bold text-[var(--sy-text-muted)] px-1">Tap to edit</span>
     </header>
     <div class="flex-1 overflow-y-auto pb-12 w-full">
       <!-- Your name -->
       <section class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)]">
         <p class="px-4 pt-3 pb-1 text-xs font-extrabold text-blue-500">Your name</p>
-        <button type="button" onclick="openEditInfoModal()" class="w-full px-4 py-3 text-left hover:bg-[var(--sy-surface-muted)] transition">
-          <p id="set-acc-name" class="text-[15px] font-bold">...</p>
+        <button type="button" onclick="openAccountFieldSheet('name')" class="w-full px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[var(--sy-surface-muted)] transition">
+          <p id="set-acc-name" class="text-[15px] font-bold truncate">...</p>
+          <i class="fas fa-chevron-right text-[11px] text-[var(--sy-text-muted)] shrink-0"></i>
         </button>
       </section>
 
       <!-- Bio -->
       <section class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)]">
-        <button type="button" onclick="openEditInfoModal()" class="w-full px-4 py-3.5 text-left hover:bg-[var(--sy-surface-muted)] transition">
-          <p id="set-acc-bio" class="text-sm font-medium leading-relaxed whitespace-pre-wrap break-words">No bio added yet.</p>
+        <p class="px-4 pt-3 pb-1 text-xs font-extrabold text-blue-500">Bio</p>
+        <button type="button" onclick="openAccountFieldSheet('bio')" class="w-full px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[var(--sy-surface-muted)] transition">
+          <p id="set-acc-bio" class="text-sm font-medium leading-relaxed whitespace-pre-wrap break-words flex-1">No bio added yet.</p>
+          <i class="fas fa-chevron-right text-[11px] text-[var(--sy-text-muted)] shrink-0"></i>
         </button>
       </section>
 
@@ -1057,27 +1093,40 @@ export function renderAppShellHtml(): string {
       <section class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)]">
         <p class="px-4 pt-3 pb-1.5 text-xs font-extrabold text-blue-500">Your Info</p>
         <div class="divide-y divide-[var(--sy-border)]">
-          <button type="button" onclick="openEditInfoModal()" class="w-full px-4 py-3 flex items-center gap-3.5 text-left hover:bg-[var(--sy-surface-muted)] transition">
-            <span class="w-8 h-8 rounded-full bg-emerald-500 text-white flex items-center justify-center shrink-0"><i class="fas fa-phone-alt text-xs"></i></span>
-            <div class="min-w-0">
-              <p id="set-acc-phone" class="text-sm font-bold truncate">Not set</p>
-              <p class="text-[11px] text-[var(--sy-text-muted)]">Mobile number</p>
+          <button type="button" onclick="openAccountFieldSheet('phone')" class="w-full px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[var(--sy-surface-muted)] transition">
+            <div class="flex items-center gap-3.5 min-w-0">
+              <span class="w-8 h-8 rounded-full bg-emerald-500 text-white flex items-center justify-center shrink-0"><i class="fas fa-phone-alt text-xs"></i></span>
+              <div class="min-w-0">
+                <p id="set-acc-phone" class="text-sm font-bold truncate">Not set</p>
+                <p class="text-[11px] text-[var(--sy-text-muted)]">Mobile number</p>
+              </div>
             </div>
+            <i class="fas fa-chevron-right text-[11px] text-[var(--sy-text-muted)] shrink-0"></i>
           </button>
-          <button type="button" onclick="openEditInfoModal()" class="w-full px-4 py-3 flex items-center gap-3.5 text-left hover:bg-[var(--sy-surface-muted)] transition">
-            <span class="w-8 h-8 rounded-full bg-amber-500 text-white flex items-center justify-center shrink-0"><i class="fas fa-at text-xs"></i></span>
-            <div class="min-w-0">
-              <p id="set-acc-username" class="text-sm font-bold truncate">@...</p>
-              <p class="text-[11px] text-[var(--sy-text-muted)]">Username</p>
+          <button type="button" onclick="openAccountFieldSheet('username')" class="w-full px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[var(--sy-surface-muted)] transition">
+            <div class="flex items-center gap-3.5 min-w-0">
+              <span class="w-8 h-8 rounded-full bg-amber-500 text-white flex items-center justify-center shrink-0"><i class="fas fa-at text-xs"></i></span>
+              <div class="min-w-0">
+                <p id="set-acc-username" class="text-sm font-bold truncate">@...</p>
+                <p class="text-[11px] text-[var(--sy-text-muted)]">Username</p>
+              </div>
             </div>
+            <i class="fas fa-chevron-right text-[11px] text-[var(--sy-text-muted)] shrink-0"></i>
           </button>
-          <button type="button" onclick="openEditInfoModal()" class="w-full px-4 py-3 flex items-center gap-3.5 text-left hover:bg-[var(--sy-surface-muted)] transition">
-            <span class="w-8 h-8 rounded-full bg-blue-500 text-white flex items-center justify-center shrink-0"><i class="fas fa-envelope text-xs"></i></span>
-            <div class="min-w-0">
-              <p id="set-acc-email" class="text-sm font-bold truncate">Not set</p>
-              <p class="text-[11px] text-[var(--sy-text-muted)]">Email address</p>
+          <div class="w-full px-4 py-3 flex items-center justify-between gap-2 hover:bg-[var(--sy-surface-muted)] transition">
+            <button type="button" onclick="openAccountEmailSheet()" class="flex items-center gap-3.5 min-w-0 flex-1 text-left">
+              <span class="w-8 h-8 rounded-full bg-blue-500 text-white flex items-center justify-center shrink-0"><i class="fas fa-envelope text-xs"></i></span>
+              <div class="min-w-0">
+                <p id="set-acc-email" class="text-sm font-bold truncate">Not set</p>
+                <p class="text-[11px] text-[var(--sy-text-muted)]">Account email (login reset &amp; deletion)</p>
+              </div>
+            </button>
+            <div class="flex items-center gap-2 shrink-0">
+              <button id="set-acc-email-verify-btn" type="button" onclick="verifyMyAccountEmail()" class="hidden px-2.5 py-1 rounded-full bg-amber-400/20 text-amber-500 hover:bg-amber-400/30 border border-amber-400/40 text-[10px] font-black uppercase tracking-wide transition active:scale-95">Verify</button>
+              <span id="set-acc-email-verified-badge" class="hidden px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-500 text-[10px] font-extrabold"><i class="fas fa-check-circle mr-1"></i>Verified</span>
+              <button type="button" onclick="openAccountEmailSheet()" aria-label="Edit email" class="text-[var(--sy-text-muted)] p-1"><i class="fas fa-chevron-right text-[11px]"></i></button>
             </div>
-          </button>
+          </div>
         </div>
       </section>
 
@@ -1106,6 +1155,30 @@ export function renderAppShellHtml(): string {
             </div>
           </div>
           <i class="fas fa-chevron-right text-xs text-[var(--sy-text-muted)] shrink-0"></i>
+        </button>
+      </section>
+
+      <!-- Export Data & Danger Zone -->
+      <section class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)] divide-y divide-[var(--sy-border)]">
+        <button type="button" onclick="exportMyAccountData()" class="w-full min-h-[54px] px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[var(--sy-surface-muted)] transition">
+          <div class="flex items-center gap-3.5 min-w-0">
+            <span class="w-8 h-8 rounded-full bg-sky-500/15 text-sky-500 flex items-center justify-center shrink-0"><i class="fas fa-download text-xs"></i></span>
+            <div class="min-w-0">
+              <p class="text-sm font-bold truncate">Export My Data</p>
+              <p class="text-[11px] text-[var(--sy-text-muted)] truncate">Download profile and settings as JSON</p>
+            </div>
+          </div>
+          <i class="fas fa-chevron-right text-xs text-[var(--sy-text-muted)] shrink-0"></i>
+        </button>
+        <button type="button" onclick="requestDeleteMyAccount()" class="w-full min-h-[54px] px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-red-500/10 transition">
+          <div class="flex items-center gap-3.5 min-w-0">
+            <span class="w-8 h-8 rounded-full bg-red-500/15 text-red-500 flex items-center justify-center shrink-0"><i class="fas fa-user-slash text-xs"></i></span>
+            <div class="min-w-0">
+              <p class="text-sm font-bold text-red-500 truncate">Delete Account</p>
+              <p class="text-[11px] text-[var(--sy-text-muted)] truncate">Permanently remove account access</p>
+            </div>
+          </div>
+          <i class="fas fa-chevron-right text-xs text-red-500/70 shrink-0"></i>
         </button>
       </section>
 
@@ -1209,6 +1282,31 @@ export function renderAppShellHtml(): string {
       <h1 class="text-base font-black name-font">Privacy and Security</h1>
     </header>
     <div class="flex-1 overflow-y-auto pb-12 max-w-xl w-full mx-auto">
+      <!-- Security Health Checkup -->
+      <div class="mt-3 mx-3 rounded-2xl border border-[var(--sy-border)] bg-[var(--sy-surface)] p-4 space-y-3">
+        <div class="flex items-center justify-between gap-2">
+          <div>
+            <p class="text-xs font-extrabold uppercase tracking-wider text-blue-500">Security Checkup</p>
+            <p class="text-[11px] text-[var(--sy-text-muted)] mt-0.5">Live account protection summary</p>
+          </div>
+          <span id="security-health-score" class="text-[11px] font-extrabold px-2.5 py-1 rounded-full bg-amber-500/15 text-amber-500 shrink-0">0/3 Protected</span>
+        </div>
+        <div class="grid grid-cols-3 gap-2 text-center">
+          <div class="rounded-xl bg-[var(--sy-surface-muted)] px-2 py-2.5">
+            <p class="text-[10px] font-semibold text-[var(--sy-text-muted)]">Email</p>
+            <p id="sec-check-email" class="text-[11px] font-bold text-amber-500 mt-0.5">Not Verified</p>
+          </div>
+          <div class="rounded-xl bg-[var(--sy-surface-muted)] px-2 py-2.5">
+            <p class="text-[10px] font-semibold text-[var(--sy-text-muted)]">2FA</p>
+            <p id="sec-check-2fa" class="text-[11px] font-bold text-amber-500 mt-0.5">Off</p>
+          </div>
+          <div class="rounded-xl bg-[var(--sy-surface-muted)] px-2 py-2.5">
+            <p class="text-[10px] font-semibold text-[var(--sy-text-muted)]">Chat Lock</p>
+            <p id="sec-check-chatlock" class="text-[11px] font-bold text-amber-500 mt-0.5">Off</p>
+          </div>
+        </div>
+      </div>
+
       <div class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)] divide-y divide-[var(--sy-border)]">
         <button type="button" onclick="openPrivacyActions('chatlock')" class="w-full min-h-[56px] px-4 py-3 flex items-center justify-between text-left hover:bg-[var(--sy-surface-muted)] transition">
           <div>
@@ -1436,6 +1534,18 @@ export function renderAppShellHtml(): string {
             <input type="checkbox" id="toggle-home-follow-btn" class="sr-only peer" onchange="saveHomeFollowPreference()" checked>
             <div class="w-10 h-5 bg-zinc-600/70 rounded-full peer peer-checked:after:translate-x-5 after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-blue-600"></div>
           </label>
+        </div>
+
+        <div class="px-4 py-3.5 space-y-2.5">
+          <div>
+            <p class="text-sm font-bold">Text Size</p>
+            <p class="text-[11px] text-[var(--sy-text-muted)]">Adjust reading size across feeds, chats, and settings</p>
+          </div>
+          <div class="grid grid-cols-3 gap-2">
+            <button type="button" data-font-size-btn="small" onclick="selectAppFontSize('small')" class="py-2 rounded-xl border border-[var(--sy-border)] bg-[var(--sy-surface-muted)] text-[var(--sy-text-secondary)] text-xs font-extrabold transition">Small</button>
+            <button type="button" data-font-size-btn="medium" onclick="selectAppFontSize('medium')" class="py-2 rounded-xl border border-blue-600 bg-blue-600 text-white text-xs font-extrabold transition">Medium</button>
+            <button type="button" data-font-size-btn="large" onclick="selectAppFontSize('large')" class="py-2 rounded-xl border border-[var(--sy-border)] bg-[var(--sy-surface-muted)] text-[var(--sy-text-secondary)] text-xs font-extrabold transition">Large</button>
+          </div>
         </div>
       </div>
     </div>
@@ -1728,7 +1838,7 @@ export function renderAppShellHtml(): string {
           <i id="chat-emoji-toggle-icon" class="far fa-smile text-[22px]"></i>
         </button>
         <textarea id="msg-input" rows="1" enterkeyhint="enter" placeholder="Message" class="flex-1 min-w-0 bg-transparent py-2 px-1 outline-none text-[15px] font-medium text-[var(--sy-text)] placeholder:text-[var(--sy-text-muted)] resize-none max-h-[110px] leading-snug hide-scrollbar overflow-y-hidden"></textarea>
-        <button id="btn-chat-attach" type="button" onclick="openChatAttachSheet('gallery')" aria-label="Attach media or file" class="w-9 h-9 rounded-full flex items-center justify-center text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] shrink-0 active:scale-90 transition -rotate-45">
+        <button id="btn-chat-attach" type="button" onclick="openChatAttachSheet()" aria-label="Attach media or file" class="w-9 h-9 rounded-full flex items-center justify-center text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] shrink-0 active:scale-90 transition -rotate-45">
           <i class="fas fa-paperclip text-[19px]"></i>
         </button>
       </div>
@@ -1807,19 +1917,31 @@ export function renderAppShellHtml(): string {
         <p id="up-bio" class="text-xs text-slate-300 whitespace-pre-wrap break-words leading-relaxed"></p>
       </div>
 
-      <div class="grid grid-cols-2 gap-2 mb-6 font-bold" id="up-buttons-container">
-        <button id="up-follow-btn" onclick="toggleFollowUser()" class="bg-blue-600 hover:bg-blue-700 py-3 px-3 rounded-2xl flex items-center justify-center gap-1.5 transition text-xs text-white font-bold">
+      <div class="grid grid-cols-3 gap-2 mb-6 font-bold" id="up-buttons-container">
+        <button id="up-follow-btn" onclick="toggleFollowUser()" class="bg-blue-600 hover:bg-blue-700 py-3 px-2.5 rounded-2xl flex items-center justify-center gap-1.5 transition text-xs text-white font-bold">
           <i class="fas fa-user-plus"></i> Follow
         </button>
-        <button onclick="profileStartChat()" class="sy-preserved-card bg-[#18181b] hover:bg-zinc-800 border border-zinc-800 py-3 px-3 rounded-2xl flex items-center justify-center gap-1.5 transition text-xs text-slate-200 font-bold" id="up-message-btn">
+        <button onclick="profileStartChat()" class="sy-preserved-card bg-[#18181b] hover:bg-zinc-800 border border-zinc-800 py-3 px-2.5 rounded-2xl flex items-center justify-center gap-1.5 transition text-xs text-slate-200 font-bold" id="up-message-btn">
           <i class="fas fa-comment text-blue-500"></i> Message
         </button>
-        <a id="up-channel-btn" href="https://t.me/sr_mods_OFC" target="_blank" rel="noopener noreferrer" class="hidden bg-[#24A1DE] hover:bg-[#208ebb] py-3 px-3 rounded-2xl flex items-center justify-center gap-1.5 transition text-xs text-white text-center col-span-2">
+        <button type="button" onclick="shareViewedProfileLink()" class="sy-preserved-card bg-[#18181b] hover:bg-zinc-800 border border-zinc-800 py-3 px-2.5 rounded-2xl flex items-center justify-center gap-1.5 transition text-xs text-slate-200 font-bold">
+          <i class="fas fa-share-nodes text-emerald-400"></i> Share
+        </button>
+        <a id="up-channel-btn" href="#" target="_blank" rel="noopener noreferrer" class="hidden bg-[#24A1DE] hover:bg-[#208ebb] py-3 px-3 rounded-2xl flex items-center justify-center gap-1.5 transition text-xs text-white text-center col-span-3">
           <i class="fab fa-telegram-plane"></i> Channel
         </a>
       </div>
 
-      <div class="flex items-center gap-2 overflow-x-auto no-scrollbar mb-4 font-bold text-xs">
+      <div id="up-not-found-state" class="hidden py-14 px-6 text-center space-y-3">
+        <div class="w-16 h-16 mx-auto rounded-full bg-zinc-900 border border-zinc-800 flex items-center justify-center text-zinc-500 text-2xl">
+          <i class="fas fa-user-slash"></i>
+        </div>
+        <h3 class="text-lg font-black text-white">Account Not Found</h3>
+        <p class="text-xs text-slate-400 leading-relaxed max-w-xs mx-auto">This account has been deleted or no longer exists on Syphra.</p>
+        <button type="button" onclick="closeUserProfileModal()" class="mt-2 px-6 py-2.5 rounded-full bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold transition">Go Back</button>
+      </div>
+
+      <div id="up-tabs-bar" class="flex items-center gap-2 overflow-x-auto no-scrollbar mb-4 font-bold text-xs">
         <button id="up-tab-all-btn" type="button" onclick="switchUpProfileSubTab('all')" class="shrink-0 px-4 py-2 rounded-full bg-blue-600 text-white flex items-center gap-1.5 transition"><i class="fas fa-stream text-[11px]"></i><span>All</span></button>
         <button id="up-tab-photos-btn" type="button" onclick="switchUpProfileSubTab('photos')" class="shrink-0 px-4 py-2 rounded-full bg-[var(--sy-surface-muted)] text-[var(--sy-text-secondary)] flex items-center gap-1.5 transition"><i class="far fa-image text-[11px]"></i><span>Photos</span></button>
         <button id="up-tab-reels-btn" type="button" onclick="switchUpProfileSubTab('reels')" class="shrink-0 px-4 py-2 rounded-full bg-[var(--sy-surface-muted)] text-[var(--sy-text-secondary)] flex items-center gap-1.5 transition"><i class="fas fa-clapperboard text-[11px]"></i><span>Reels</span></button>
@@ -1950,10 +2072,13 @@ export function renderAppShellHtml(): string {
   <!-- PRESERVED GROUP PROFILE & GROUP SETTINGS -->
   <div id="modal-group-profile" class="sy-preserved-page fixed inset-0 z-[80] bg-[#000000] hidden flex flex-col overflow-y-auto text-white">
     <header class="sy-preserved-card bg-[#18181b] p-4 border-b border-zinc-900 flex items-center justify-between sticky top-0 z-10">
-      <div class="flex items-center gap-3">
-        <i onclick="closeGroupProfileModal()" class="fas fa-arrow-left text-blue-500 cursor-pointer text-lg"></i>
-        <h1 id="gp-header-name" class="text-sm font-black tracking-tight name-font">Group Profile</h1>
+      <div class="flex items-center gap-3 min-w-0">
+        <i onclick="closeGroupProfileModal()" class="fas fa-arrow-left text-blue-500 cursor-pointer text-lg shrink-0"></i>
+        <h1 id="gp-header-name" class="text-sm font-black tracking-tight name-font truncate">Group Profile</h1>
       </div>
+      <button type="button" onclick="shareActiveGroupLink()" aria-label="Share Group" class="w-9 h-9 rounded-full bg-zinc-800 hover:bg-zinc-700 text-emerald-400 flex items-center justify-center transition shrink-0">
+        <i class="fas fa-share-nodes text-sm"></i>
+      </button>
     </header>
     <div class="flex-1 p-6">
       <div class="flex items-start justify-between gap-6 mb-4">
@@ -2301,6 +2426,7 @@ export function renderAppShellHtml(): string {
       <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab"></div>
       <div class="flex items-center justify-between gap-2">
         <h3 id="preview-modal-title" class="text-xs font-black uppercase tracking-wider">Upload Preview</h3>
+        <span id="view-once-status-badge" class="hidden px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-500 text-[10px] font-extrabold">View once</span>
         <span id="story-duration-badge" class="hidden"></span>
       </div>
       <div id="captured-preview-media-container" class="w-fit max-w-full mx-auto flex items-center justify-center bg-transparent rounded-2xl overflow-hidden max-h-[300px]"></div>
@@ -2312,7 +2438,10 @@ export function renderAppShellHtml(): string {
           <button id="btn-select-music" type="button" onclick="document.getElementById('story-music-input')?.click()" class="bg-blue-600/15 text-blue-500 font-bold py-1.5 px-3 rounded-lg text-[10px] shrink-0"><i class="fas fa-music mr-1"></i> Select Audio</button>
         </div>
       </div>
-      <textarea id="captured-preview-caption" rows="1" enterkeyhint="enter" placeholder="Write a caption..." class="w-full p-3 bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-xl text-xs font-semibold outline-none focus:border-blue-500 resize-none max-h-[96px] leading-snug hide-scrollbar overflow-y-hidden"></textarea>
+      <div class="flex items-end gap-2">
+        <textarea id="captured-preview-caption" rows="1" enterkeyhint="enter" placeholder="Write a caption..." class="flex-1 p-3 bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-xl text-xs font-semibold outline-none focus:border-blue-500 resize-none max-h-[96px] leading-snug hide-scrollbar overflow-y-hidden"></textarea>
+        <button id="btn-toggle-view-once" type="button" onclick="togglePendingChatViewOnce()" aria-label="View once" aria-pressed="false" title="View once" class="w-10 h-10 rounded-full border-2 border-dashed border-[var(--sy-border)] text-[var(--sy-text-secondary)] font-black text-sm flex items-center justify-center shrink-0 transition active:scale-90">1</button>
+      </div>
       <div class="flex gap-2">
         <button id="btn-submit-captured" type="button" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 rounded-xl text-xs transition">Send Now</button>
         <button type="button" onclick="closeBottomSheet('sheet-captured-preview')" class="flex-1 bg-[var(--sy-surface-muted)] font-bold py-3 rounded-xl text-xs transition">Cancel</button>
@@ -2516,14 +2645,19 @@ export function renderAppShellHtml(): string {
   <div id="modal-chat-media-fullview" class="fixed inset-0 z-[300] bg-black flex flex-col items-center justify-center hidden overflow-hidden">
     <div id="app-media-modal-header" class="absolute top-0 inset-x-0 px-4 pt-safe py-3 flex items-center justify-between z-50 pointer-events-none">
       <span id="app-media-modal-title" class="text-xs font-bold tracking-wide text-white/90 drop-shadow"></span>
-      <button type="button" onclick="closeModal('modal-chat-media-fullview')" aria-label="Close preview" class="pointer-events-auto w-9 h-9 rounded-full bg-black/45 hover:bg-black/70 backdrop-blur-md border border-white/15 text-white flex items-center justify-center text-base transition">
-        <i class="fas fa-times"></i>
-      </button>
+      <div class="flex items-center gap-2 pointer-events-auto">
+        <button id="app-media-modal-download-btn" type="button" onclick="downloadActivePreviewMedia()" aria-label="Download media" title="Download" class="hidden w-9 h-9 rounded-full bg-black/45 hover:bg-black/70 backdrop-blur-md border border-white/15 text-white flex items-center justify-center text-sm transition">
+          <i class="fas fa-download"></i>
+        </button>
+        <button type="button" onclick="closeModal('modal-chat-media-fullview')" aria-label="Close preview" class="w-9 h-9 rounded-full bg-black/45 hover:bg-black/70 backdrop-blur-md border border-white/15 text-white flex items-center justify-center text-base transition">
+          <i class="fas fa-times"></i>
+        </button>
+      </div>
     </div>
     <div id="chat-media-fullview-content" class="w-full h-full flex items-center justify-center bg-black"></div>
   </div>
 
-  <!-- EDIT PROFILE INFO SHEET -->
+  <!-- EDIT PROFILE INFO SHEET (No Email — email lives in Settings → Account) -->
   <div id="sheet-edit-info" data-bottom-sheet class="fixed inset-0 z-[115] bg-black/75 hidden flex items-end justify-center">
     <div class="sy-sheet-panel w-full max-w-md bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe space-y-3 max-h-[90vh] overflow-y-auto">
       <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab"></div>
@@ -2547,19 +2681,126 @@ export function renderAppShellHtml(): string {
           <input id="edit-phone-input" type="text" class="w-full p-3 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] outline-none font-semibold">
           <p id="edit-phone-error" class="text-red-500 text-[10px] mt-1 hidden"></p>
         </div>
-        <div>
-          <div class="flex items-center justify-between mb-1">
-            <label class="block text-[10px] text-[var(--sy-text-muted)]">Email</label>
-            <button type="button" id="btn-remove-verified-email" onclick="removeVerifiedAccountEmail()" class="hidden text-[10px] font-bold text-rose-500 hover:underline">Remove</button>
-          </div>
-          <input id="edit-email-input" type="email" placeholder="name@gmail.com" class="w-full p-3 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] outline-none font-semibold">
-          <p class="text-[10px] text-[var(--sy-text-muted)] mt-1">New or changed emails must be verified with a 6-digit code sent by Syphra.</p>
-          <p id="edit-email-error" class="text-red-500 text-[10px] mt-1 hidden"></p>
-        </div>
       </div>
       <div class="flex gap-2 pt-1">
         <button id="btn-edit-profile-save" type="button" onclick="saveEditedInfo()" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white font-black py-3 rounded-xl text-xs">Save</button>
         <button type="button" onclick="closeBottomSheet('sheet-edit-info')" class="flex-1 bg-[var(--sy-surface-muted)] font-bold py-3 rounded-xl text-xs">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- TELEGRAM-STYLE 1-BY-1 ACCOUNT EDIT SHEETS -->
+  <div id="sheet-edit-name" data-bottom-sheet class="fixed inset-0 z-[125] bg-black/75 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-sm bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe space-y-3.5">
+      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab"></div>
+      <h3 class="font-black text-base text-center">Edit Name</h3>
+      <div>
+        <label class="block text-[11px] font-bold text-[var(--sy-text-muted)] mb-1.5">Full Name</label>
+        <input id="single-name-input" type="text" maxlength="60" placeholder="Your full name" class="w-full p-3.5 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] focus:border-blue-500 outline-none text-sm font-semibold">
+        <p id="single-name-error" class="hidden text-[11px] font-semibold text-rose-500 mt-1.5"></p>
+      </div>
+      <div class="flex gap-2 font-bold text-xs">
+        <button id="btn-save-single-name" type="button" onclick="saveAccountSingleField('name')" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white py-3 rounded-xl">Save</button>
+        <button type="button" onclick="closeBottomSheet('sheet-edit-name')" class="flex-1 bg-[var(--sy-surface-muted)] py-3 rounded-xl">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="sheet-edit-username" data-bottom-sheet class="fixed inset-0 z-[125] bg-black/75 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-sm bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe space-y-3.5">
+      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab"></div>
+      <div class="text-center space-y-1">
+        <h3 class="font-black text-base">Edit Username</h3>
+        <p class="text-[11px] text-[var(--sy-text-secondary)]">Your profile link uses this username. You can change it once every 14 days.</p>
+      </div>
+      <div>
+        <div class="relative flex items-center">
+          <span class="absolute left-3.5 text-sm font-black text-[var(--sy-text-muted)]">@</span>
+          <input id="single-username-input" type="text" maxlength="24" autocomplete="off" autocapitalize="none" spellcheck="false" oninput="checkUsernameAvailabilityLive(this.value)" placeholder="username" class="w-full pl-8 pr-4 py-3.5 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] focus:border-blue-500 outline-none text-sm font-semibold">
+        </div>
+        <p id="single-username-status" class="text-[11px] font-bold mt-2 min-h-[16px]"></p>
+      </div>
+      <div class="flex gap-2 font-bold text-xs">
+        <button id="btn-save-single-username" type="button" onclick="saveAccountSingleField('username')" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white py-3 rounded-xl">Save</button>
+        <button type="button" onclick="closeBottomSheet('sheet-edit-username')" class="flex-1 bg-[var(--sy-surface-muted)] py-3 rounded-xl">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="sheet-edit-bio" data-bottom-sheet class="fixed inset-0 z-[125] bg-black/75 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-sm bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe space-y-3.5">
+      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab"></div>
+      <h3 class="font-black text-base text-center">Edit Bio</h3>
+      <div>
+        <label class="block text-[11px] font-bold text-[var(--sy-text-muted)] mb-1.5">About You</label>
+        <textarea id="single-bio-input" rows="3" maxlength="240" enterkeyhint="enter" placeholder="Write something about yourself..." class="w-full p-3.5 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] focus:border-blue-500 outline-none resize-none text-sm font-semibold"></textarea>
+        <p id="single-bio-error" class="hidden text-[11px] font-semibold text-rose-500 mt-1.5"></p>
+      </div>
+      <div class="flex gap-2 font-bold text-xs">
+        <button id="btn-save-single-bio" type="button" onclick="saveAccountSingleField('bio')" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white py-3 rounded-xl">Save</button>
+        <button type="button" onclick="closeBottomSheet('sheet-edit-bio')" class="flex-1 bg-[var(--sy-surface-muted)] py-3 rounded-xl">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="sheet-edit-phone" data-bottom-sheet class="fixed inset-0 z-[125] bg-black/75 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-sm bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe space-y-3.5">
+      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab"></div>
+      <div class="text-center space-y-1">
+        <h3 class="font-black text-base">Edit Phone Number</h3>
+        <p class="text-[11px] text-[var(--sy-text-secondary)]">Include your country code (for example +8801712345678).</p>
+      </div>
+      <div>
+        <input id="single-phone-input" type="tel" autocomplete="tel" placeholder="+8801712345678" class="w-full p-3.5 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] focus:border-blue-500 outline-none text-sm font-semibold">
+        <p id="single-phone-error" class="hidden text-[11px] font-semibold text-rose-500 mt-1.5"></p>
+      </div>
+      <div class="flex gap-2 font-bold text-xs">
+        <button id="btn-save-single-phone" type="button" onclick="saveAccountSingleField('phone')" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white py-3 rounded-xl">Save</button>
+        <button type="button" onclick="closeBottomSheet('sheet-edit-phone')" class="flex-1 bg-[var(--sy-surface-muted)] py-3 rounded-xl">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 2-STEP ACCOUNT EMAIL + VERIFICATION OTP SHEET -->
+  <div id="sheet-account-email-verify" data-bottom-sheet class="fixed inset-0 z-[130] bg-black/75 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-sm bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe space-y-3.5">
+      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab"></div>
+
+      <!-- Step 1: Enter Email Address -->
+      <div id="account-email-step-1" class="space-y-3.5">
+        <div class="text-center space-y-1">
+          <div class="w-12 h-12 mx-auto rounded-2xl bg-blue-500/12 text-blue-500 flex items-center justify-center text-xl"><i class="fas fa-envelope"></i></div>
+          <h3 class="font-black text-base">Account Email</h3>
+          <p class="text-[11.5px] text-[var(--sy-text-secondary)]">Used for login password reset and account deletion verification. Separate from your 2FA recovery email.</p>
+        </div>
+        <div>
+          <div class="flex items-center justify-between mb-1">
+            <label class="text-[11px] font-bold text-[var(--sy-text-muted)]">Email Address</label>
+            <button id="btn-account-email-remove" type="button" onclick="removeVerifiedAccountEmail().then(() => closeBottomSheet('sheet-account-email-verify'))" class="hidden text-[11px] font-bold text-rose-500 hover:underline">Remove</button>
+          </div>
+          <input id="account-email-input" type="email" autocomplete="email" placeholder="name@gmail.com" class="w-full p-3.5 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] focus:border-blue-500 outline-none text-sm font-semibold">
+          <p id="account-email-step1-error" class="hidden text-[11px] font-semibold text-rose-500 mt-1.5"></p>
+        </div>
+        <div class="flex gap-2 font-bold text-xs">
+          <button id="btn-account-email-next" type="button" onclick="submitAccountEmailStep1()" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white py-3 rounded-xl">Next</button>
+          <button type="button" onclick="closeBottomSheet('sheet-account-email-verify')" class="flex-1 bg-[var(--sy-surface-muted)] py-3 rounded-xl">Cancel</button>
+        </div>
+      </div>
+
+      <!-- Step 2: Enter 6-Digit Verification OTP -->
+      <div id="account-email-step-2" class="hidden space-y-3.5">
+        <div class="text-center space-y-1">
+          <div class="w-12 h-12 mx-auto rounded-2xl bg-blue-500/12 text-blue-500 flex items-center justify-center text-xl"><i class="fas fa-envelope-open-text"></i></div>
+          <h3 class="font-black text-base">Verify Email Code</h3>
+          <p id="account-email-step2-status" class="text-[11.5px] text-[var(--sy-text-secondary)]">Enter the 6-digit code sent to your email.</p>
+        </div>
+        <input id="account-email-otp-input" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="000000" class="w-full p-3.5 text-center tracking-[0.4em] font-mono bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-xl outline-none focus:border-blue-500 text-lg font-black">
+        <p id="account-email-step2-error" class="hidden text-[11px] font-semibold text-rose-500 pl-1"></p>
+        <div class="flex gap-2 font-bold text-xs">
+          <button id="btn-account-email-confirm" type="button" onclick="submitAccountEmailVerifyOtp()" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white py-3 rounded-xl">Verify</button>
+          <button type="button" onclick="backToAccountEmailStep1()" class="flex-1 bg-[var(--sy-surface-muted)] py-3 rounded-xl">Back</button>
+        </div>
+        <button id="btn-resend-account-email-otp" type="button" onclick="resendAccountEmailOtp()" class="w-full text-center text-[11px] font-bold text-blue-500 hover:underline py-1">Resend 6-digit code</button>
       </div>
     </div>
   </div>
@@ -2600,137 +2841,41 @@ export function renderAppShellHtml(): string {
     </div>
   </div>
 
-  <!-- TELEGRAM-STYLE ATTACH BOTTOM SHEET (Gallery | File | Location | Article | Contact — NO locks/stars/AI) -->
+  <!-- SIMPLIFIED CHAT MEDIA ATTACH BOTTOM SHEET (Camera | Gallery | File only) -->
   <div id="sheet-chat-attach" data-bottom-sheet class="fixed inset-0 z-[125] bg-black/70 hidden flex items-end justify-center">
-    <div id="chat-attach-panel" class="sy-sheet-panel w-full max-w-md h-[68dvh] max-h-[92dvh] bg-[#171b22] text-white rounded-t-3xl border-t border-white/10 flex flex-col overflow-hidden relative">
+    <div id="chat-attach-panel" class="sy-sheet-panel w-full max-w-md max-h-[82dvh] bg-[#171b22] text-white rounded-t-3xl border-t border-white/10 flex flex-col overflow-hidden relative pb-safe">
       <div id="chat-attach-drag-handle" data-sheet-handle class="w-10 h-1 rounded-full bg-white/25 mx-auto mt-2.5 mb-2 cursor-grab shrink-0"></div>
 
-      <!-- Expanded full-screen Gallery header (Pic 6) -->
+      <!-- Expanded full-screen Gallery header -->
       <div id="chat-gallery-expanded-header" class="hidden flex items-center justify-between px-3 py-2.5 pt-safe border-b border-white/10 shrink-0 bg-[#171b22]">
         <button type="button" onclick="setGalleryExpanded(false)" aria-label="Collapse gallery" class="w-9 h-9 rounded-full bg-white/10 flex items-center justify-center text-white active:scale-90 transition">
           <i class="fas fa-arrow-left text-sm"></i>
         </button>
-        <button type="button" onclick="triggerAttachGalleryPicker('image/*,video/*')" class="px-4 py-1.5 rounded-full bg-white/10 text-sm font-bold flex items-center gap-1.5">
-          <span>Gallery</span><i class="fas fa-chevron-down text-[10px]"></i>
-        </button>
-        <button type="button" onclick="triggerAttachGalleryPicker('image/*,video/*')" aria-label="Gallery options" class="w-9 h-9 rounded-full bg-white/10 flex items-center justify-center text-white active:scale-90 transition">
-          <i class="fas fa-ellipsis-v text-xs"></i>
+        <span class="px-4 py-1.5 rounded-full bg-white/10 text-sm font-bold">Gallery</span>
+        <button type="button" onclick="triggerAttachGalleryPicker('image/*,video/*')" aria-label="Open gallery" class="w-9 h-9 rounded-full bg-white/10 flex items-center justify-center text-white active:scale-90 transition">
+          <i class="far fa-images text-xs"></i>
         </button>
       </div>
 
-      <!-- Tab 1: Gallery -->
-      <div id="chat-attach-tab-gallery" class="flex-1 overflow-y-auto no-scrollbar px-2 pb-20">
-        <div id="chat-attach-gallery-grid" class="grid grid-cols-3 gap-1.5 pt-1"></div>
+      <!-- Primary 3-button side-by-side quick actions: Camera | Gallery | File -->
+      <div id="chat-attach-quick-actions" class="grid grid-cols-3 gap-2.5 px-3.5 pt-1 pb-3 shrink-0">
+        <button type="button" data-attach-action="camera" onclick="triggerAttachGalleryPicker('image/*,video/*','environment')" class="flex flex-col items-center justify-center gap-2 py-4 rounded-2xl bg-[#202630] hover:bg-[#2a313e] border border-white/8 text-white transition active:scale-95">
+          <span class="w-11 h-11 rounded-full bg-blue-500/20 text-blue-400 flex items-center justify-center text-lg"><i class="fas fa-camera"></i></span>
+          <span class="text-xs font-extrabold tracking-tight">Camera</span>
+        </button>
+        <button type="button" data-attach-action="gallery" onclick="triggerAttachGalleryPicker('image/*,video/*')" class="flex flex-col items-center justify-center gap-2 py-4 rounded-2xl bg-[#202630] hover:bg-[#2a313e] border border-white/8 text-white transition active:scale-95">
+          <span class="w-11 h-11 rounded-full bg-emerald-500/20 text-emerald-400 flex items-center justify-center text-lg"><i class="far fa-images"></i></span>
+          <span class="text-xs font-extrabold tracking-tight">Gallery</span>
+        </button>
+        <button type="button" data-attach-action="file" onclick="triggerAttachGenericFilePicker('*/*')" class="flex flex-col items-center justify-center gap-2 py-4 rounded-2xl bg-[#202630] hover:bg-[#2a313e] border border-white/8 text-white transition active:scale-95">
+          <span class="w-11 h-11 rounded-full bg-amber-500/20 text-amber-400 flex items-center justify-center text-lg"><i class="far fa-file-alt"></i></span>
+          <span class="text-xs font-extrabold tracking-tight">File</span>
+        </button>
       </div>
 
-      <!-- Tab 2: File (Pic 7) -->
-      <div id="chat-attach-tab-file" class="hidden flex-1 overflow-y-auto no-scrollbar px-3 pb-24 space-y-3 pt-1">
-        <div class="rounded-2xl bg-[#202630] border border-white/5 overflow-hidden divide-y divide-white/5">
-          <button type="button" onclick="triggerAttachGenericFilePicker('*/*')" class="w-full px-4 py-3 flex items-center gap-3.5 hover:bg-white/5 text-left transition">
-            <span class="w-10 h-10 rounded-full bg-blue-500 text-white flex items-center justify-center shrink-0"><i class="fas fa-folder text-sm"></i></span>
-            <div class="min-w-0 flex-1">
-              <p class="text-[14px] font-bold">Internal Storage</p>
-              <p class="text-[11.5px] text-zinc-400">Browse your device files</p>
-            </div>
-          </button>
-          <button type="button" onclick="triggerAttachGenericFilePicker('.pdf,.doc,.docx,.txt,.zip,.apk,*/*')" class="w-full px-4 py-3 flex items-center gap-3.5 hover:bg-white/5 text-left transition">
-            <span class="w-10 h-10 rounded-full bg-sky-500 text-white flex items-center justify-center shrink-0"><i class="fas fa-paper-plane text-sm"></i></span>
-            <div class="min-w-0 flex-1">
-              <p class="text-[14px] font-bold">Syphra</p>
-              <p class="text-[11.5px] text-zinc-400">Browse documents &amp; apps</p>
-            </div>
-          </button>
-          <button type="button" onclick="triggerAttachGenericFilePicker('image/*,video/*')" class="w-full px-4 py-3 flex items-center gap-3.5 hover:bg-white/5 text-left transition">
-            <span class="w-10 h-10 rounded-full bg-purple-500 text-white flex items-center justify-center shrink-0"><i class="far fa-images text-sm"></i></span>
-            <div class="min-w-0 flex-1">
-              <p class="text-[14px] font-bold">Gallery</p>
-              <p class="text-[11.5px] text-zinc-400">To send images without compression</p>
-            </div>
-          </button>
-        </div>
-
-        <div class="rounded-2xl bg-[#202630] border border-white/5 overflow-hidden">
-          <p class="px-4 pt-3 pb-1 text-[12px] font-extrabold text-sky-400">Recent files</p>
-          <div id="chat-attach-recent-files" class="divide-y divide-white/5"></div>
-        </div>
-      </div>
-
-      <!-- Tab 3: Location -->
-      <div id="chat-attach-tab-location" class="hidden flex-1 overflow-y-auto no-scrollbar px-3 pb-24 space-y-3 pt-1">
-        <div class="rounded-2xl bg-[#202630] border border-white/5 p-4 text-center space-y-3">
-          <span class="w-12 h-12 rounded-full bg-emerald-500/20 text-emerald-400 mx-auto flex items-center justify-center text-xl"><i class="fas fa-map-marker-alt"></i></span>
-          <div>
-            <p class="text-sm font-extrabold">Share Location</p>
-            <p class="text-xs text-zinc-400 mt-0.5">Send your live GPS coordinates or a nearby place</p>
-          </div>
-          <button id="btn-send-current-location" type="button" onclick="sendCurrentChatLocation()" class="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold active:scale-[0.98] transition">Send My Current Location</button>
-        </div>
-        <div class="rounded-2xl bg-[#202630] border border-white/5 overflow-hidden divide-y divide-white/5">
-          <button type="button" onclick="sendPresetChatLocation('Dhaka, Bangladesh', 23.8103, 90.4125)" class="w-full px-4 py-3 flex items-center gap-3 hover:bg-white/5 text-left transition">
-            <i class="fas fa-map-pin text-emerald-400 w-5 text-center"></i>
-            <div><p class="text-xs font-bold">Dhaka, Bangladesh</p><p class="text-[10.5px] text-zinc-400">23.8103, 90.4125</p></div>
-          </button>
-          <button type="button" onclick="sendPresetChatLocation('Chattogram, Bangladesh', 22.3569, 91.7832)" class="w-full px-4 py-3 flex items-center gap-3 hover:bg-white/5 text-left transition">
-            <i class="fas fa-map-pin text-emerald-400 w-5 text-center"></i>
-            <div><p class="text-xs font-bold">Chattogram, Bangladesh</p><p class="text-[10.5px] text-zinc-400">22.3569, 91.7832</p></div>
-          </button>
-          <button type="button" onclick="sendPresetChatLocation('Kolkata, India', 22.5726, 88.3639)" class="w-full px-4 py-3 flex items-center gap-3 hover:bg-white/5 text-left transition">
-            <i class="fas fa-map-pin text-emerald-400 w-5 text-center"></i>
-            <div><p class="text-xs font-bold">Kolkata, India</p><p class="text-[10.5px] text-zinc-400">22.5726, 88.3639</p></div>
-          </button>
-        </div>
-      </div>
-
-      <!-- Tab 4: Article (Pic 8 — styled Telegram article composer, NO AI button, NO locks/stars) -->
-      <div id="chat-attach-tab-article" class="hidden flex-1 flex flex-col px-4 pb-20 pt-1 overflow-hidden">
-        <div class="flex items-center justify-between mb-2 shrink-0">
-          <div class="flex items-center gap-2 bg-white/10 rounded-full px-2 py-1">
-            <button type="button" onclick="articleUndo()" aria-label="Undo" class="w-7 h-7 rounded-full hover:bg-white/10 flex items-center justify-center text-zinc-200"><i class="fas fa-undo text-xs"></i></button>
-            <button type="button" onclick="articleRedo()" aria-label="Redo" class="w-7 h-7 rounded-full hover:bg-white/10 flex items-center justify-center text-zinc-200"><i class="fas fa-redo text-xs"></i></button>
-          </div>
-          <span class="text-[11px] font-bold text-zinc-400 uppercase tracking-wider">Article</span>
-        </div>
-        <input id="chat-article-title" type="text" placeholder="Title" class="w-full bg-transparent text-2xl font-serif font-bold text-white placeholder:text-zinc-500 outline-none py-1.5 border-b border-white/10 shrink-0">
-        <textarea id="chat-article-body" oninput="trackArticleBodyHistory()" placeholder="Type something..." class="flex-1 w-full bg-transparent text-[15px] leading-relaxed text-zinc-100 placeholder:text-zinc-500 outline-none resize-none py-3 hide-scrollbar"></textarea>
-        <div class="flex items-center justify-between gap-2 pt-2 border-t border-white/10 shrink-0">
-          <div class="flex items-center gap-1 overflow-x-auto no-scrollbar">
-            <button type="button" onclick="applyArticleFormat('emoji')" aria-label="Insert emoji" class="w-9 h-9 rounded-full hover:bg-white/10 flex items-center justify-center text-zinc-300"><i class="far fa-smile text-base"></i></button>
-            <button type="button" onclick="applyArticleFormat('bold')" aria-label="Bold text" class="w-9 h-9 rounded-full hover:bg-white/10 flex items-center justify-center text-zinc-200 font-serif font-bold text-base">Aa</button>
-            <button type="button" onclick="applyArticleFormat('list')" aria-label="Bullet list" class="w-9 h-9 rounded-full hover:bg-white/10 flex items-center justify-center text-zinc-300"><i class="fas fa-list-ul text-sm"></i></button>
-            <button type="button" onclick="applyArticleFormat('quote')" aria-label="Quote block" class="w-9 h-9 rounded-full hover:bg-white/10 flex items-center justify-center text-zinc-300"><i class="fas fa-quote-left text-sm"></i></button>
-            <button type="button" onclick="applyArticleFormat('code')" aria-label="Code block" class="w-9 h-9 rounded-full hover:bg-white/10 flex items-center justify-center text-zinc-300"><i class="fas fa-code text-sm"></i></button>
-            <button type="button" onclick="switchChatAttachTab('file')" aria-label="Attach file" class="w-9 h-9 rounded-full hover:bg-white/10 flex items-center justify-center text-zinc-300 -rotate-45"><i class="fas fa-paperclip text-sm"></i></button>
-          </div>
-          <button type="button" onclick="sendChatArticle()" aria-label="Send article" class="w-10 h-10 rounded-full bg-[#4b7bec] hover:bg-blue-600 text-white flex items-center justify-center shadow-lg shrink-0 active:scale-95 transition">
-            <i class="fas fa-paper-plane text-sm"></i>
-          </button>
-        </div>
-      </div>
-
-      <!-- Tab 5: Contact -->
-      <div id="chat-attach-tab-contact" class="hidden flex-1 overflow-y-auto no-scrollbar px-2 pb-24 pt-1">
-        <div id="chat-attach-contacts-list" class="divide-y divide-white/5"></div>
-      </div>
-
-      <!-- Floating Telegram 5-tab bottom nav -->
-      <div id="chat-attach-bottom-nav" class="absolute inset-x-3 bottom-3 pb-safe pointer-events-none flex justify-center">
-        <div class="pointer-events-auto w-full bg-[#222832]/95 backdrop-blur-lg border border-white/10 rounded-full p-1 flex items-center justify-between gap-0.5 shadow-2xl">
-          <button type="button" data-attach-nav="gallery" onclick="switchChatAttachTab('gallery')" class="flex-1 py-2 rounded-full bg-blue-500/20 text-blue-400 flex flex-col items-center gap-0.5 text-[10px] font-bold transition">
-            <i class="far fa-image text-sm"></i><span>Gallery</span>
-          </button>
-          <button type="button" data-attach-nav="file" onclick="switchChatAttachTab('file')" class="flex-1 py-2 rounded-full text-zinc-300 flex flex-col items-center gap-0.5 text-[10px] font-bold transition">
-            <i class="far fa-file text-sm"></i><span>File</span>
-          </button>
-          <button type="button" data-attach-nav="location" onclick="switchChatAttachTab('location')" class="flex-1 py-2 rounded-full text-zinc-300 flex flex-col items-center gap-0.5 text-[10px] font-bold transition">
-            <i class="fas fa-map-marker-alt text-sm"></i><span>Location</span>
-          </button>
-          <button type="button" data-attach-nav="article" onclick="switchChatAttachTab('article')" class="flex-1 py-2 rounded-full text-zinc-300 flex flex-col items-center gap-0.5 text-[10px] font-bold transition">
-            <i class="far fa-newspaper text-sm"></i><span>Article</span>
-          </button>
-          <button type="button" data-attach-nav="contact" onclick="switchChatAttachTab('contact')" class="flex-1 py-2 rounded-full text-zinc-300 flex flex-col items-center gap-0.5 text-[10px] font-bold transition">
-            <i class="far fa-user text-sm"></i><span>Contact</span>
-          </button>
-        </div>
+      <!-- Recent media quick-pick grid (only shown when recent chat media exists) -->
+      <div id="chat-attach-tab-gallery" class="flex-1 overflow-y-auto no-scrollbar px-3 pb-4">
+        <div id="chat-attach-gallery-grid" class="grid grid-cols-3 gap-1.5"></div>
       </div>
     </div>
   </div>
@@ -2884,16 +3029,20 @@ export function renderAppShellHtml(): string {
             </div>
             <span id="chatlock-autolock-label" class="text-xs font-bold text-blue-500">Immediately</span>
           </button>
-          <button type="button" onclick="openRecoveryEmailSheet('chatlock')" class="w-full min-h-[54px] px-4 py-3.5 text-left flex items-center justify-between gap-2 hover:bg-[var(--sy-surface-muted)] transition">
-            <div class="flex items-center gap-3 min-w-0">
+          <div class="w-full min-h-[54px] px-4 py-3.5 flex items-center justify-between gap-2 hover:bg-[var(--sy-surface-muted)] transition">
+            <button type="button" onclick="openRecoveryEmailSheet('chatlock')" class="flex items-center gap-3 min-w-0 flex-1 text-left">
               <span class="w-8 h-8 rounded-xl bg-sky-500/12 text-sky-500 flex items-center justify-center shrink-0"><i class="fas fa-envelope text-xs"></i></span>
               <div class="min-w-0">
                 <p class="text-sm font-bold">Recovery Email</p>
                 <p id="chatlock-recovery-label" class="text-[11px] text-[var(--sy-text-muted)] truncate">Not set</p>
               </div>
+            </button>
+            <div class="flex items-center gap-2 shrink-0">
+              <button id="btn-chatlock-verify-recovery" type="button" onclick="verifyRecoveryEmail('chatlock')" class="hidden px-2.5 py-1 rounded-full bg-amber-400/20 text-amber-500 hover:bg-amber-400/30 border border-amber-400/40 text-[10px] font-black uppercase tracking-wide transition active:scale-95">Verify</button>
+              <span id="chatlock-recovery-verified-badge" class="hidden px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-500 text-[10px] font-extrabold"><i class="fas fa-check-circle mr-1"></i>Verified</span>
+              <button type="button" onclick="openRecoveryEmailSheet('chatlock')" aria-label="Edit recovery email" class="text-[var(--sy-text-muted)] p-1"><i class="fas fa-chevron-right text-xs"></i></button>
             </div>
-            <i class="fas fa-chevron-right text-xs text-[var(--sy-text-muted)] shrink-0"></i>
-          </button>
+          </div>
         </section>
 
         <section class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)]">
@@ -3081,16 +3230,20 @@ export function renderAppShellHtml(): string {
             </div>
             <i class="fas fa-chevron-right text-xs text-[var(--sy-text-muted)]"></i>
           </button>
-          <button type="button" onclick="openRecoveryEmailSheet('2fa')" class="w-full min-h-[54px] px-4 py-3.5 text-left flex items-center justify-between gap-2 hover:bg-[var(--sy-surface-muted)] transition">
-            <div class="flex items-center gap-3 min-w-0">
+          <div class="w-full min-h-[54px] px-4 py-3.5 flex items-center justify-between gap-2 hover:bg-[var(--sy-surface-muted)] transition">
+            <button type="button" onclick="openRecoveryEmailSheet('2fa')" class="flex items-center gap-3 min-w-0 flex-1 text-left">
               <span class="w-8 h-8 rounded-xl bg-sky-500/12 text-sky-500 flex items-center justify-center shrink-0"><i class="fas fa-envelope text-xs"></i></span>
               <div class="min-w-0">
                 <p class="text-sm font-bold">Recovery Email</p>
                 <p id="twofa-recovery-label" class="text-[11px] text-[var(--sy-text-muted)] truncate">Not set</p>
               </div>
+            </button>
+            <div class="flex items-center gap-2 shrink-0">
+              <button id="btn-twofa-verify-recovery" type="button" onclick="verifyRecoveryEmail('2fa')" class="hidden px-2.5 py-1 rounded-full bg-amber-400/20 text-amber-500 hover:bg-amber-400/30 border border-amber-400/40 text-[10px] font-black uppercase tracking-wide transition active:scale-95">Verify</button>
+              <span id="twofa-recovery-verified-badge" class="hidden px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-500 text-[10px] font-extrabold"><i class="fas fa-check-circle mr-1"></i>Verified</span>
+              <button type="button" onclick="openRecoveryEmailSheet('2fa')" aria-label="Edit recovery email" class="text-[var(--sy-text-muted)] p-1"><i class="fas fa-chevron-right text-xs"></i></button>
             </div>
-            <i class="fas fa-chevron-right text-xs text-[var(--sy-text-muted)] shrink-0"></i>
-          </button>
+          </div>
         </section>
 
         <section id="setup-2fa-disable-container" class="mt-4 bg-[var(--sy-surface)] border-y border-[var(--sy-border)]">
@@ -3107,7 +3260,7 @@ export function renderAppShellHtml(): string {
           <span class="w-10 h-10 rounded-full bg-blue-500/15 text-blue-500 flex items-center justify-center shrink-0"><i class="fas fa-shield-alt text-base"></i></span>
           <div class="min-w-0">
             <p id="twofa-form-title" class="text-sm font-bold text-[var(--sy-text)]">Set Up 2FA Passcode</p>
-            <p class="text-xs text-[var(--sy-text-secondary)] leading-relaxed">Choose a passcode of 6+ characters and optionally add a valid recovery email.</p>
+            <p class="text-xs text-[var(--sy-text-secondary)] leading-relaxed">Choose a passcode of 6+ characters. You can add and verify a separate 2FA recovery email after activation.</p>
           </div>
         </section>
 
@@ -3123,9 +3276,6 @@ export function renderAppShellHtml(): string {
             <button type="button" data-toggle-pass="setup-2fa-conf-pass" onclick="togglePasswordVisibility('setup-2fa-conf-pass', this)" aria-label="Show password" aria-pressed="false" class="absolute right-3 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] transition">
               <i class="far fa-eye text-xs"></i>
             </button>
-          </div>
-          <div class="relative px-4 py-3 flex items-center">
-            <input id="setup-2fa-recovery" type="email" autocomplete="email" placeholder="Recovery Email (optional, real email only)" class="w-full py-2 bg-transparent outline-none text-sm font-semibold text-[var(--sy-text)] placeholder:text-[var(--sy-text-muted)]">
           </div>
         </section>
         <p id="setup-2fa-error" class="hidden px-4 pt-2 text-[11.5px] font-semibold text-rose-500"></p>
@@ -3195,7 +3345,7 @@ export function renderAppShellHtml(): string {
           <button id="btn-forgot-password-confirm" type="button" onclick="submitForgotPasswordConfirmOtp()" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white py-3 rounded-xl text-xs">Reset Password</button>
           <button type="button" onclick="backToForgotPasswordStep1()" class="flex-1 bg-[var(--sy-surface-muted)] py-3 rounded-xl text-xs">Back</button>
         </div>
-        <button type="button" onclick="resendForgotPasswordOtp()" class="w-full text-center text-[11px] font-bold text-blue-500 hover:underline py-1">Resend 6-digit code</button>
+        <button id="btn-resend-forgot-otp" type="button" onclick="resendForgotPasswordOtp()" class="w-full text-center text-[11px] font-bold text-blue-500 hover:underline py-1">Resend 6-digit code</button>
       </div>
     </div>
   </div>
@@ -3206,8 +3356,8 @@ export function renderAppShellHtml(): string {
       <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab"></div>
       <div class="text-center space-y-1">
         <div class="w-12 h-12 mx-auto rounded-2xl bg-blue-500/12 text-blue-500 flex items-center justify-center text-xl"><i class="fas fa-envelope-open-text"></i></div>
-        <h3 class="font-black text-base">Verify Email</h3>
-        <p class="text-[11.5px] text-[var(--sy-text-secondary)]">Enter the 6-digit verification code sent by Syphra to <strong id="verify-email-otp-target" data-i18n-skip class="text-[var(--sy-text)]"></strong>.</p>
+        <h3 id="verify-email-otp-title" class="font-black text-base">Verify Email</h3>
+        <p id="verify-email-otp-status" class="text-[11.5px] text-[var(--sy-text-secondary)]">Sending a 6-digit verification code to <strong id="verify-email-otp-target" data-i18n-skip class="text-[var(--sy-text)]"></strong>...</p>
       </div>
       <input id="verify-email-otp-code" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="000000" class="w-full p-3.5 text-center tracking-[0.4em] font-mono bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-xl outline-none focus:border-blue-500 text-lg font-black">
       <p id="verify-email-otp-error" class="hidden text-[11px] font-semibold text-rose-500 pl-1"></p>
@@ -3215,7 +3365,50 @@ export function renderAppShellHtml(): string {
         <button id="btn-verify-email-otp-confirm" type="button" onclick="submitVerifyEmailOtp()" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white py-3 rounded-xl text-xs">Confirm</button>
         <button type="button" onclick="closeBottomSheet('sheet-verify-email-otp')" class="flex-1 bg-[var(--sy-surface-muted)] py-3 rounded-xl text-xs">Cancel</button>
       </div>
-      <button type="button" onclick="resendVerifyEmailOtp()" class="w-full text-center text-[11px] font-bold text-blue-500 hover:underline py-1">Resend 6-digit code</button>
+      <button id="btn-resend-verify-otp" type="button" onclick="resendVerifyEmailOtp()" class="w-full text-center text-[11px] font-bold text-blue-500 hover:underline py-1">Resend 6-digit code</button>
+    </div>
+  </div>
+
+  <!-- DELETE ACCOUNT PASSWORD + EMAIL OTP CONFIRMATION SHEET -->
+  <div id="sheet-delete-account-confirm" data-bottom-sheet class="fixed inset-0 z-[545] bg-black/75 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-sm bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe space-y-3.5">
+      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab"></div>
+
+      <!-- Step 1: Confirm Account Password -->
+      <div id="delete-account-step-1" class="space-y-3.5">
+        <div class="text-center space-y-1">
+          <div class="w-12 h-12 mx-auto rounded-2xl bg-rose-500/12 text-rose-500 flex items-center justify-center text-xl"><i class="fas fa-user-times"></i></div>
+          <h3 class="font-black text-base text-rose-500">Delete Account</h3>
+          <p class="text-[11.5px] text-[var(--sy-text-secondary)]">Enter your account password to permanently delete your Syphra account and all associated data. This cannot be undone.</p>
+        </div>
+        <div class="relative">
+          <input id="delete-account-pass-input" type="password" autocomplete="current-password" placeholder="Confirm Account Password" class="w-full p-3.5 pr-11 bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-xl outline-none focus:border-rose-500 text-sm font-semibold">
+          <button type="button" data-toggle-pass="delete-account-pass-input" onclick="togglePasswordVisibility('delete-account-pass-input', this)" aria-label="Show password" aria-pressed="false" class="absolute right-3 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] transition">
+            <i class="far fa-eye text-xs"></i>
+          </button>
+        </div>
+        <p id="delete-account-error" class="hidden text-[11px] font-semibold text-rose-500 pl-1"></p>
+        <div class="flex gap-2 font-bold">
+          <button id="btn-confirm-delete-account" type="button" onclick="confirmDeleteMyAccountWithPassword()" class="flex-1 bg-rose-600 hover:bg-rose-700 text-white py-3 rounded-xl text-xs">Continue</button>
+          <button type="button" onclick="closeBottomSheet('sheet-delete-account-confirm')" class="flex-1 bg-[var(--sy-surface-muted)] py-3 rounded-xl text-xs">Cancel</button>
+        </div>
+      </div>
+
+      <!-- Step 2: 6-digit Email OTP Verification (for accounts with verified email) -->
+      <div id="delete-account-step-2" class="hidden space-y-3.5">
+        <div class="text-center space-y-1">
+          <div class="w-12 h-12 mx-auto rounded-2xl bg-rose-500/12 text-rose-500 flex items-center justify-center text-xl"><i class="fas fa-shield-alt"></i></div>
+          <h3 class="font-black text-base text-rose-500">Confirm Deletion Code</h3>
+          <p id="delete-account-otp-status" class="text-[11.5px] text-[var(--sy-text-secondary)]">Enter the 6-digit code sent to your verified email to permanently delete your account.</p>
+        </div>
+        <input id="delete-account-otp-input" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="000000" class="w-full p-3.5 text-center tracking-[0.4em] font-mono bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-xl outline-none focus:border-rose-500 text-lg font-black">
+        <p id="delete-account-otp-error" class="hidden text-[11px] font-semibold text-rose-500 pl-1"></p>
+        <div class="flex gap-2 font-bold">
+          <button id="btn-confirm-delete-account-otp" type="button" onclick="confirmDeleteMyAccountWithOtp()" class="flex-1 bg-rose-600 hover:bg-rose-700 text-white py-3 rounded-xl text-xs">Delete Permanently</button>
+          <button type="button" onclick="backToDeleteAccountStep1()" class="flex-1 bg-[var(--sy-surface-muted)] py-3 rounded-xl text-xs">Back</button>
+        </div>
+        <button id="btn-resend-delete-otp" type="button" onclick="resendDeleteAccountOtp()" class="w-full text-center text-[11px] font-bold text-rose-500 hover:underline py-1">Resend 6-digit code</button>
+      </div>
     </div>
   </div>
 
@@ -3840,6 +4033,34 @@ export function renderAppShellHtml(): string {
         <button id="confirm-sheet-cancel-btn" type="button" class="flex-1 bg-[var(--sy-surface-muted)] py-3 rounded-xl text-xs">Cancel</button>
       </div>
     </div>
+  </div>
+
+  <!-- GUEST PUBLIC VIEWER (No Login Required for Public Share Links) -->
+  <div id="screen-public-viewer" class="fixed inset-0 z-[260] bg-[var(--sy-bg)] text-[var(--sy-text)] hidden flex flex-col">
+    <header class="glass sticky top-0 z-10 px-4 py-3 border-b border-[var(--sy-border)] flex items-center justify-between gap-3">
+      <div class="flex items-center gap-2.5 min-w-0">
+        <img src="${BRAND_FALLBACK_ICON}" alt="Syphra" class="w-8 h-8 rounded-xl object-cover border border-[var(--sy-border)] shrink-0">
+        <div class="min-w-0">
+          <p id="public-viewer-title" class="text-sm font-black name-font truncate leading-tight">Syphra Preview</p>
+          <p class="text-[10px] font-semibold text-[var(--sy-text-muted)] truncate">Public View</p>
+        </div>
+      </div>
+      <div class="flex items-center gap-2 shrink-0">
+        <button type="button" onclick="copyGuestPublicViewerLink()" aria-label="Copy link" class="w-9 h-9 rounded-full bg-[var(--sy-surface-muted)] border border-[var(--sy-border)] flex items-center justify-center text-xs hover:border-blue-500 transition">
+          <i class="fas fa-link"></i>
+        </button>
+        <button type="button" onclick="proceedFromGuestViewerToSignIn()" class="px-3.5 py-2 rounded-full bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold transition">Sign In</button>
+      </div>
+    </header>
+    <main class="flex-1 overflow-y-auto px-4 py-5 pb-12">
+      <div class="max-w-lg mx-auto space-y-4">
+        <div id="public-viewer-body"></div>
+        <div class="rounded-2xl border border-[var(--sy-border)] bg-[var(--sy-surface)] p-4 text-center space-y-2.5">
+          <p class="text-xs font-bold text-[var(--sy-text)]">Want to like, comment, message, or follow?</p>
+          <button type="button" onclick="proceedFromGuestViewerToSignIn()" class="w-full py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold transition active:scale-[0.98]">Open in Syphra / Sign In</button>
+        </div>
+      </div>
+    </main>
   </div>
 `;
 }

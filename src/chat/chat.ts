@@ -5,7 +5,7 @@ import { openConfirmSheet } from '../components/confirmModal';
 import { showToast } from '../components/toast';
 import { clearSyphraVideoContainer, mountSyphraVideoPlayer } from '../components/videoPlayer';
 import { auth, rtdb } from '../firebase/client';
-import { getCachedUserProfile, seedContactsCache } from '../posts/posts';
+import { getCachedUserProfile, pauseAllFeedVideos, seedContactsCache } from '../posts/posts';
 import type { ChatMessage, ChatSummary, GroupRecord, MessageReplyPreview } from '../types/models';
 import {
   readCachedChatMessages,
@@ -15,6 +15,7 @@ import {
 } from '../utils/appCache';
 import { openSafeFilePicker, uploadMediaFile } from '../utils/media';
 import { requireOnline, runLockedAction } from '../utils/network';
+import { isEnterSendsEnabled, isReadReceiptsEnabled } from '../utils/preferences';
 import {
   buildAvatarFallback,
   escapeHtml,
@@ -53,6 +54,192 @@ let activeVoicePointerId: number | null = null;
 let unreadOnlyFilter = false;
 let dropdownDismissBound = false;
 let activeVoiceAudioEl: HTMLAudioElement | null = null;
+let pendingChatViewOnce = false;
+let activePreviewDownload: { url: string; name: string; ext?: string } | null = null;
+
+const BINARY_FILE_EXTENSIONS = new Set([
+  'zip', 'rar', '7z', 'tar', 'gz', 'pdf', 'apk', 'doc', 'docx', 'xls', 'xlsx',
+  'ppt', 'pptx', 'exe', 'bin', 'mp3', 'wav', 'm4a', 'ogg', 'mp4', 'mov', 'webm',
+  'mkv', 'avi', 'jpg', 'jpeg', 'png', 'webp', 'gif', 'heic',
+]);
+
+function syncViewOnceToggleUi(): void {
+  const btn = document.getElementById('btn-toggle-view-once');
+  const badge = document.getElementById('view-once-status-badge');
+  if (btn) {
+    btn.setAttribute('aria-pressed', pendingChatViewOnce ? 'true' : 'false');
+    btn.classList.toggle('bg-emerald-500', pendingChatViewOnce);
+    btn.classList.toggle('text-white', pendingChatViewOnce);
+    btn.classList.toggle('border-emerald-400', pendingChatViewOnce);
+    btn.classList.toggle('border-solid', pendingChatViewOnce);
+    btn.classList.toggle('shadow-md', pendingChatViewOnce);
+    btn.classList.toggle('ring-2', pendingChatViewOnce);
+    btn.classList.toggle('ring-emerald-500/30', pendingChatViewOnce);
+    btn.classList.toggle('border-dashed', !pendingChatViewOnce);
+    btn.classList.toggle('border-[var(--sy-border)]', !pendingChatViewOnce);
+    btn.classList.toggle('text-[var(--sy-text-secondary)]', !pendingChatViewOnce);
+  }
+  badge?.classList.toggle('hidden', !pendingChatViewOnce);
+}
+
+export function togglePendingChatViewOnce(): void {
+  pendingChatViewOnce = !pendingChatViewOnce;
+  syncViewOnceToggleUi();
+}
+
+function buildSafeDownloadName(rawName?: string, fallbackExt?: string, fallbackBase = 'syphra-file'): string {
+  const cleaned = (rawName || '')
+    .replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '_')
+    .replace(/^\.+/, '')
+    .trim();
+  const base = cleaned || fallbackBase;
+  const ext = (fallbackExt || '').replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+  if (ext && !base.toLowerCase().endsWith(`.${ext}`)) {
+    return `${base}.${ext}`;
+  }
+  return base;
+}
+
+function getCloudinaryAttachmentUrl(safeUrl: string, fileName: string): string | null {
+  try {
+    const u = new URL(safeUrl);
+    if (!u.hostname.endsWith('res.cloudinary.com')) return null;
+    if (!/\/(image|video)\/upload\//.test(u.pathname)) return null;
+    if (u.pathname.includes('/fl_attachment')) return safeUrl;
+    const safeAttachBase = fileName.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48) || 'syphra';
+    u.pathname = u.pathname.replace(/(\/(?:image|video)\/upload\/)/, `$1fl_attachment:${safeAttachBase}/`);
+    return u.toString();
+  } catch {
+    return null;
+  }
+}
+
+function inferExtFromUrlOrName(url: string, name?: string, forceExt?: string): string {
+  if (forceExt) return forceExt.replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+  const fromName = (name || '').split('?')[0].split('.').pop();
+  if (name && name.includes('.') && fromName && fromName.length <= 8) {
+    return fromName.replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+  }
+  try {
+    const pathPart = new URL(url).pathname.split('/').pop() || '';
+    if (pathPart.includes('.')) {
+      const fromUrl = pathPart.split('.').pop() || '';
+      if (fromUrl.length <= 8) return fromUrl.replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+    }
+  } catch {
+    // ignore
+  }
+  return '';
+}
+
+function triggerAnchorDownload(href: string, fileName: string): void {
+  const a = document.createElement('a');
+  a.href = href;
+  a.download = fileName;
+  a.rel = 'noopener noreferrer';
+  a.style.display = 'none';
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => {
+    a.remove();
+  }, 150);
+}
+
+export async function downloadChatMedia(url: string, filename?: string, forceExt?: string): Promise<void> {
+  const safe = sanitizeUrl(url);
+  if (!safe) {
+    showToast('Download failed.', 'error');
+    return;
+  }
+  const ext = inferExtFromUrlOrName(safe, filename, forceExt);
+  const safeName = buildSafeDownloadName(filename, ext, ext ? `syphra-${ext}.${ext}` : 'syphra-file');
+  const isBinary = Boolean(ext && BINARY_FILE_EXTENSIONS.has(ext));
+
+  showToast('Downloading...', 'info');
+  try {
+    const res = await fetch(safe, { mode: 'cors' });
+    if (!res.ok) {
+      if (res.status === 401 || res.status === 403 || res.status === 404) {
+        showToast('This file cannot be downloaded.', 'error');
+        return;
+      }
+      throw new Error(`HTTP ${res.status}`);
+    }
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    if (isBinary && (contentType.includes('application/json') || contentType.includes('text/html'))) {
+      showToast('This file cannot be downloaded.', 'error');
+      return;
+    }
+    const blob = await res.blob();
+    if (!blob || blob.size === 0) {
+      throw new Error('Empty blob');
+    }
+    const blobType = (blob.type || '').toLowerCase();
+    if (isBinary && (blobType.includes('application/json') || blobType.includes('text/html'))) {
+      showToast('This file cannot be downloaded.', 'error');
+      return;
+    }
+    const objUrl = URL.createObjectURL(blob);
+    triggerAnchorDownload(objUrl, safeName);
+    setTimeout(() => URL.revokeObjectURL(objUrl), 2000);
+    showToast('Download started', 'success');
+  } catch {
+    const attachFallback = getCloudinaryAttachmentUrl(safe, safeName);
+    if (attachFallback) {
+      triggerAnchorDownload(attachFallback, safeName);
+      showToast('Download started', 'success');
+      return;
+    }
+    showToast('Download failed.', 'error');
+  }
+}
+
+export function downloadActivePreviewMedia(): void {
+  if (!activePreviewDownload) return;
+  void downloadChatMedia(activePreviewDownload.url, activePreviewDownload.name, activePreviewDownload.ext);
+}
+
+function setModalDownloadState(downloadInfo: { url: string; name: string; ext?: string } | null): void {
+  activePreviewDownload = downloadInfo;
+  const dlBtn = document.getElementById('app-media-modal-download-btn');
+  dlBtn?.classList.toggle('hidden', !downloadInfo);
+}
+
+export async function openViewOnceChatMedia(msgKey: string, type: 'image' | 'video', url: string): Promise<void> {
+  const myUid = appState.myData?.uid;
+  const activeId = appState.activeChatId;
+  const partnerId = appState.currentChatWithId;
+  const safe = sanitizeUrl(url);
+  if (!myUid || !activeId || !partnerId || !safe || !msgKey) {
+    showToast('Unable to open media.', 'error');
+    return;
+  }
+
+  const found = lastLoadedChatEntries.find(([k]) => k === msgKey)?.[1];
+  if (found && (found.viewOnceOpened || found.viewOnceOpenedBy?.[myUid])) {
+    showToast('Already opened', 'info');
+    return;
+  }
+  if (found && found.sender === myUid) {
+    showToast('View once', 'info');
+    return;
+  }
+
+  openAppMediaModal(type, safe, { hideDownload: true, title: '1 • View once' });
+
+  const isGroup = partnerId.startsWith('-');
+  const isBroadcast = partnerId === 'nexgen_broadcast';
+  if (isBroadcast) return;
+  const msgPath = isGroup ? `group_messages/${partnerId}/${msgKey}` : `chats/${activeId}/messages/${msgKey}`;
+  try {
+    await update(ref(rtdb, msgPath), {
+      viewOnceOpened: true,
+      [`viewOnceOpenedBy/${myUid}`]: true,
+    });
+  } catch (err) {
+    console.warn('[RTDB denied] openViewOnceChatMedia:', err);
+  }
+}
 
 function resetVoiceRecordingUi(): void {
   if (voiceTimerInterval) {
@@ -147,28 +334,29 @@ export async function resolveChatPartnerMeta(
   let name = (info?.name || '').trim();
   let pfp = (info?.pfp || '').trim();
 
-  if ((isPlaceholderChatName(name) || !pfp) && rtdb) {
-    if (isGroup) {
-      try {
-        const gSnap = await get(ref(rtdb, `groups/${partnerId}`));
-        if (gSnap.exists()) {
-          const grp = gSnap.val() as Partial<GroupRecord>;
-          if (isPlaceholderChatName(name) && grp.name) name = grp.name.trim();
-          if (!pfp && grp.pfp) pfp = grp.pfp;
-        }
-      } catch {
-        // ignore missing group
+  if (!isGroup && rtdb) {
+    try {
+      const user = await getCachedUserProfile(partnerId, { forceRefresh: true });
+      if (user) {
+        if (user.name) name = user.name.trim();
+        if (user.pfp) pfp = user.pfp;
+      } else if (partnerId !== 'nexgen_broadcast') {
+        name = 'Account Not Found';
+        pfp = '';
       }
-    } else {
-      try {
-        const user = await getCachedUserProfile(partnerId);
-        if (user) {
-          if (isPlaceholderChatName(name) && user.name) name = user.name.trim();
-          if (!pfp && user.pfp) pfp = user.pfp;
-        }
-      } catch {
-        // ignore missing user
+    } catch {
+      // ignore transient network failure
+    }
+  } else if ((isPlaceholderChatName(name) || !pfp) && rtdb && isGroup) {
+    try {
+      const gSnap = await get(ref(rtdb, `groups/${partnerId}`));
+      if (gSnap.exists()) {
+        const grp = gSnap.val() as Partial<GroupRecord>;
+        if (isPlaceholderChatName(name) && grp.name) name = grp.name.trim();
+        if (!pfp && grp.pfp) pfp = grp.pfp;
       }
+    } catch {
+      // ignore missing group
     }
   }
 
@@ -501,7 +689,7 @@ function renderChatListSnapshot(
     }
 
     const preferredPfp = (item.pfp || cachedPartner?.pfp || '').trim();
-    const needsVerifiedLookup = !partnerId.startsWith('-') && !cachedPartner;
+    const needsVerifiedLookup = !partnerId.startsWith('-');
     if (!preferredPfp || needsVerifiedLookup) {
       needsMetaResolution.push([partnerId, { ...item, name: rawName }]);
     }
@@ -517,7 +705,10 @@ function renderChatListSnapshot(
       needsMetaResolution.map(async ([partnerId, item]) => {
         const meta = await resolveChatPartnerMeta(partnerId, item);
         if (token !== chatListRenderToken || isPlaceholderChatName(meta.name)) return;
-        const safePfp = sanitizeUrl(meta.pfp, buildAvatarFallback(meta.name));
+        const isDeleted = meta.name === 'Account Not Found';
+        const safePfp = isDeleted
+          ? buildAvatarFallback('?')
+          : sanitizeUrl(meta.pfp, buildAvatarFallback(meta.name));
         const existingRow = Array.from(listEl.querySelectorAll<HTMLButtonElement>('[data-chat-partner-id]')).find(
           (el) => el.dataset.chatPartnerId === partnerId,
         );
@@ -532,10 +723,10 @@ function renderChatListSnapshot(
           const titleEl = existingRow.querySelector<HTMLElement>('[data-chat-row-title]');
           const imgEl = existingRow.querySelector<HTMLImageElement>('[data-chat-row-img]');
           if (titleEl) {
-            const isVerified = partnerId === 'nexgen_broadcast'
+            const isVerified = !isDeleted && (partnerId === 'nexgen_broadcast'
               ? Boolean(appState.broadcastConfig.isVerified)
-              : Boolean(appState.usersCache.get(partnerId)?.isVerified);
-            titleEl.innerHTML = `<span class="truncate leading-tight">${escapeHtml(meta.name)}</span>${isVerified ? getVerifiedBadgeMarkup(14) : ''}`;
+              : Boolean(appState.usersCache.get(partnerId)?.isVerified));
+            titleEl.innerHTML = `<span class="truncate leading-tight ${isDeleted ? 'text-[var(--sy-text-muted)]' : ''}">${escapeHtml(meta.name)}</span>${isVerified ? getVerifiedBadgeMarkup(14) : ''}`;
           }
           if (imgEl) imgEl.src = safePfp;
         } else {
@@ -802,6 +993,7 @@ export async function openChat(partnerUid: string, partnerName: string, partnerP
   const myUid = appState.myData?.uid;
   if (!myUid) return;
 
+  pauseAllFeedVideos();
   const sessionToken = ++activeChatSessionToken;
   appState.listeners.unregister('chat:messages');
   appState.listeners.unregister('chat:active-meta');
@@ -883,8 +1075,8 @@ export async function openChat(partnerUid: string, partnerName: string, partnerP
   document.getElementById('chat-room')?.classList.remove('hidden');
   closeChatsDropdownMenus();
 
-  // Clear unread indicator only if an active chat record already exists
-  if (rtdb) {
+  // Clear unread indicator only if an active chat record already exists and read receipts are enabled
+  if (rtdb && isReadReceiptsEnabled()) {
     const chatRef = ref(rtdb, `user_chats/${myUid}/${partnerUid}`);
     void get(chatRef).then((chatSnap) => {
       if (sessionToken !== activeChatSessionToken) return;
@@ -957,10 +1149,44 @@ export async function openChat(partnerUid: string, partnerName: string, partnerP
     );
     appState.listeners.register('chat:active-meta', unsubStatus);
 
-    // Live-hydrate verified badge & name for 1:1 chat header + chat list row
+    // Live-hydrate verified badge & name for 1:1 chat header + chat list row (or show Account Not Found if deleted)
     void get(ref(rtdb, `users/${partnerUid}`)).then((uSnap) => {
-      if (sessionToken !== activeChatSessionToken || !uSnap.exists()) return;
-      const uVal = uSnap.val() as { name?: string; isVerified?: boolean; pfp?: string };
+      if (sessionToken !== activeChatSessionToken) return;
+      const uVal = uSnap.exists()
+        ? (uSnap.val() as { name?: string; isVerified?: boolean; pfp?: string; deletedAt?: number | null })
+        : null;
+      const isDeletedAccount = !uVal || Boolean(uVal.deletedAt);
+      if (isDeletedAccount) {
+        appState.usersCache.invalidate(partnerUid);
+        if (nameEl) {
+          nameEl.classList.add('inline-flex', 'items-center', 'min-w-0', 'max-w-full');
+          nameEl.innerHTML = `<span class="truncate leading-tight">Account Not Found</span>`;
+        }
+        if (imgEl) imgEl.src = buildAvatarFallback('?');
+        if (statusEl) statusEl.textContent = 'deleted account';
+        phoneBtn?.classList.add('hidden');
+        videoBtn?.classList.add('hidden');
+        blockBtn?.classList.add('hidden');
+        inputRow?.classList.add('hidden');
+        if (blockedNotice) {
+          blockedNotice.classList.remove('hidden');
+          blockedNotice.innerHTML = '<i class="fas fa-user-slash mr-1"></i> Account Not Found — this user can no longer receive messages.';
+        }
+        appState.listeners.unregister('chat:active-meta');
+        document.querySelectorAll<HTMLElement>('[data-chat-partner-id]').forEach((row) => {
+          if (row.dataset.chatPartnerId === partnerUid) {
+            row.dataset.chatRowName = 'account not found';
+            const rowTitle = row.querySelector<HTMLElement>('[data-chat-row-title]');
+            if (rowTitle) {
+              rowTitle.innerHTML = `<span class="truncate leading-tight text-[var(--sy-text-muted)]">Account Not Found</span>`;
+            }
+            const rowImg = row.querySelector<HTMLImageElement>('[data-chat-row-img]');
+            if (rowImg) rowImg.src = buildAvatarFallback('?');
+          }
+        });
+        return;
+      }
+
       const liveName = (uVal.name || partnerName || '').trim();
       const liveVerified = Boolean(uVal.isVerified);
       const cached = appState.usersCache.get(partnerUid);
@@ -1486,21 +1712,31 @@ function renderMessageBubble(key: string, msg: ChatMessage, myUid: string): stri
         </div>`;
     } else if (msg.mediaType === 'file') {
       hideDefaultText = true;
-      const ext = (msg.fileExt || (msg.fileName || '').split('.').pop() || 'file').slice(0, 4).toLowerCase();
+      const ext = (msg.fileExt || (msg.fileName || '').split('.').pop() || 'file').slice(0, 6).toLowerCase();
       const name = msg.fileName || msg.text || 'Document';
       const sizeStr = formatFileBytes(msg.fileSize);
-      const hrefAttr = safeUrl ? `href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer"` : '';
-      const tagOpen = safeUrl ? `<a ${hrefAttr} onclick="event.stopPropagation()"` : '<div';
-      const tagClose = safeUrl ? '</a>' : '</div>';
-      richCardHtml = `
-        ${tagOpen} class="flex items-center gap-3 min-w-[205px] max-w-[250px] py-1">
-          <span class="w-11 h-11 rounded-xl ${getExtBadgeBg(ext)} text-white text-[10.5px] font-black uppercase flex items-center justify-center shrink-0 shadow-sm">${escapeHtml(ext)}</span>
-          <div class="min-w-0 flex-1">
-            <p class="text-[13px] font-bold truncate">${escapeHtml(name)}</p>
-            <p class="text-[10.5px] opacity-75 uppercase">${escapeHtml(ext)}${sizeStr ? ` • ${escapeHtml(sizeStr)}` : ''}</p>
-          </div>
-          ${safeUrl ? '<i class="fas fa-download text-xs opacity-75 shrink-0"></i>' : ''}
-        ${tagClose}`;
+      if (safeUrl) {
+        richCardHtml = `
+          <button type="button" onclick="event.stopPropagation(); downloadChatMedia('${escapeHtml(safeUrl)}','${escapeHtml(name)}','${escapeHtml(ext)}')" class="w-full text-left flex items-center gap-3 min-w-[205px] max-w-[250px] py-1 active:opacity-80 transition">
+            <span class="w-11 h-11 rounded-xl ${getExtBadgeBg(ext)} text-white text-[10.5px] font-black uppercase flex items-center justify-center shrink-0 shadow-sm">${escapeHtml(ext)}</span>
+            <div class="min-w-0 flex-1">
+              <p class="text-[13px] font-bold truncate">${escapeHtml(name)}</p>
+              <p class="text-[10.5px] opacity-75 uppercase">${escapeHtml(ext)}${sizeStr ? ` • ${escapeHtml(sizeStr)}` : ''}</p>
+            </div>
+            <span class="w-8 h-8 rounded-full bg-black/20 flex items-center justify-center shrink-0" title="Download">
+              <i class="fas fa-download text-xs opacity-90"></i>
+            </span>
+          </button>`;
+      } else {
+        richCardHtml = `
+          <div class="flex items-center gap-3 min-w-[205px] max-w-[250px] py-1">
+            <span class="w-11 h-11 rounded-xl ${getExtBadgeBg(ext)} text-white text-[10.5px] font-black uppercase flex items-center justify-center shrink-0 shadow-sm">${escapeHtml(ext)}</span>
+            <div class="min-w-0 flex-1">
+              <p class="text-[13px] font-bold truncate">${escapeHtml(name)}</p>
+              <p class="text-[10.5px] opacity-75 uppercase">${escapeHtml(ext)}${sizeStr ? ` • ${escapeHtml(sizeStr)}` : ''}</p>
+            </div>
+          </div>`;
+      }
     } else if (msg.mediaType === 'location' && typeof msg.locationLat === 'number' && typeof msg.locationLng === 'number') {
       hideDefaultText = true;
       const lat = msg.locationLat.toFixed(5);
@@ -1547,15 +1783,58 @@ function renderMessageBubble(key: string, msg: ChatMessage, myUid: string): stri
 
   let mediaHtml = '';
   if (!msg.isDeleted && safeUrl && !richCardHtml) {
-    if (msg.mediaType === 'image') {
-      mediaHtml = `<img src="${escapeHtml(safeUrl)}" alt="" loading="lazy" onclick="event.stopPropagation(); openChatMediaFullview('image','${escapeHtml(safeUrl)}')" class="rounded-xl max-w-[230px] max-h-[240px] object-cover mb-1 cursor-pointer">`;
+    if (msg.viewOnce && (msg.mediaType === 'image' || msg.mediaType === 'video')) {
+      const isOpened = Boolean(msg.viewOnceOpened || (myUid && msg.viewOnceOpenedBy?.[myUid]));
+      const typeLabel = msg.mediaType === 'video' ? '1 Video' : '1 Photo';
+      if (isOpened) {
+        mediaHtml = `
+          <div onclick="event.stopPropagation()" class="flex items-center gap-2.5 px-3 py-2 rounded-xl bg-black/15 opacity-75 min-w-[168px] mb-1 select-none">
+            <span class="w-7 h-7 rounded-full border border-current/40 flex items-center justify-center text-[11px] shrink-0"><i class="far fa-eye-slash"></i></span>
+            <div class="min-w-0">
+              <p class="text-[12.5px] font-bold leading-tight italic">Opened</p>
+              <p class="text-[10px] opacity-75 leading-tight">${escapeHtml(typeLabel)}</p>
+            </div>
+          </div>`;
+      } else if (isMe) {
+        mediaHtml = `
+          <div onclick="event.stopPropagation()" class="flex items-center gap-2.5 px-3 py-2 rounded-xl bg-black/15 min-w-[168px] mb-1 select-none">
+            <span class="w-7 h-7 rounded-full border-2 border-dashed border-current/60 flex items-center justify-center text-[11px] font-black shrink-0">1</span>
+            <div class="min-w-0">
+              <p class="text-[12.5px] font-bold leading-tight">${escapeHtml(typeLabel)}</p>
+              <p class="text-[10px] opacity-80 leading-tight">View once</p>
+            </div>
+          </div>`;
+      } else {
+        mediaHtml = `
+          <button type="button" onclick="event.stopPropagation(); openViewOnceChatMedia('${escapeHtml(key)}','${msg.mediaType}','${escapeHtml(safeUrl)}')" class="w-full text-left flex items-center gap-2.5 px-3 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/35 min-w-[180px] mb-1 active:scale-[0.98] transition">
+            <span class="w-7 h-7 rounded-full bg-emerald-500 text-white flex items-center justify-center text-[12px] font-black shrink-0 shadow-sm">1</span>
+            <div class="min-w-0 flex-1">
+              <p class="text-[12.5px] font-extrabold leading-tight">${escapeHtml(typeLabel)}</p>
+              <p class="text-[10px] opacity-85 leading-tight">Tap to view once</p>
+            </div>
+            <i class="fas ${msg.mediaType === 'video' ? 'fa-video' : 'fa-image'} text-xs opacity-80 shrink-0"></i>
+          </button>`;
+      }
+    } else if (msg.mediaType === 'image') {
+      const imgFileName = buildSafeDownloadName(msg.fileName || `syphra-photo-${msg.time || Date.now()}`, 'jpg');
+      mediaHtml = `
+        <div class="relative inline-block max-w-[230px] mb-1">
+          <img src="${escapeHtml(safeUrl)}" alt="" loading="lazy" onclick="event.stopPropagation(); openChatMediaFullview('image','${escapeHtml(safeUrl)}')" class="rounded-xl max-w-[230px] max-h-[240px] object-cover block cursor-pointer">
+          <button type="button" onclick="event.stopPropagation(); downloadChatMedia('${escapeHtml(safeUrl)}','${escapeHtml(imgFileName)}','jpg')" aria-label="Download media" title="Download" class="w-7 h-7 rounded-full bg-black/55 hover:bg-black/75 border border-white/20 text-white flex items-center justify-center text-[10px] absolute bottom-1.5 right-1.5 shadow transition active:scale-90">
+            <i class="fas fa-download"></i>
+          </button>
+        </div>`;
     } else if (msg.mediaType === 'video') {
+      const vidFileName = buildSafeDownloadName(msg.fileName || `syphra-video-${msg.time || Date.now()}`, 'mp4');
       mediaHtml = `
         <div onclick="event.stopPropagation(); openChatMediaFullview('video','${escapeHtml(safeUrl)}')" class="relative rounded-xl max-w-[230px] max-h-[240px] overflow-hidden bg-zinc-900/40 mb-1 cursor-pointer">
           <video src="${escapeHtml(safeUrl)}" preload="metadata" muted playsinline class="rounded-xl max-w-[230px] max-h-[240px] object-cover block pointer-events-none"></video>
           <span class="absolute inset-0 flex items-center justify-center bg-black/25 text-white">
             <span class="w-10 h-10 rounded-full bg-black/65 border border-white/25 flex items-center justify-center text-sm shadow-lg"><i class="fas fa-play pl-0.5"></i></span>
           </span>
+          <button type="button" onclick="event.stopPropagation(); downloadChatMedia('${escapeHtml(safeUrl)}','${escapeHtml(vidFileName)}','mp4')" aria-label="Download media" title="Download" class="w-7 h-7 rounded-full bg-black/55 hover:bg-black/75 border border-white/20 text-white flex items-center justify-center text-[10px] absolute bottom-1.5 right-1.5 z-10 shadow transition active:scale-90">
+            <i class="fas fa-download"></i>
+          </button>
         </div>`;
     } else if (msg.mediaType === 'audio') {
       mediaHtml = `
@@ -2048,7 +2327,7 @@ export async function sendRichChatMessage(
   });
 }
 
-export async function sendMessage(overrideMedia?: { url: string; type: 'image' | 'video' | 'audio'; caption?: string }): Promise<void> {
+export async function sendMessage(overrideMedia?: { url: string; type: 'image' | 'video' | 'audio'; caption?: string; viewOnce?: boolean }): Promise<void> {
   if (!requireOnline()) return;
   const activeId = appState.activeChatId;
   const partnerId = appState.currentChatWithId;
@@ -2068,6 +2347,9 @@ export async function sendMessage(overrideMedia?: { url: string; type: 'image' |
         ? `group_messages/${partnerId}`
         : `chats/${activeId}/messages`;
 
+    const isViewOnce = Boolean(
+      overrideMedia?.viewOnce && (overrideMedia.type === 'image' || overrideMedia.type === 'video'),
+    );
     const selfDestruct = localStorage.getItem('syphra_secure_destruct') === 'true';
     const payload: ChatMessage = {
       sender: myData.uid,
@@ -2078,20 +2360,25 @@ export async function sendMessage(overrideMedia?: { url: string; type: 'image' |
       status: 'sent',
       replyTo: appState.replyingToMessage || null,
       ...(selfDestruct ? { expiresAt: Date.now() + 24 * 60 * 60 * 1000 } : {}),
+      ...(isViewOnce ? { viewOnce: true, viewOnceOpened: false } : {}),
     };
 
     try {
       await push(ref(rtdb, msgPath), payload);
 
       const previewSummary =
-        text ||
-        (overrideMedia?.type === 'image'
-          ? 'Photo'
-          : overrideMedia?.type === 'video'
-            ? 'Video'
-            : overrideMedia?.type === 'audio'
-              ? 'Voice note'
-              : 'Message');
+        isViewOnce
+          ? overrideMedia?.type === 'video'
+            ? '1 Video'
+            : '1 Photo'
+          : text ||
+            (overrideMedia?.type === 'image'
+              ? 'Photo'
+              : overrideMedia?.type === 'video'
+                ? 'Video'
+                : overrideMedia?.type === 'audio'
+                  ? 'Voice note'
+                  : 'Message');
 
       if (!isBroadcast && !isGroup) {
         await Promise.all([
@@ -2242,13 +2529,27 @@ export function openFullscreenVideoPreview(url: string, poster?: string): void {
   if (!safe) return;
   const safePoster = sanitizeUrl(poster);
 
+  pauseAllFeedVideos();
   mediaModalCleanup?.();
   mediaModalCleanup = null;
   clearSyphraVideoContainer(container);
 
-  // Pure minimal video preview: NO title/caption clutter, edge-to-edge width, sound ON, scrub bar at bottom
-  if (titleEl) titleEl.textContent = '';
+  const previewOpts =
+    arguments.length >= 3 && typeof arguments[2] === 'object' && arguments[2] !== null
+      ? (arguments[2] as { hideDownload?: boolean; title?: string; fileName?: string; ext?: string })
+      : null;
+
+  if (titleEl) titleEl.textContent = previewOpts?.title || '';
   headerBar?.classList.add('sy-preview-minimal');
+  setModalDownloadState(
+    previewOpts?.hideDownload
+      ? null
+      : {
+          url: safe,
+          name: buildSafeDownloadName(previewOpts?.fileName || `syphra-video-${Date.now()}`, previewOpts?.ext || 'mp4'),
+          ext: previewOpts?.ext || 'mp4',
+        },
+  );
 
   container.className = 'relative w-full h-full flex items-center justify-center bg-black overflow-hidden';
   container.innerHTML = `
@@ -2382,10 +2683,24 @@ export function openPhotoGalleryPreview(urls: string[], startIndex = 0): void {
   mediaModalCleanup = null;
   clearSyphraVideoContainer(container);
 
+  const galleryOpts =
+    arguments.length >= 3 && typeof arguments[2] === 'object' && arguments[2] !== null
+      ? (arguments[2] as { hideDownload?: boolean; title?: string; fileName?: string; ext?: string })
+      : null;
+
   if (titleEl) {
-    titleEl.textContent = safeUrls.length > 1 ? `${activeIdx + 1} / ${safeUrls.length}` : '';
+    titleEl.textContent = galleryOpts?.title || (safeUrls.length > 1 ? `${activeIdx + 1} / ${safeUrls.length}` : '');
   }
   headerBar?.classList.add('sy-preview-minimal');
+  setModalDownloadState(
+    galleryOpts?.hideDownload
+      ? null
+      : {
+          url: safeUrls[activeIdx],
+          name: buildSafeDownloadName(galleryOpts?.fileName || `syphra-photo-${Date.now()}`, galleryOpts?.ext || 'jpg'),
+          ext: galleryOpts?.ext || 'jpg',
+        },
+  );
 
   container.className = 'relative w-full h-full flex items-center justify-center bg-black overflow-hidden touch-none';
   container.innerHTML = `
@@ -2420,6 +2735,13 @@ export function openPhotoGalleryPreview(urls: string[], startIndex = 0): void {
     activeIdx = (nextIdx + safeUrls.length) % safeUrls.length;
     if (img) img.src = safeUrls[activeIdx];
     if (titleEl) titleEl.textContent = `${activeIdx + 1} / ${safeUrls.length}`;
+    if (!galleryOpts?.hideDownload) {
+      setModalDownloadState({
+        url: safeUrls[activeIdx],
+        name: buildSafeDownloadName(`syphra-photo-${Date.now()}-${activeIdx + 1}`, 'jpg'),
+        ext: 'jpg',
+      });
+    }
     resetZoom(false);
   };
 
@@ -2529,17 +2851,23 @@ export function openPhotoGalleryPreview(urls: string[], startIndex = 0): void {
   modal.classList.remove('hidden');
 }
 
-export function openAppMediaModal(type: 'image' | 'video', url: string, _title?: string): void {
+export function openAppMediaModal(
+  type: 'image' | 'video',
+  url: string,
+  titleOrOptions?: string | { title?: string; hideDownload?: boolean; fileName?: string; ext?: string },
+): void {
+  const opts = typeof titleOrOptions === 'object' && titleOrOptions !== null ? titleOrOptions : undefined;
   if (type === 'video') {
-    openFullscreenVideoPreview(url);
+    (openFullscreenVideoPreview as unknown as (u: string, p?: string, o?: typeof opts) => void)(url, undefined, opts);
   } else {
-    openPhotoGalleryPreview([url], 0);
+    (openPhotoGalleryPreview as unknown as (u: string[], i?: number, o?: typeof opts) => void)([url], 0, opts);
   }
 }
 
 export function closeAppMediaModal(): void {
   mediaModalCleanup?.();
   mediaModalCleanup = null;
+  setModalDownloadState(null);
   const container = document.getElementById('chat-media-fullview-content');
   clearSyphraVideoContainer(container);
   document.getElementById('modal-chat-media-fullview')?.classList.add('hidden');
@@ -2560,6 +2888,12 @@ export function setupChatInputAndMediaHandlers(): void {
     updateChatComposerButtons();
     emitMyTypingActivity();
   });
+  msgInput?.addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Enter' || ev.shiftKey || ev.ctrlKey || ev.metaKey || ev.isComposing) return;
+    if (!isEnterSendsEnabled()) return;
+    ev.preventDefault();
+    void sendMessage();
+  });
   msgInput?.addEventListener('blur', () => clearMyTypingStatus());
 
   // Chat photo/video picker
@@ -2575,6 +2909,10 @@ export function setupChatInputAndMediaHandlers(): void {
     const musicSec = document.getElementById('story-music-section');
     const capInput = document.getElementById('captured-preview-caption') as HTMLTextAreaElement | null;
     const submitBtn = document.getElementById('btn-submit-captured');
+
+    pendingChatViewOnce = false;
+    syncViewOnceToggleUi();
+    document.getElementById('btn-toggle-view-once')?.classList.remove('hidden');
 
     if (titleEl) titleEl.textContent = 'Send Media in Chat';
     musicSec?.classList.add('hidden');
@@ -2606,6 +2944,8 @@ export function setupChatInputAndMediaHandlers(): void {
 
     registerSheetCloseHandler('sheet-captured-preview', () => {
       pendingChatMediaFile = null;
+      pendingChatViewOnce = false;
+      syncViewOnceToggleUi();
       clearSyphraVideoContainer(preview);
       if (currentObjUrl) {
         URL.revokeObjectURL(currentObjUrl);
@@ -2624,8 +2964,15 @@ export function setupChatInputAndMediaHandlers(): void {
             const kind = pendingChatMediaFile.type.startsWith('video/') ? 'video' : 'image';
             const res = await uploadMediaFile(pendingChatMediaFile, kind, { folder: 'syphra/chat' });
             recordSessionGalleryItem(res.url, kind, pendingChatMediaFile.name);
-            await sendMessage({ url: res.url, type: kind, caption: capInput?.value.trim() || '' });
+            await sendMessage({
+              url: res.url,
+              type: kind,
+              caption: capInput?.value.trim() || '',
+              viewOnce: pendingChatViewOnce,
+            });
             pendingChatMediaFile = null;
+            pendingChatViewOnce = false;
+            syncViewOnceToggleUi();
             closeBottomSheet('sheet-captured-preview');
           } catch (err) {
             showToast(formatFriendlyError(err, 'Media upload failed. Please try again.'), 'error');
