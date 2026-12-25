@@ -48,6 +48,7 @@ import {
   toggleCallMute,
   toggleCallSpeaker,
   toggleScreenShare,
+  unlockCallAudio,
 } from '../calls/calls';
 import {
   applyChatBubbleThemeToDocument,
@@ -734,6 +735,7 @@ function exposeWindowBridge(): void {
     switchCamera,
     toggleCallSpeaker,
     toggleScreenShare,
+    unlockCallAudio,
     handleCallScreenTap,
     pauseAllFeedVideos,
     // Profile

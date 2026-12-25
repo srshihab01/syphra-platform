@@ -2234,64 +2234,110 @@ export function renderAppShellHtml(): string {
     </div>
   </div>
 
-  <!-- PRESERVED CALL OVERLAY SCREEN -->
-  <div id="modal-call-screen" class="hidden text-white flex flex-col justify-between select-none overflow-hidden" onclick="handleCallScreenTap(event)">
-    <audio id="remote-audio" class="hidden" autoplay></audio>
-    <div id="call-video-container" class="hidden relative">
-      <div id="call-layer-remote" class="sy-call-layer sy-call-slot-full hidden">
+  <!-- REDESIGNED CALL OVERLAY SCREEN (Modern Audio / Video / Incoming UI) -->
+  <div id="modal-call-screen" class="hidden text-white flex flex-col justify-between select-none overflow-hidden bg-[#060913]" onclick="handleCallScreenTap(event)">
+    <audio id="remote-audio" class="hidden" autoplay playsinline></audio>
+
+    <!-- Atmospheric ambient backdrop synced with partner avatar on audio calls -->
+    <div id="call-ambient-backdrop" class="pointer-events-none absolute inset-0 overflow-hidden z-0">
+      <img id="call-ambient-img" src="" alt="" class="w-full h-full object-cover scale-125 opacity-30 blur-3xl saturate-150 transition-opacity duration-500">
+      <div class="absolute inset-0 bg-gradient-to-b from-[#060913]/75 via-[#080d1c]/65 to-[#04060d]/92"></div>
+    </div>
+
+    <!-- Video Layers -->
+    <div id="call-video-container" class="hidden relative z-10">
+      <div id="call-layer-remote" class="sy-call-layer sy-call-slot-full hidden overflow-hidden bg-[#050810]">
         <video id="remote-video" autoplay playsinline muted class="non-mirrored"></video>
-        <div id="remote-camera-off-overlay" class="absolute inset-0 bg-[#070b23] flex flex-col items-center justify-center gap-2 p-3 z-20 hidden">
-          <img id="remote-camera-off-pfp" src="" alt="" class="w-16 h-16 rounded-full object-cover border-2 border-blue-500 shadow-xl">
-          <p class="text-[10px] font-black uppercase tracking-wider text-slate-200 bg-black/60 px-2.5 py-1 rounded-full text-center"><i class="fas fa-video-slash mr-1 text-red-500"></i> Camera Off</p>
+        <div id="remote-camera-off-overlay" class="absolute inset-0 bg-gradient-to-b from-[#0d1428] via-[#090d1b] to-[#05070f] flex flex-col items-center justify-center gap-3 p-4 z-20 hidden">
+          <div class="relative">
+            <div class="absolute -inset-2 rounded-full bg-blue-500/20 blur-xl"></div>
+            <img id="remote-camera-off-pfp" src="" alt="" class="relative w-20 h-20 rounded-full object-cover border-2 border-white/25 shadow-2xl">
+          </div>
+          <p class="text-[11px] font-bold tracking-wide text-white/90 bg-black/50 border border-white/15 px-3 py-1.5 rounded-full flex items-center gap-1.5"><i class="fas fa-video-slash text-rose-400 text-[10px]"></i> Camera off</p>
         </div>
       </div>
-      <div id="call-layer-local" class="sy-call-layer sy-call-slot-full hidden">
+      <div id="call-layer-local" class="sy-call-layer sy-call-slot-full hidden overflow-hidden bg-zinc-950">
         <video id="local-video" class="mirrored" autoplay playsinline muted></video>
-        <div id="local-camera-off-overlay" class="absolute inset-0 bg-zinc-950 flex flex-col items-center justify-center p-2 z-20 hidden">
-          <img id="local-camera-off-pfp" src="" alt="" class="w-12 h-12 rounded-full object-cover border border-zinc-700">
-          <span class="text-[9px] text-center text-slate-400 font-extrabold uppercase mt-1.5 leading-none">Camera Off</span>
+        <div id="local-camera-off-overlay" class="absolute inset-0 bg-gradient-to-b from-zinc-900 to-zinc-950 flex flex-col items-center justify-center p-2 z-20 hidden">
+          <img id="local-camera-off-pfp" src="" alt="" class="w-12 h-12 rounded-full object-cover border border-white/20 shadow-lg">
+          <span class="text-[9px] text-center text-white/70 font-bold uppercase tracking-wider mt-1.5 leading-none">Camera Off</span>
         </div>
       </div>
     </div>
-    <div id="call-ui-overlay" class="absolute inset-0 z-30 flex flex-col justify-between p-6 pointer-events-none transition-all duration-300 opacity-100">
-      <div id="call-top-bar" class="text-center mt-10 pointer-events-auto">
-        <p id="call-type-label" class="text-xs uppercase tracking-widest text-blue-400 font-bold drop-shadow">Audio Call</p>
-        <div class="flex items-center justify-center gap-2 mt-2 drop-shadow">
-          <h3 id="call-status-label" class="text-lg font-bold">Calling...</h3>
-          <span id="call-timer-duration" class="text-xs bg-black/60 px-2 py-0.5 rounded-full font-mono hidden">00:00</span>
+
+    <!-- Floating Call UI Overlay -->
+    <div id="call-ui-overlay" class="absolute inset-0 z-30 flex flex-col justify-between px-5 pt-safe pb-safe pointer-events-none transition-all duration-300 opacity-100">
+      <!-- Sleek Top Status Pill -->
+      <div id="call-top-bar" class="flex flex-col items-center gap-2 mt-6 pointer-events-auto">
+        <div class="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-black/45 border border-white/15 shadow-lg">
+          <i class="fas fa-lock text-[9px] text-emerald-400" aria-hidden="true"></i>
+          <p id="call-type-label" class="text-[11px] uppercase tracking-[0.14em] text-white/90 font-extrabold">Audio Call</p>
+          <span class="w-1 h-1 rounded-full bg-white/30"></span>
+          <span id="call-live-dot" class="w-2 h-2 rounded-full bg-amber-400 animate-pulse"></span>
+          <h3 id="call-status-label" class="text-[12px] font-bold text-white">Calling...</h3>
+          <span id="call-timer-duration" class="text-[11px] bg-white/15 text-white px-2 py-0.5 rounded-full font-mono font-bold tabular-nums hidden">00:00</span>
         </div>
+        <button
+          id="call-audio-unlock-btn"
+          type="button"
+          onclick="unlockCallAudio(); event.stopPropagation();"
+          class="hidden inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-extrabold shadow-xl border border-white/20 active:scale-95 transition"
+        >
+          <i class="fas fa-volume-up"></i> Tap to enable audio
+        </button>
       </div>
-      <div id="call-avatar-container" class="flex flex-col items-center space-y-4 pointer-events-auto my-auto z-20">
-        <div class="relative">
-          <div class="absolute -inset-1.5 bg-blue-500/20 rounded-full animate-ping"></div>
-          <img id="call-user-pfp" src="" alt="" class="w-28 h-28 rounded-full object-cover border-4 border-blue-500 shadow-2xl relative z-10">
-        </div>
-        <h2 id="call-user-name" class="text-xl font-extrabold tracking-tight name-font drop-shadow"></h2>
-        <p id="call-incoming-label" class="text-sm font-semibold text-slate-400 animate-pulse hidden">Incoming Call</p>
-      </div>
-      <div id="call-controls-bar" class="mb-4 pb-safe flex flex-col items-center gap-5 pointer-events-auto z-40">
-        <div id="call-pre-accept-controls" class="flex flex-col items-center gap-4 w-full max-w-xs mx-auto hidden">
-          <div class="relative w-16 h-44 bg-zinc-900/60 backdrop-blur rounded-full border border-zinc-800 flex flex-col justify-end items-center p-2 shadow-2xl overflow-hidden" id="swipe-track">
-            <div class="absolute top-6 flex flex-col items-center gap-1 animate-pulse text-green-500 text-xs">
-              <i class="fas fa-chevron-up"></i>
-              <i class="fas fa-chevron-up"></i>
-              <span class="text-[9px] uppercase tracking-wider font-extrabold text-green-400 mt-1">Swipe Up</span>
-            </div>
-            <div id="swipe-accept-btn" class="w-12 h-12 bg-green-500 hover:bg-green-600 text-white rounded-full flex items-center justify-center text-lg shadow-lg cursor-pointer transition-transform z-20 touch-none">
-              <i class="fas fa-phone"></i>
-            </div>
+
+      <!-- Center Audio / Pre-connect Portrait -->
+      <div id="call-avatar-container" class="flex flex-col items-center gap-5 pointer-events-auto my-auto z-20 px-4 text-center">
+        <div class="relative flex items-center justify-center">
+          <div id="call-avatar-rings" class="pointer-events-none absolute inset-0 flex items-center justify-center">
+            <span class="sy-call-ring-pulse absolute w-36 h-36 rounded-full border border-blue-400/35"></span>
+            <span class="sy-call-ring-pulse sy-call-ring-delay absolute w-48 h-48 rounded-full border border-cyan-300/20"></span>
           </div>
-          <button onclick="declineCall(); event.stopPropagation();" aria-label="Decline call" class="w-14 h-14 bg-red-600 hover:bg-red-700 text-white rounded-full flex items-center justify-center text-lg shadow-lg transition-transform active:scale-90 border-2 border-red-400/40">
-            <i class="fas fa-phone-slash"></i>
-          </button>
+          <img id="call-user-pfp" src="" alt="" class="w-32 h-32 rounded-full object-cover border-[3px] border-white/30 shadow-[0_20px_50px_rgba(0,0,0,0.6)] relative z-10 bg-zinc-900">
         </div>
-        <div id="call-active-controls" class="sy-call-controls-dock bg-black/50 backdrop-blur-xl border border-white/15 rounded-3xl px-4 py-3 shadow-2xl flex flex-wrap items-center justify-center gap-3 max-w-[330px] hidden">
-          <button id="btn-call-mute" type="button" onclick="toggleCallMute(); event.stopPropagation();" aria-label="Mute microphone" class="call-btn"><i class="fas fa-microphone"></i></button>
-          <button id="btn-call-speaker" type="button" onclick="toggleCallSpeaker(); event.stopPropagation();" aria-label="Toggle speaker" class="call-btn"><i class="fas fa-volume-up"></i></button>
-          <button id="btn-call-camera-toggle" type="button" onclick="toggleCallCamera(); event.stopPropagation();" aria-label="Toggle camera" class="call-btn hidden"><i class="fas fa-video"></i></button>
-          <button id="btn-call-switch" type="button" onclick="switchCamera(); event.stopPropagation();" aria-label="Switch camera" class="call-btn hidden"><i class="fas fa-camera-rotate"></i></button>
-          <button id="btn-call-screenshare" type="button" onclick="toggleScreenShare(); event.stopPropagation();" aria-label="Share screen" class="call-btn hidden"><i class="fas fa-desktop"></i></button>
-          <button id="btn-call-end" type="button" onclick="endCall(); event.stopPropagation();" aria-label="End call" class="w-14 h-12 bg-red-600 hover:bg-red-700 text-white rounded-2xl flex items-center justify-center text-lg shadow-lg border border-red-400/40 transition-transform active:scale-90">
+        <div class="space-y-1.5 max-w-xs">
+          <h2 id="call-user-name" class="text-[26px] font-black tracking-tight name-font text-white drop-shadow-[0_2px_10px_rgba(0,0,0,0.6)] truncate"></h2>
+          <p id="call-incoming-label" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/20 border border-emerald-400/35 text-[11.5px] font-bold text-emerald-300 animate-pulse hidden">
+            <i class="fas fa-phone-volume text-[10px]"></i> Incoming Call
+          </p>
+        </div>
+      </div>
+
+      <!-- Bottom Floating Controls -->
+      <div id="call-controls-bar" class="mb-6 flex flex-col items-center gap-4 pointer-events-auto z-40">
+        <!-- Incoming Call Controls (Clean Decline + Swipe/Tap Accept) -->
+        <div id="call-pre-accept-controls" class="flex items-end justify-center gap-8 w-full max-w-xs mx-auto hidden">
+          <div class="flex flex-col items-center gap-2">
+            <button type="button" onclick="declineCall(); event.stopPropagation();" aria-label="Decline call" class="w-16 h-16 bg-rose-600 hover:bg-rose-500 text-white rounded-full flex items-center justify-center text-xl shadow-[0_12px_30px_rgba(225,29,72,0.5)] border border-white/20 transition-transform active:scale-90">
+              <i class="fas fa-phone-slash"></i>
+            </button>
+            <span class="text-[11px] font-bold text-white/85 drop-shadow">Decline</span>
+          </div>
+
+          <div class="flex flex-col items-center gap-2">
+            <div class="relative w-[72px] h-36 bg-black/45 rounded-full border border-white/20 flex flex-col justify-end items-center p-1.5 shadow-2xl overflow-hidden" id="swipe-track">
+              <div class="absolute top-3.5 flex flex-col items-center gap-0.5 animate-pulse text-emerald-400 text-[10px] pointer-events-none">
+                <i class="fas fa-chevron-up"></i>
+                <i class="fas fa-chevron-up -mt-1 opacity-60"></i>
+                <span class="text-[8px] uppercase tracking-wider font-extrabold text-emerald-300 mt-0.5">Swipe</span>
+              </div>
+              <div id="swipe-accept-btn" role="button" tabindex="0" aria-label="Accept call" class="w-[58px] h-[58px] bg-emerald-500 hover:bg-emerald-400 text-white rounded-full flex items-center justify-center text-xl shadow-[0_10px_28px_rgba(16,185,129,0.55)] cursor-pointer transition-transform z-20 touch-none border border-white/25">
+                <i class="fas fa-phone"></i>
+              </div>
+            </div>
+            <span class="text-[11px] font-bold text-emerald-300 drop-shadow">Accept</span>
+          </div>
+        </div>
+
+        <!-- Active Call Modern Pill Dock -->
+        <div id="call-active-controls" class="sy-call-controls-dock bg-black/55 border border-white/15 rounded-[28px] px-3.5 py-2.5 shadow-[0_18px_45px_rgba(0,0,0,0.65)] flex items-center justify-center gap-2.5 max-w-[360px] hidden">
+          <button id="btn-call-mute" type="button" onclick="toggleCallMute(); event.stopPropagation();" aria-label="Mute microphone" title="Mute" class="call-btn"><i class="fas fa-microphone"></i></button>
+          <button id="btn-call-speaker" type="button" onclick="toggleCallSpeaker(); event.stopPropagation();" aria-label="Toggle speaker" title="Speaker" class="call-btn"><i class="fas fa-volume-up"></i></button>
+          <button id="btn-call-camera-toggle" type="button" onclick="toggleCallCamera(); event.stopPropagation();" aria-label="Toggle camera" title="Camera" class="call-btn hidden"><i class="fas fa-video"></i></button>
+          <button id="btn-call-switch" type="button" onclick="switchCamera(); event.stopPropagation();" aria-label="Switch camera" title="Flip camera" class="call-btn hidden"><i class="fas fa-camera-rotate"></i></button>
+          <button id="btn-call-screenshare" type="button" onclick="toggleScreenShare(); event.stopPropagation();" aria-label="Share screen" title="Share screen" class="call-btn hidden"><i class="fas fa-desktop"></i></button>
+          <button id="btn-call-end" type="button" onclick="endCall(); event.stopPropagation();" aria-label="End call" title="End call" class="w-[60px] h-12 bg-rose-600 hover:bg-rose-500 text-white rounded-full flex items-center justify-center text-lg shadow-[0_10px_25px_rgba(225,29,72,0.5)] border border-white/15 transition-transform active:scale-90 shrink-0">
             <i class="fas fa-phone-slash"></i>
           </button>
         </div>

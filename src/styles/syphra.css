@@ -353,9 +353,9 @@ body.sy-video-call-fullscreen #modal-call-screen {
   position: absolute;
   width: 112px;
   height: 164px;
-  border-radius: 18px;
-  border: 2px solid rgba(255, 255, 255, 0.88);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65);
+  border-radius: 20px;
+  border: 2px solid rgba(255, 255, 255, 0.72);
+  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.65);
   z-index: 55;
   cursor: grab;
   touch-action: none;
@@ -372,6 +372,26 @@ body.sy-video-call-fullscreen #modal-call-screen {
   height: 100%;
   object-fit: cover;
   display: block;
+  background: #050810;
+}
+
+@keyframes syCallRingPulse {
+  0% {
+    transform: scale(0.86);
+    opacity: 0.75;
+  }
+  100% {
+    transform: scale(1.26);
+    opacity: 0;
+  }
+}
+
+.sy-call-ring-pulse {
+  animation: syCallRingPulse 2.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.sy-call-ring-delay {
+  animation-delay: 1.05s;
 }
 
 .mirrored {
@@ -386,8 +406,7 @@ body.sy-video-call-fullscreen #modal-call-screen {
   width: 48px;
   height: 48px;
   border-radius: 9999px;
-  background: rgba(255, 255, 255, 0.14);
-  backdrop-filter: blur(10px);
+  background: rgba(255, 255, 255, 0.16);
   color: #ffffff;
   display: inline-flex;
   align-items: center;
@@ -395,6 +414,7 @@ body.sy-video-call-fullscreen #modal-call-screen {
   font-size: 16px;
   border: 1px solid rgba(255, 255, 255, 0.18);
   transition: transform 0.15s ease, background-color 0.2s ease, border-color 0.2s ease;
+  flex-shrink: 0;
 }
 
 .call-btn.hidden {
