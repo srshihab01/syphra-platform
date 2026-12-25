@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { z } from 'zod';
-import { getAdminAuth, getAdminRtdb, getFirebaseAdminInitError, isAdminConfigured } from './shared/firebaseAdmin.ts';
+import { getAdminAuth, getAdminFirestore, getAdminRtdb, getFirebaseAdminInitError, isAdminConfigured } from './shared/firebaseAdmin.ts';
 import {
   buildSyphraOtpEmailTemplate,
   classifyMailError,
@@ -92,6 +92,15 @@ interface PendingOtpRecord {
   expiresAt: number;
   attempts: number;
   purpose: 'verify' | 'reset';
+  resetTokenHash?: string;
+  resetTokenExpiresAt?: number;
+}
+
+function hashResetToken(token: string, scopeKey: string): string {
+  return crypto
+    .createHmac('sha256', getSessionSecret())
+    .update(`syphra_reset_token_v1:${scopeKey}:${token.trim()}`)
+    .digest('hex');
 }
 
 const EmailOtpActionSchema = z.discriminatedUnion('action', [
@@ -106,9 +115,15 @@ const EmailOtpActionSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('remove_email') }),
   z.object({ action: z.literal('request_reset_otp'), email: z.string().min(3).max(160) }),
   z.object({
-    action: z.literal('confirm_reset_otp'),
+    action: z.literal('verify_reset_otp'),
     email: z.string().min(3).max(160),
     code: z.string().regex(/^\d{6}$/, 'Enter the 6-digit verification code.'),
+  }),
+  z.object({
+    action: z.literal('confirm_reset_otp'),
+    email: z.string().min(3).max(160),
+    code: z.string().regex(/^\d{6}$/, 'Enter the 6-digit verification code.').optional(),
+    resetToken: z.string().min(32).max(128).optional(),
     newPassword: z.string().min(6, 'Password must be at least 6 characters.').max(128),
   }),
   z.object({
@@ -280,7 +295,7 @@ export default async function handler(req: Request): Promise<Response> {
         expiresMinutes: 10,
         siteUrl,
       });
-      let mailResult: { provider: 'brevo' | 'smtp'; usedBackup: boolean };
+      let mailResult: { provider: 'brevo' | 'smtp'; usedBackup: boolean; messageId?: string };
       try {
         mailResult = await sendSyphraMail({
           to: email,
@@ -289,8 +304,9 @@ export default async function handler(req: Request): Promise<Response> {
           text: tpl.text,
         });
       } catch (mailErr) {
+        await rtdb.ref(`email_otp_pending/reset_${emailHash}`).remove().catch(() => {});
         const info = classifyMailError(mailErr);
-        console.error('[auth-email-otp] reset mail send failed:', info.code, mailErr);
+        console.error('[auth-email-otp] reset mail send failed:', info.code, mailErr instanceof Error ? mailErr.message : mailErr);
         return jsonResponse(502, {
           ok: false,
           code: info.code,
@@ -298,7 +314,11 @@ export default async function handler(req: Request): Promise<Response> {
         });
       }
 
-      await logSecurityEvent(account.uid, 'password_reset_otp_sent', `Reset OTP sent via ${mailResult.provider}`);
+      await logSecurityEvent(
+        account.uid,
+        'password_reset_otp_sent',
+        `Reset OTP sent via ${mailResult.provider}${mailResult.messageId ? ` (${mailResult.messageId})` : ''}`,
+      );
       return jsonResponse(200, {
         ok: true,
         sent: true,
@@ -308,15 +328,15 @@ export default async function handler(req: Request): Promise<Response> {
       });
     }
 
-    // PUBLIC: Confirm Password Reset OTP & Update Account Password
-    if (body.action === 'confirm_reset_otp') {
+    // PUBLIC: Step 2 of Password Reset — Verify 6-digit OTP and issue a single-use resetToken
+    if (body.action === 'verify_reset_otp') {
       const email = body.email.trim().toLowerCase();
       if (!isStrictRealEmail(email)) {
         return jsonResponse(400, { ok: false, error: 'Please enter a valid email address.' });
       }
       const emailHash = hashEmailKey(email);
-      await enforceRateLimit(`reset_confirm_ip_${ip}`, 15, 15 * 60 * 1000);
-      await enforceRateLimit(`reset_confirm_mail_${emailHash.slice(0, 24)}`, 10, 15 * 60 * 1000);
+      await enforceRateLimit(`reset_verify_ip_${ip}`, 15, 15 * 60 * 1000);
+      await enforceRateLimit(`reset_verify_mail_${emailHash.slice(0, 24)}`, 10, 15 * 60 * 1000);
       const otpRef = rtdb.ref(`email_otp_pending/reset_${emailHash}`);
       const snap = await otpRef.get();
       if (!snap.exists()) {
@@ -331,6 +351,9 @@ export default async function handler(req: Request): Promise<Response> {
         await otpRef.remove();
         return jsonResponse(429, { ok: false, error: 'Too many wrong attempts. Please request a new code.' });
       }
+      if (!pending.otpHash) {
+        return jsonResponse(400, { ok: false, error: 'Verification code was already used. Please request a new code.' });
+      }
 
       const expected = hashOtpCode(body.code, `reset:${emailHash}`);
       if (!timingSafeHexEqual(expected, pending.otpHash)) {
@@ -341,6 +364,71 @@ export default async function handler(req: Request): Promise<Response> {
           return jsonResponse(429, { ok: false, error: 'Too many wrong attempts. Please request a new code.' });
         }
         return jsonResponse(403, { ok: false, error: 'Incorrect 6-digit verification code.' });
+      }
+
+      const resetToken = crypto.randomBytes(32).toString('hex');
+      const resetTokenHash = hashResetToken(resetToken, `reset:${emailHash}`);
+      await otpRef.update({
+        otpHash: '',
+        resetTokenHash,
+        resetTokenExpiresAt: Date.now() + OTP_TTL_MS,
+      });
+
+      return jsonResponse(200, {
+        ok: true,
+        verified: true,
+        resetToken,
+        expiresInSec: 600,
+      });
+    }
+
+    // PUBLIC: Step 3 of Password Reset — Update Account Password with verified resetToken (or legacy OTP code)
+    if (body.action === 'confirm_reset_otp') {
+      const email = body.email.trim().toLowerCase();
+      if (!isStrictRealEmail(email)) {
+        return jsonResponse(400, { ok: false, error: 'Please enter a valid email address.' });
+      }
+      if (!body.resetToken && !body.code) {
+        return jsonResponse(400, { ok: false, error: 'Please verify your 6-digit code first.' });
+      }
+      const emailHash = hashEmailKey(email);
+      await enforceRateLimit(`reset_confirm_ip_${ip}`, 15, 15 * 60 * 1000);
+      await enforceRateLimit(`reset_confirm_mail_${emailHash.slice(0, 24)}`, 10, 15 * 60 * 1000);
+      const otpRef = rtdb.ref(`email_otp_pending/reset_${emailHash}`);
+      const snap = await otpRef.get();
+      if (!snap.exists()) {
+        return jsonResponse(400, { ok: false, error: 'Reset session expired. Please request a new code.' });
+      }
+      const pending = snap.val() as PendingOtpRecord;
+
+      if (body.resetToken) {
+        if (!pending.resetTokenHash || Date.now() > Number(pending.resetTokenExpiresAt || 0)) {
+          await otpRef.remove();
+          return jsonResponse(400, { ok: false, error: 'Reset session expired. Please verify a new code.' });
+        }
+        const expectedToken = hashResetToken(body.resetToken, `reset:${emailHash}`);
+        if (!timingSafeHexEqual(expectedToken, pending.resetTokenHash)) {
+          return jsonResponse(403, { ok: false, error: 'Invalid reset session. Please verify a new code.' });
+        }
+      } else if (body.code) {
+        if (Date.now() > Number(pending.expiresAt || 0)) {
+          await otpRef.remove();
+          return jsonResponse(400, { ok: false, error: 'Verification code has expired. Please request a new code.' });
+        }
+        if ((pending.attempts || 0) >= OTP_MAX_ATTEMPTS) {
+          await otpRef.remove();
+          return jsonResponse(429, { ok: false, error: 'Too many wrong attempts. Please request a new code.' });
+        }
+        const expected = hashOtpCode(body.code, `reset:${emailHash}`);
+        if (!pending.otpHash || !timingSafeHexEqual(expected, pending.otpHash)) {
+          const tx = await otpRef.child('attempts').transaction((cur) => Number(cur || 0) + 1);
+          const nextAttempts = Number(tx.snapshot.val() || 0);
+          if (nextAttempts >= OTP_MAX_ATTEMPTS) {
+            await otpRef.remove().catch(() => {});
+            return jsonResponse(429, { ok: false, error: 'Too many wrong attempts. Please request a new code.' });
+          }
+          return jsonResponse(403, { ok: false, error: 'Incorrect 6-digit verification code.' });
+        }
       }
 
       await adminAuth.updateUser(pending.targetUid, { password: body.newPassword });
@@ -420,7 +508,7 @@ export default async function handler(req: Request): Promise<Response> {
         expiresMinutes: 10,
         siteUrl,
       });
-      let mailResult: { provider: 'brevo' | 'smtp'; usedBackup: boolean };
+      let mailResult: { provider: 'brevo' | 'smtp'; usedBackup: boolean; messageId?: string };
       try {
         mailResult = await sendSyphraMail({
           to: email,
@@ -429,8 +517,9 @@ export default async function handler(req: Request): Promise<Response> {
           text: tpl.text,
         });
       } catch (mailErr) {
+        await rtdb.ref(`email_otp_pending/verify_${caller.uid}`).remove().catch(() => {});
         const info = classifyMailError(mailErr);
-        console.error('[auth-email-otp] verify mail send failed:', info.code, mailErr);
+        console.error('[auth-email-otp] verify mail send failed:', info.code, mailErr instanceof Error ? mailErr.message : mailErr);
         return jsonResponse(502, {
           ok: false,
           code: info.code,
@@ -615,7 +704,7 @@ export default async function handler(req: Request): Promise<Response> {
         expiresMinutes: 10,
         siteUrl,
       });
-      let mailResult: { provider: 'brevo' | 'smtp'; usedBackup: boolean };
+      let mailResult: { provider: 'brevo' | 'smtp'; usedBackup: boolean; messageId?: string };
       try {
         mailResult = await sendSyphraMail({
           to: email,
@@ -624,8 +713,9 @@ export default async function handler(req: Request): Promise<Response> {
           text: tpl.text,
         });
       } catch (mailErr) {
+        await rtdb.ref(`email_otp_pending/recovery_${caller.uid}_${body.target}`).remove().catch(() => {});
         const info = classifyMailError(mailErr);
-        console.error('[auth-email-otp] recovery mail send failed:', info.code, mailErr);
+        console.error('[auth-email-otp] recovery mail send failed:', info.code, mailErr instanceof Error ? mailErr.message : mailErr);
         return jsonResponse(502, {
           ok: false,
           code: info.code,
@@ -683,11 +773,26 @@ export default async function handler(req: Request): Promise<Response> {
 
       const fieldEmail = body.target === '2fa' ? 'twoFactorRecoveryEmail' : 'chatLockRecoveryEmail';
       const fieldVerified = body.target === '2fa' ? 'twoFactorRecoveryEmailVerified' : 'chatLockRecoveryEmailVerified';
-      await rtdb.ref(`user_security/${caller.uid}`).update({
-        [fieldEmail]: email,
-        [fieldVerified]: true,
-        updatedAt: Date.now(),
-      });
+      const verifiedAt = Date.now();
+      await Promise.all([
+        rtdb.ref(`user_security/${caller.uid}`).update({
+          [fieldEmail]: email,
+          [fieldVerified]: true,
+          updatedAt: verifiedAt,
+        }),
+        getAdminFirestore()
+          .collection('user_security_secrets')
+          .doc(caller.uid)
+          .set(
+            {
+              uid: caller.uid,
+              [fieldEmail]: email,
+              [fieldVerified]: true,
+              updatedAt: verifiedAt,
+            },
+            { merge: true },
+          ),
+      ]);
       await otpRef.remove();
       await logSecurityEvent(
         caller.uid,

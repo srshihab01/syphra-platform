@@ -205,6 +205,187 @@ export const CHAT_BUBBLE_THEMES: ChatBubbleThemeOption[] = [
     previewBg: 'linear-gradient(135deg, #facc15 0%, #ec4899 52%, #a855f7 100%)',
     accent: '#f43f5e',
   },
+  // --- 15 New Bubble Designs (total = 30) ---
+  {
+    id: 'fox',
+    name: 'Fox',
+    outBg: 'linear-gradient(135deg, #f97316 0%, #c2410c 100%)',
+    outText: '#fff7ed',
+    outBorder: '#9a3412',
+    inBg: 'linear-gradient(135deg, #ffedd5 0%, #fed7aa 100%)',
+    inText: '#431407',
+    inBorder: '#fb923c',
+    previewBg: 'linear-gradient(135deg, #fb923c 0%, #c2410c 100%)',
+    accent: '#ea580c',
+  },
+  {
+    id: 'owl',
+    name: 'Owl',
+    outBg: 'linear-gradient(135deg, #78716c 0%, #44403c 100%)',
+    outText: '#fafaf9',
+    outBorder: '#292524',
+    inBg: 'linear-gradient(135deg, #f5f5f4 0%, #e7e5e4 100%)',
+    inText: '#292524',
+    inBorder: '#a8a29e',
+    previewBg: 'linear-gradient(135deg, #a8a29e 0%, #44403c 100%)',
+    accent: '#57534e',
+  },
+  {
+    id: 'koala',
+    name: 'Koala',
+    outBg: 'linear-gradient(135deg, #94a3b8 0%, #475569 100%)',
+    outText: '#f8fafc',
+    outBorder: '#334155',
+    inBg: 'linear-gradient(135deg, #f1f5f9 0%, #e2e8f0 100%)',
+    inText: '#0f172a',
+    inBorder: '#94a3b8',
+    previewBg: 'linear-gradient(135deg, #cbd5e1 0%, #475569 100%)',
+    accent: '#64748b',
+  },
+  {
+    id: 'bee',
+    name: 'Honey Bee',
+    outBg: 'linear-gradient(135deg, #facc15 0%, #d97706 100%)',
+    outText: '#271705',
+    outBorder: '#78350f',
+    inBg: 'linear-gradient(135deg, #fefce8 0%, #fef08a 100%)',
+    inText: '#422006',
+    inBorder: '#ca8a04',
+    previewBg: 'linear-gradient(135deg, #fde047 0%, #b45309 100%)',
+    accent: '#eab308',
+  },
+  {
+    id: 'whale',
+    name: 'Whale',
+    outBg: 'linear-gradient(135deg, #0284c7 0%, #1d4ed8 100%)',
+    outText: '#f0f9ff',
+    outBorder: '#1e3a8a',
+    inBg: 'linear-gradient(135deg, #e0f2fe 0%, #bae6fd 100%)',
+    inText: '#0c4a6e',
+    inBorder: '#38bdf8',
+    previewBg: 'linear-gradient(135deg, #38bdf8 0%, #1d4ed8 100%)',
+    accent: '#0284c7',
+  },
+  {
+    id: 'butterfly',
+    name: 'Butterfly',
+    outBg: 'linear-gradient(135deg, #8b5cf6 0%, #06b6d4 100%)',
+    outText: '#faf5ff',
+    outBorder: '#6d28d9',
+    inBg: 'linear-gradient(135deg, #f3e8ff 0%, #cffafe 100%)',
+    inText: '#3b0764',
+    inBorder: '#a855f7',
+    previewBg: 'linear-gradient(135deg, #a855f7 0%, #22d3ee 100%)',
+    accent: '#8b5cf6',
+  },
+  {
+    id: 'cherry',
+    name: 'Cherry',
+    outBg: 'linear-gradient(135deg, #e11d48 0%, #9f1239 100%)',
+    outText: '#fff1f2',
+    outBorder: '#881337',
+    inBg: 'linear-gradient(135deg, #ffe4e6 0%, #fecdd3 100%)',
+    inText: '#881337',
+    inBorder: '#fb7185',
+    previewBg: 'linear-gradient(135deg, #fb7185 0%, #9f1239 100%)',
+    accent: '#e11d48',
+  },
+  {
+    id: 'sakura',
+    name: 'Sakura',
+    outBg: 'linear-gradient(135deg, #f9a8d4 0%, #ec4899 100%)',
+    outText: '#500724',
+    outBorder: '#be185d',
+    inBg: 'linear-gradient(135deg, #fdf2f8 0%, #fbcfe8 100%)',
+    inText: '#831843',
+    inBorder: '#f472b6',
+    previewBg: 'linear-gradient(135deg, #fbcfe8 0%, #ec4899 100%)',
+    accent: '#f472b6',
+  },
+  {
+    id: 'sunflower',
+    name: 'Sunflower',
+    outBg: 'linear-gradient(135deg, #fde047 0%, #eab308 100%)',
+    outText: '#422006',
+    outBorder: '#854d0e',
+    inBg: 'linear-gradient(135deg, #fef9c3 0%, #fde68a 100%)',
+    inText: '#422006',
+    inBorder: '#ca8a04',
+    previewBg: 'linear-gradient(135deg, #fef08a 0%, #ca8a04 100%)',
+    accent: '#eab308',
+  },
+  {
+    id: 'rose',
+    name: 'Rose',
+    outBg: 'linear-gradient(135deg, #be123c 0%, #881337 100%)',
+    outText: '#fff1f2',
+    outBorder: '#fb7185',
+    inBg: 'linear-gradient(135deg, #fff1f2 0%, #fecdd3 100%)',
+    inText: '#881337',
+    inBorder: '#e11d48',
+    previewBg: 'linear-gradient(135deg, #e11d48 0%, #881337 100%)',
+    accent: '#e11d48',
+  },
+  {
+    id: 'tulip',
+    name: 'Tulip',
+    outBg: 'linear-gradient(135deg, #f43f5e 0%, #db2777 100%)',
+    outText: '#fff1f2',
+    outBorder: '#16a34a',
+    inBg: 'linear-gradient(135deg, #fce7f3 0%, #dcfce7 100%)',
+    inText: '#831843',
+    inBorder: '#f472b6',
+    previewBg: 'linear-gradient(135deg, #f43f5e 0%, #22c55e 100%)',
+    accent: '#ec4899',
+  },
+  {
+    id: 'lavender',
+    name: 'Lavender',
+    outBg: 'linear-gradient(135deg, #a78bfa 0%, #6d28d9 100%)',
+    outText: '#f5f3ff',
+    outBorder: '#5b21b6',
+    inBg: 'linear-gradient(135deg, #f5f3ff 0%, #ddd6fe 100%)',
+    inText: '#4c1d95',
+    inBorder: '#a78bfa',
+    previewBg: 'linear-gradient(135deg, #c4b5fd 0%, #7c3aed 100%)',
+    accent: '#8b5cf6',
+  },
+  {
+    id: 'galaxy',
+    name: 'Galaxy',
+    outBg: 'linear-gradient(135deg, #312e81 0%, #7e22ce 55%, #be185d 100%)',
+    outText: '#faf5ff',
+    outBorder: '#c084fc',
+    inBg: 'linear-gradient(135deg, #1e1b4b 0%, #3b0764 100%)',
+    inText: '#e9d5ff',
+    inBorder: '#818cf8',
+    previewBg: 'linear-gradient(135deg, #312e81 0%, #9333ea 55%, #ec4899 100%)',
+    accent: '#a855f7',
+  },
+  {
+    id: 'aurora_glass',
+    name: 'Aurora Glass',
+    outBg: 'linear-gradient(135deg, #14b8a6 0%, #0ea5e9 55%, #6366f1 100%)',
+    outText: '#f0fdfa',
+    outBorder: 'rgba(255,255,255,0.45)',
+    inBg: 'linear-gradient(135deg, rgba(240,253,250,0.92) 0%, rgba(224,242,254,0.92) 100%)',
+    inText: '#0f172a',
+    inBorder: '#5eead4',
+    previewBg: 'linear-gradient(135deg, #2dd4bf 0%, #38bdf8 55%, #818cf8 100%)',
+    accent: '#14b8a6',
+  },
+  {
+    id: 'diamond',
+    name: 'Diamond',
+    outBg: 'linear-gradient(135deg, #0ea5e9 0%, #6366f1 50%, #c084fc 100%)',
+    outText: '#f8fafc',
+    outBorder: '#e0f2fe',
+    inBg: 'linear-gradient(135deg, #ffffff 0%, #e0f2fe 55%, #ede9fe 100%)',
+    inText: '#1e1b4b',
+    inBorder: '#7dd3fc',
+    previewBg: 'linear-gradient(135deg, #e0f2fe 0%, #38bdf8 50%, #a855f7 100%)',
+    accent: '#38bdf8',
+  },
 ];
 
 let pendingBubbleThemeId: string | null = null;
@@ -362,6 +543,113 @@ export function getBubbleThemeCornerSvg(themeId: string, side: 'out' | 'in'): st
         <circle cx="69" cy="7" r="1.6" fill="#fde047"/>
       </svg>`;
 
+    case 'fox':
+      return `<svg class="sy-bubble-mascot ${side === 'out' ? 'sy-bubble-mascot-out' : 'sy-bubble-mascot-in'}" viewBox="0 0 46 18" width="40" height="16" aria-hidden="true">
+        <path d="M6 17 L11 2 L20 14 Z" fill="#f97316" stroke="#9a3412" stroke-width="1.3" stroke-linejoin="round"/>
+        <path d="M9.5 14.5 L11.5 7 L16.2 14 Z" fill="#fff7ed"/>
+        <path d="M40 17 L35 2 L26 14 Z" fill="#f97316" stroke="#9a3412" stroke-width="1.3" stroke-linejoin="round"/>
+        <path d="M36.5 14.5 L34.5 7 L29.8 14 Z" fill="#fff7ed"/>
+      </svg>`;
+
+    case 'owl':
+      return `<svg class="sy-bubble-mascot ${side === 'out' ? 'sy-bubble-mascot-out' : 'sy-bubble-mascot-in'}" viewBox="0 0 46 18" width="40" height="16" aria-hidden="true">
+        <ellipse cx="23" cy="12" rx="13" ry="7" fill="#57534e" stroke="#292524" stroke-width="1.2"/>
+        <circle cx="18" cy="11.5" r="4" fill="#fef3c7" stroke="#292524" stroke-width="1"/>
+        <circle cx="28" cy="11.5" r="4" fill="#fef3c7" stroke="#292524" stroke-width="1"/>
+        <circle cx="18" cy="11.5" r="1.6" fill="#1c1917"/><circle cx="28" cy="11.5" r="1.6" fill="#1c1917"/>
+        <path d="M21 14 L25 14 L23 17 Z" fill="#f59e0b"/>
+      </svg>`;
+
+    case 'koala':
+      return `<svg class="sy-bubble-mascot ${side === 'out' ? 'sy-bubble-mascot-out' : 'sy-bubble-mascot-in'}" viewBox="0 0 48 18" width="42" height="16" aria-hidden="true">
+        <circle cx="10" cy="10" r="6.5" fill="#94a3b8" stroke="#334155" stroke-width="1.3"/><circle cx="10" cy="10" r="3" fill="#e2e8f0"/>
+        <circle cx="38" cy="10" r="6.5" fill="#94a3b8" stroke="#334155" stroke-width="1.3"/><circle cx="38" cy="10" r="3" fill="#e2e8f0"/>
+        <ellipse cx="24" cy="13" rx="3.4" ry="4.2" fill="#1e293b"/>
+      </svg>`;
+
+    case 'bee':
+      return `<svg class="sy-bubble-mascot ${side === 'out' ? 'sy-bubble-mascot-out' : 'sy-bubble-mascot-in'}" viewBox="0 0 42 18" width="36" height="16" aria-hidden="true">
+        <ellipse cx="14" cy="9" rx="6" ry="4" fill="#e0f2fe" stroke="#38bdf8" stroke-width="1" opacity="0.9"/>
+        <ellipse cx="28" cy="9" rx="6" ry="4" fill="#e0f2fe" stroke="#38bdf8" stroke-width="1" opacity="0.9"/>
+        <ellipse cx="21" cy="12" rx="7.5" ry="5" fill="#facc15" stroke="#422006" stroke-width="1.2"/>
+        <line x1="18" y1="8" x2="18" y2="16" stroke="#1c1917" stroke-width="2"/><line x1="24" y1="8" x2="24" y2="16" stroke="#1c1917" stroke-width="2"/>
+      </svg>`;
+
+    case 'whale':
+      return `<svg class="sy-bubble-mascot ${side === 'out' ? 'sy-bubble-mascot-out' : 'sy-bubble-mascot-in'}" viewBox="0 0 42 18" width="36" height="16" aria-hidden="true">
+        <path d="M21 16 Q16 7 11 8 Q15 11 19 16" fill="#7dd3fc"/><path d="M21 16 Q26 7 31 8 Q27 11 23 16" fill="#38bdf8"/>
+        <circle cx="17" cy="5" r="2" fill="#bae6fd"/><circle cx="25" cy="4.5" r="2.2" fill="#e0f2fe"/>
+      </svg>`;
+
+    case 'butterfly':
+      return `<svg class="sy-bubble-mascot ${side === 'out' ? 'sy-bubble-mascot-out' : 'sy-bubble-mascot-in'}" viewBox="0 0 42 18" width="36" height="16" aria-hidden="true">
+        <ellipse cx="14" cy="9" rx="7" ry="5.5" transform="rotate(-18 14 9)" fill="#a855f7" stroke="#581c87" stroke-width="1"/>
+        <ellipse cx="28" cy="9" rx="7" ry="5.5" transform="rotate(18 28 9)" fill="#22d3ee" stroke="#0e7490" stroke-width="1"/>
+        <ellipse cx="21" cy="11" rx="2" ry="6" fill="#1e1b4b"/>
+      </svg>`;
+
+    case 'cherry':
+      return `<svg class="sy-bubble-mascot ${side === 'out' ? 'sy-bubble-mascot-out' : 'sy-bubble-mascot-in'}" viewBox="0 0 38 18" width="34" height="16" aria-hidden="true">
+        <path d="M12 12 Q18 2 22 4 M26 12 Q22 4 22 4" stroke="#16a34a" stroke-width="1.5" fill="none"/>
+        <circle cx="12" cy="13" r="4.5" fill="#e11d48" stroke="#881337" stroke-width="1"/>
+        <circle cx="26" cy="13" r="4.5" fill="#f43f5e" stroke="#881337" stroke-width="1"/>
+      </svg>`;
+
+    case 'sakura':
+      return `<svg class="sy-bubble-mascot ${side === 'out' ? 'sy-bubble-mascot-out' : 'sy-bubble-mascot-in'}" viewBox="0 0 36 18" width="32" height="16" aria-hidden="true">
+        <g transform="translate(18 10)" fill="#f9a8d4" stroke="#db2777" stroke-width="0.9">
+          <ellipse cy="-5" rx="3.2" ry="4.5"/><ellipse transform="rotate(72)" cy="-5" rx="3.2" ry="4.5"/>
+          <ellipse transform="rotate(144)" cy="-5" rx="3.2" ry="4.5"/><ellipse transform="rotate(216)" cy="-5" rx="3.2" ry="4.5"/>
+          <ellipse transform="rotate(288)" cy="-5" rx="3.2" ry="4.5"/>
+        </g><circle cx="18" cy="10" r="2.2" fill="#fde047"/>
+      </svg>`;
+
+    case 'sunflower':
+      return `<svg class="sy-bubble-mascot ${side === 'out' ? 'sy-bubble-mascot-out' : 'sy-bubble-mascot-in'}" viewBox="0 0 36 18" width="32" height="16" aria-hidden="true">
+        <g transform="translate(18 10)" fill="#facc15" stroke="#a16207" stroke-width="0.6">
+          <ellipse cy="-5.8" rx="2.2" ry="4.2"/><ellipse cy="5.8" rx="2.2" ry="4.2"/><ellipse cx="-5.8" rx="4.2" ry="2.2"/><ellipse cx="5.8" rx="4.2" ry="2.2"/>
+          <ellipse transform="rotate(45)" cy="-5.8" rx="2.2" ry="4.2"/><ellipse transform="rotate(-45)" cy="-5.8" rx="2.2" ry="4.2"/>
+        </g><circle cx="18" cy="10" r="4" fill="#451a03"/>
+      </svg>`;
+
+    case 'rose':
+      return `<svg class="sy-bubble-mascot ${side === 'out' ? 'sy-bubble-mascot-out' : 'sy-bubble-mascot-in'}" viewBox="0 0 38 18" width="34" height="16" aria-hidden="true">
+        <path d="M12 13 Q6 10 8 6 Q13 8 15 12" fill="#16a34a"/><path d="M26 13 Q32 10 30 6 Q25 8 23 12" fill="#16a34a"/>
+        <circle cx="19" cy="10" r="6" fill="#be123c"/><circle cx="19" cy="10" r="3.8" fill="#e11d48"/><circle cx="19" cy="10" r="1.8" fill="#fda4af"/>
+      </svg>`;
+
+    case 'tulip':
+      return `<svg class="sy-bubble-mascot ${side === 'out' ? 'sy-bubble-mascot-out' : 'sy-bubble-mascot-in'}" viewBox="0 0 36 18" width="32" height="16" aria-hidden="true">
+        <path d="M12 15 Q12 5 16 7 L18 3 L20 7 Q24 5 24 15 Q18 18 12 15 Z" fill="#f43f5e" stroke="#9f1239" stroke-width="1"/>
+        <path d="M14 15 L18 11 L22 15" stroke="#16a34a" stroke-width="1.4" fill="none"/>
+      </svg>`;
+
+    case 'lavender':
+      return `<svg class="sy-bubble-mascot ${side === 'out' ? 'sy-bubble-mascot-out' : 'sy-bubble-mascot-in'}" viewBox="0 0 40 18" width="34" height="16" aria-hidden="true">
+        <ellipse cx="14" cy="12" rx="3" ry="4" fill="#c4b5fd"/><ellipse cx="20" cy="8" rx="3.4" ry="4.5" fill="#a78bfa"/><ellipse cx="26" cy="12" rx="3" ry="4" fill="#8b5cf6"/>
+        <circle cx="20" cy="3.5" r="2" fill="#ddd6fe"/>
+      </svg>`;
+
+    case 'galaxy':
+      return `<svg class="sy-bubble-mascot ${side === 'out' ? 'sy-bubble-mascot-out' : 'sy-bubble-mascot-in'}" viewBox="0 0 46 18" width="40" height="16" aria-hidden="true">
+        <ellipse cx="23" cy="10" rx="14" ry="4" transform="rotate(-14 23 10)" fill="none" stroke="#c084fc" stroke-width="1.6"/>
+        <circle cx="23" cy="10" r="5" fill="#818cf8" stroke="#e9d5ff" stroke-width="0.9"/>
+        <circle cx="9" cy="6" r="1.4" fill="#fde047"/><circle cx="38" cy="5" r="1.5" fill="#f9a8d4"/>
+      </svg>`;
+
+    case 'aurora_glass':
+      return `<svg class="sy-bubble-mascot ${side === 'out' ? 'sy-bubble-mascot-out' : 'sy-bubble-mascot-in'}" viewBox="0 0 46 16" width="40" height="14" aria-hidden="true">
+        <path d="M4 13 Q14 3 24 10 T42 6" fill="none" stroke="#5eead4" stroke-width="3" stroke-linecap="round" opacity="0.9"/>
+        <path d="M6 14 Q18 6 28 12 T40 9" fill="none" stroke="#818cf8" stroke-width="2" stroke-linecap="round" opacity="0.8"/>
+      </svg>`;
+
+    case 'diamond':
+      return `<svg class="sy-bubble-mascot ${side === 'out' ? 'sy-bubble-mascot-out' : 'sy-bubble-mascot-in'}" viewBox="0 0 36 18" width="32" height="16" aria-hidden="true">
+        <polygon points="10,7 14,3 22,3 26,7 18,16" fill="#7dd3fc" stroke="#0284c7" stroke-width="1.2" stroke-linejoin="round"/>
+        <polygon points="14,3 18,16 22,3" fill="#e0f2fe" opacity="0.85"/>
+        <line x1="10" y1="7" x2="26" y2="7" stroke="#ffffff" stroke-width="1"/>
+      </svg>`;
+
     default:
       return '';
   }
@@ -452,13 +740,13 @@ export function renderBubbleThemeGrid(): void {
         data-bubble-theme-choice="${escapeHtml(t.id)}"
         aria-pressed="${selected ? 'true' : 'false'}"
         onclick="selectPreviewBubbleTheme('${escapeHtml(t.id)}')"
-        class="sy-bubble-choice-card ${selected ? 'is-selected' : ''} flex flex-col items-center gap-2 pt-4 pb-2.5 px-2 rounded-2xl transition active:scale-95"
+        class="sy-bubble-choice-card ${selected ? 'is-selected' : ''} flex flex-col items-center gap-2 pt-6 pb-3 px-2.5 rounded-2xl transition active:scale-95"
       >
-        <div class="relative w-full flex flex-col gap-1 items-stretch">
-          <div class="self-start w-[66%] h-4 rounded-full" style="background:${t.inBg}; border:1.5px solid ${t.inBorder}"></div>
-          <div class="relative self-end w-[82%] h-7 rounded-2xl flex items-center justify-center" style="background:${t.outBg}; border:1.5px solid ${t.outBorder}; color:${t.outText}">
+        <div class="relative w-full flex flex-col gap-2.5 items-stretch">
+          <div class="self-start w-[66%] h-4 rounded-full shadow-2xs" style="background:${t.inBg}; border:1.5px solid ${t.inBorder}"></div>
+          <div class="relative self-end w-[84%] h-7 rounded-2xl flex items-center justify-center shadow-xs" style="background:${t.outBg}; border:1.5px solid ${t.outBorder}; color:${t.outText}">
             <span class="text-[9.5px] font-extrabold tracking-tight truncate">Hi!</span>
-            ${miniMascot ? `<span class="pointer-events-none absolute -top-3.5 right-0.5 scale-[0.72] origin-bottom-right">${miniMascot}</span>` : ''}
+            ${miniMascot ? `<span class="pointer-events-none absolute -top-3.5 right-0.5 scale-[0.7] origin-bottom-right">${miniMascot}</span>` : ''}
             <span data-bubble-theme-check class="${selected ? '' : 'hidden'} absolute -bottom-1.5 -right-1 w-4 h-4 rounded-full bg-blue-600 text-white text-[8px] flex items-center justify-center shadow ring-2 ring-[var(--sy-bg)]">
               <i class="fas fa-check"></i>
             </span>

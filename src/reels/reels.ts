@@ -17,6 +17,7 @@ import {
   openSharePostSheet,
   pauseAllFeedVideos,
   recordPostView,
+  toggleArchivePostRecord,
   toggleFeedFollowAuthor,
   togglePostReaction,
   type EnrichedFeedPost,
@@ -232,7 +233,11 @@ export function buildHomeReelsShelfElement(reels: EnrichedFeedPost[]): HTMLEleme
   if (isHomeReelsShelfHidden()) return null;
   const blockedIds = readNotInterestedIds();
   const validReels = reels.filter(
-    (r) => (r.isReel || r.type === 'reel') && sanitizeUrl(r.url) && !blockedIds.has(r.postId),
+    (r) =>
+      (r.isReel || r.type === 'reel') &&
+      r.archived !== true &&
+      sanitizeUrl(r.url) &&
+      !blockedIds.has(r.postId),
   );
   if (validReels.length === 0) return null;
 
@@ -379,6 +384,23 @@ function formatCompactReelViews(count: number): string {
   return String(safe);
 }
 
+function tryPlayReelVideo(vid: HTMLVideoElement): void {
+  if (vid.dataset.userPaused === 'true') return;
+  vid.muted = false;
+  vid.playbackRate = reelPlaybackSpeed;
+  vid.loop = !autoScrollToNextReel;
+  void vid.play().catch(() => {
+    // Fallback to muted playback if browser blocks unmuted autoplay before gesture
+    vid.muted = true;
+    void vid.play().catch(() => undefined);
+    const unlockSound = () => {
+      vid.muted = false;
+      vid.volume = 1;
+    };
+    document.addEventListener('pointerdown', unlockSound, { once: true, capture: true });
+  });
+}
+
 export function resumeActiveReelIfVisible(): void {
   if (!canAutoplayInContext('reels')) return;
   const container = document.getElementById('reels-feed-container');
@@ -386,10 +408,7 @@ export function resumeActiveReelIfVisible(): void {
     container?.querySelector<HTMLVideoElement>(`article[data-reel-index="${activeReelIndex}"] video.sy-reel-video`) ||
     container?.querySelector<HTMLVideoElement>('video.sy-reel-video');
   if (!activeVideo || activeVideo.dataset.userPaused === 'true') return;
-  activeVideo.muted = false;
-  activeVideo.playbackRate = reelPlaybackSpeed;
-  activeVideo.loop = !autoScrollToNextReel;
-  void activeVideo.play().catch(() => undefined);
+  tryPlayReelVideo(activeVideo);
 }
 
 export function pauseAllReelsVideos(): void {
@@ -492,6 +511,18 @@ function syncReelOptionsUi(): void {
     if (audioTrackEl) {
       const trackName = reel?.reelAudio?.title ? `${reel.reelAudio.title}` : 'Original audio';
       audioTrackEl.textContent = `Audio track: ${trackName}`;
+    }
+
+    const ownerArchiveBtn = document.getElementById('reel-opt-archive-btn');
+    const isOwnReel = Boolean(appState.myData?.uid && activeOptionsTarget.authorUid === appState.myData.uid);
+    ownerArchiveBtn?.classList.toggle('hidden', !isOwnReel);
+    const archiveTitle = document.getElementById('reel-opt-archive-title');
+    const archiveSub = document.getElementById('reel-opt-archive-sub');
+    if (archiveTitle) archiveTitle.textContent = reel?.archived ? 'Unarchive reel' : 'Archive reel';
+    if (archiveSub) {
+      archiveSub.textContent = reel?.archived
+        ? 'Restore this reel to your profile and Reels feed.'
+        : 'Hide this reel privately in your Archive.';
     }
   }
 }
@@ -745,6 +776,22 @@ function createReelCard(reel: EnrichedFeedPost, index: number, myUid: string): H
       if (!video.ended && video.dataset.userPaused === 'true') {
         showPausedIcon();
       }
+    });
+    video.addEventListener('error', () => {
+      if (card.querySelector('.sy-reel-error-overlay')) return;
+      const errOverlay = document.createElement('div');
+      errOverlay.className = 'sy-reel-error-overlay absolute inset-0 z-20 flex flex-col items-center justify-center bg-black/80 text-white px-6 text-center gap-2';
+      errOverlay.innerHTML = `
+        <i class="fas fa-video-slash text-2xl text-zinc-400"></i>
+        <p class="text-xs font-bold text-zinc-200">Unable to load this reel</p>
+        <button type="button" class="px-4 py-1.5 rounded-full bg-blue-600 text-white text-[11px] font-bold">Retry</button>`;
+      errOverlay.querySelector('button')?.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        errOverlay.remove();
+        video.load();
+        tryPlayReelVideo(video);
+      });
+      card.appendChild(errOverlay);
     });
 
     // Single-tap pauses (keeps play icon visible) / resumes (flashes pause icon briefly); double-tap Likes + heart burst
@@ -1032,10 +1079,7 @@ function attachReelsObserverAndScroll(container: HTMLElement): void {
           const idx = Number(vid.dataset.reelIndex ?? -1);
           if (entry.isIntersecting && entry.intersectionRatio >= 0.6 && canAutoplayInContext('reels')) {
             activeReelIndex = idx >= 0 ? idx : activeReelIndex;
-            vid.muted = false;
-            vid.playbackRate = reelPlaybackSpeed;
-            vid.loop = !autoScrollToNextReel;
-            void vid.play().catch(() => undefined);
+            tryPlayReelVideo(vid);
             if (idx >= 0) {
               const activeReel = reelsQueue[idx];
               if (activeReel) {
@@ -1108,8 +1152,7 @@ function renderReelsList(container: HTMLElement, reels: EnrichedFeedPost[], back
       if (firstReel) recordPostView(firstReel.postId, firstReel.authorUid);
       const firstVid = container.querySelector<HTMLVideoElement>('video[data-reel-index="0"]');
       if (firstVid && canAutoplayInContext('reels')) {
-        firstVid.muted = false;
-        void firstVid.play().catch(() => undefined);
+        tryPlayReelVideo(firstVid);
       }
     }
   }
@@ -1144,28 +1187,13 @@ export async function loadReelsFeed(forceRefresh = false, backgroundPreload = fa
 
   if (!forceRefresh && reelsPreloadedOnce && reelsQueue.length > 0 && container.querySelector('article')) {
     if (!backgroundPreload) {
-      // Re-shuffle existing queue on fresh tab entry if no specific target reel is queued
-      if (!pendingTargetReelKey && reelsQueue.length > 1) {
-        const reshuffled = rankFeedItemsWithAI(reelsQueue, {
-          mode: 'reels',
-          myUid,
-          followingSet: appState.followingUidSet,
-          sessionSeed,
-          shuffleVariety: true,
-        });
-        renderReelsList(container, reshuffled, false);
-        return;
-      }
       const jumped = focusPendingTargetReelIfSet();
       if (!jumped) {
         const activeVid = container.querySelector<HTMLVideoElement>(
           `video[data-reel-index="${activeReelIndex}"]`,
         );
         if (activeVid && canAutoplayInContext('reels')) {
-          activeVid.muted = false;
-          activeVid.playbackRate = reelPlaybackSpeed;
-          activeVid.loop = !autoScrollToNextReel;
-          void activeVid.play().catch(() => undefined);
+          tryPlayReelVideo(activeVid);
         }
       }
     }
@@ -1218,7 +1246,11 @@ export async function loadReelsFeed(forceRefresh = false, backgroundPreload = fa
 
   try {
     const allFetchedReels = (await fetchReelsFast(forceRefresh)).filter(
-      (p) => (p.isReel || p.type === 'reel') && sanitizeUrl(p.url) && !blockedIds.has(p.postId),
+      (p) =>
+        (p.isReel || p.type === 'reel') &&
+        p.archived !== true &&
+        sanitizeUrl(p.url) &&
+        !blockedIds.has(p.postId),
     );
     const otherReels = allFetchedReels.filter((p) => p.authorUid !== myUid);
     const rawReels = otherReels.length > 0 ? otherReels : allFetchedReels;
@@ -1342,6 +1374,7 @@ export function handleReelOptionAction(
     | 'toggle-autoscroll'
     | 'save'
     | 'copy-link'
+    | 'archive'
     | 'report',
 ): void {
   const target = activeOptionsTarget;
@@ -1434,6 +1467,34 @@ export function handleReelOptionAction(
         void navigator.clipboard.writeText(url).catch(() => undefined);
       }
       showToast('Reel link copied', 'success');
+    }
+    return;
+  }
+
+  if (action === 'archive') {
+    closeBottomSheet('sheet-reel-options');
+    if (target && appState.myData?.uid === target.authorUid) {
+      const shouldArchive = !reel?.archived;
+      void toggleArchivePostRecord(target.postId, target.authorUid, shouldArchive).then((ok) => {
+        if (!ok) return;
+        const slideIdx = reelsQueue.findIndex(
+          (r) => r.postId === target.postId && r.authorUid === target.authorUid,
+        );
+        if (shouldArchive) {
+          document
+            .querySelector<HTMLElement>(
+              `#reels-feed-container article[data-reel-key="${target.authorUid}_${target.postId}"]`,
+            )
+            ?.remove();
+          if (slideIdx >= 0) {
+            reelsQueue.splice(slideIdx, 1);
+            renderedReelsCount = Math.max(0, renderedReelsCount - 1);
+            if (reelsQueue.length > 0) {
+              scrollToReelIndex(Math.min(slideIdx, reelsQueue.length - 1), false);
+            }
+          }
+        }
+      });
     }
     return;
   }

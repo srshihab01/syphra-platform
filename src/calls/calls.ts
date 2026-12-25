@@ -9,12 +9,36 @@ import { onNetworkOffline, requireOnline, runLockedAction } from '../utils/netwo
 import { isNotifSoundsEnabled } from '../utils/preferences';
 import { buildAvatarFallback, sanitizeUrl } from '../utils/sanitize';
 
-const RTC_CONFIG: RTCConfiguration = {
-  iceServers: [
+function buildRtcConfig(): RTCConfiguration {
+  const iceServers: RTCIceServer[] = [
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
-  ],
-};
+  ];
+  const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
+  const turnUrl = env?.VITE_TURN_URL?.trim();
+  if (turnUrl) {
+    const urls = turnUrl
+      .split(',')
+      .map((u) => u.trim())
+      .filter(Boolean);
+    if (urls.length > 0) {
+      const turnServer: RTCIceServer = { urls };
+      const username = env?.VITE_TURN_USERNAME?.trim();
+      const credential = env?.VITE_TURN_CREDENTIAL?.trim();
+      if (username) turnServer.username = username;
+      if (credential) turnServer.credential = credential;
+      iceServers.push(turnServer);
+    }
+  }
+  return { iceServers };
+}
+
+function findVideoSender(pc: RTCPeerConnection | null): RTCRtpSender | undefined {
+  if (!pc) return undefined;
+  const byTrack = pc.getSenders().find((s) => s.track?.kind === 'video');
+  if (byTrack) return byTrack;
+  return pc.getTransceivers?.().find((t) => t.receiver?.track?.kind === 'video')?.sender;
+}
 
 let peerConnection: RTCPeerConnection | null = null;
 let localStream: MediaStream | null = null;
@@ -43,6 +67,8 @@ let offlineCallGuardBound = false;
 let pendingRemoteCandidates: RTCIceCandidateInit[] = [];
 let seenRemoteCandidateKeys = new Set<string>();
 let outgoingRingTimeout: ReturnType<typeof setTimeout> | null = null;
+let iceRestartAttempted = false;
+let iceRestartTimer: ReturnType<typeof setTimeout> | null = null;
 let suppressNextAcceptClick = false;
 const loggedCallIds = new Set<string>();
 
@@ -92,18 +118,27 @@ async function sendCallLogMessage(params: {
     status: 'sent',
   }).catch(() => undefined);
 
-  await Promise.all([
+  const partnerSnap = await get(ref(rtdb, `users/${partnerId}`)).catch(() => null);
+  const partnerVal = partnerSnap?.exists() ? (partnerSnap.val() as { deletedAt?: number; permanentlyDisabled?: boolean }) : null;
+  const partnerActive = Boolean(partnerVal && !partnerVal.deletedAt && !partnerVal.permanentlyDisabled);
+
+  const updates: Promise<unknown>[] = [
     update(ref(rtdb, `user_chats/${myUid}/${partnerId}`), {
       lastMsg: text,
       time: nowTs,
       unread: false,
     }),
-    update(ref(rtdb, `user_chats/${partnerId}/${myUid}`), {
-      lastMsg: text,
-      time: nowTs,
-      unread: true,
-    }),
-  ]).catch(() => undefined);
+  ];
+  if (partnerActive) {
+    updates.push(
+      update(ref(rtdb, `user_chats/${partnerId}/${myUid}`), {
+        lastMsg: text,
+        time: nowTs,
+        unread: true,
+      }),
+    );
+  }
+  await Promise.all(updates).catch(() => undefined);
 }
 
 export async function callBackUser(partnerUid: string, mode: 'audio' | 'video'): Promise<void> {
@@ -139,26 +174,61 @@ function addUniqueRemoteTrack(event: RTCTrackEvent): void {
   attachRemoteStreams();
 }
 
+function clearIceRestartTimer(): void {
+  if (iceRestartTimer) {
+    clearTimeout(iceRestartTimer);
+    iceRestartTimer = null;
+  }
+}
+
 function attachPeerConnectionGuards(pc: RTCPeerConnection, callId: string): void {
+  const triggerIceRecovery = (): void => {
+    if (currentCallId !== callId) return;
+    const statusLabel = document.getElementById('call-status-label');
+    if (!iceRestartAttempted && typeof pc.restartIce === 'function') {
+      iceRestartAttempted = true;
+      if (statusLabel) statusLabel.textContent = 'Reconnecting...';
+      try {
+        pc.restartIce();
+      } catch {
+        // ignore if restartIce is unavailable in this browser state
+      }
+      clearIceRestartTimer();
+      iceRestartTimer = setTimeout(() => {
+        iceRestartTimer = null;
+        if (currentCallId === callId && (pc.iceConnectionState === 'failed' || pc.connectionState === 'failed')) {
+          showToast('Call connection lost', 'warning');
+          void endCall();
+        }
+      }, 4000);
+      return;
+    }
+    showToast('Call connection lost', 'warning');
+    void endCall();
+  };
+
   pc.onconnectionstatechange = () => {
     if (currentCallId !== callId) return;
     const statusLabel = document.getElementById('call-status-label');
     if (pc.connectionState === 'connected') {
+      clearIceRestartTimer();
+      iceRestartAttempted = false;
       isCallConnected = true;
       if (statusLabel) statusLabel.textContent = 'Connected';
       if (!callTimerInterval) startCallTimer();
     } else if (pc.connectionState === 'disconnected') {
       if (statusLabel) statusLabel.textContent = 'Reconnecting...';
     } else if (pc.connectionState === 'failed') {
-      showToast('Call connection lost', 'warning');
-      void endCall();
+      triggerIceRecovery();
     }
   };
   pc.oniceconnectionstatechange = () => {
     if (currentCallId !== callId) return;
-    if (pc.iceConnectionState === 'failed') {
-      showToast('Call connection lost', 'warning');
-      void endCall();
+    if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
+      clearIceRestartTimer();
+      iceRestartAttempted = false;
+    } else if (pc.iceConnectionState === 'failed') {
+      triggerIceRecovery();
     }
   };
 }
@@ -471,8 +541,13 @@ export function initIncomingCallsListener(): void {
         callerName?: string;
         callerPfp?: string;
         type?: 'audio' | 'video';
+        timestamp?: number;
       };
       if (!data?.callId || !data.callerId) return;
+      if (typeof data.timestamp === 'number' && Date.now() - data.timestamp > 60_000) {
+        void remove(ref(rtdb, `incoming_calls/${myUid}`)).catch(() => undefined);
+        return;
+      }
 
       currentCallId = data.callId;
       activeCallPartnerId = data.callerId;
@@ -492,22 +567,6 @@ export function initIncomingCallsListener(): void {
       updateCallUiForState('Incoming Call', activeCallType, data.callerName || '', data.callerPfp || '');
       startRingtone();
       watchActiveCallState(currentCallId);
-
-    // Auto-open receiver's camera immediately in full screen for incoming video calls
-    if (activeCallType === 'video' && typeof navigator.mediaDevices?.getUserMedia === 'function') {
-      try {
-        localStream = await openCameraStream(currentFacingMode, true);
-        if (!currentCallId || activeCallType !== 'video') {
-          localStream.getTracks().forEach((t) => t.stop());
-          localStream = null;
-          return;
-        }
-        attachLocalMediaPreview();
-        applyVideoCallLayout();
-      } catch {
-        // Fallback: acceptIncomingCall will retry on user gesture if autoplay camera permission was deferred
-      }
-    }
     },
     (err) => {
       console.warn('[RTDB denied] initIncomingCallsListener:', err);
@@ -566,6 +625,23 @@ export async function initiateCall(type: 'audio' | 'video'): Promise<void> {
   }
 
   await runLockedAction('call:initiate', async () => {
+    const [partnerSnap, blockedByMeSnap, blockedMeSnap] = await Promise.all([
+      get(ref(rtdb, `users/${partnerId}`)).catch(() => null),
+      get(ref(rtdb, `blocks/${myData.uid}/${partnerId}`)).catch(() => null),
+      get(ref(rtdb, `blocks/${partnerId}/${myData.uid}`)).catch(() => null),
+    ]);
+    const partnerData = partnerSnap?.exists()
+      ? (partnerSnap.val() as { deletedAt?: number; permanentlyDisabled?: boolean })
+      : null;
+    if (!partnerData || partnerData.deletedAt || partnerData.permanentlyDisabled) {
+      showToast('Account not found.', 'error');
+      return;
+    }
+    if (blockedByMeSnap?.exists() || blockedMeSnap?.exists()) {
+      showToast('Unable to call this user.', 'warning');
+      return;
+    }
+
     if (type === 'video') enterVideoCallFullscreen();
     pauseAllFeedVideos();
     stopAllVoiceNotePlayback();
@@ -606,7 +682,7 @@ export async function initiateCall(type: 'audio' | 'video'): Promise<void> {
       updateCallUiForState('Calling...', type, appState.currentChatWithName, appState.currentChatWithPfp);
       attachLocalMediaPreview();
 
-      peerConnection = new RTCPeerConnection(RTC_CONFIG);
+      peerConnection = new RTCPeerConnection(buildRtcConfig());
       remoteStream = new MediaStream();
 
       localStream.getTracks().forEach((track) => peerConnection?.addTrack(track, localStream!));
@@ -640,6 +716,7 @@ export async function initiateCall(type: 'audio' | 'video'): Promise<void> {
         callerName: myData.name,
         callerPfp: myData.pfp,
         type,
+        timestamp: Date.now(),
       });
 
       clearOutgoingRingTimeout();
@@ -654,8 +731,12 @@ export async function initiateCall(type: 'audio' | 'video'): Promise<void> {
         if (currentCallId !== callId) return;
         const answer = snap.val() as RTCSessionDescriptionInit | null;
         if (answer && peerConnection && !peerConnection.currentRemoteDescription) {
-          await peerConnection.setRemoteDescription(new RTCSessionDescription(answer));
-          await flushPendingIceCandidates();
+          try {
+            await peerConnection.setRemoteDescription(new RTCSessionDescription(answer));
+            await flushPendingIceCandidates();
+          } catch (err) {
+            console.warn('[Calls] setRemoteDescription failed:', err);
+          }
         }
       });
       appState.listeners.register('call:answer', unsubAnswer);
@@ -671,7 +752,10 @@ export async function initiateCall(type: 'audio' | 'video'): Promise<void> {
       watchActiveCallState(callId);
     } catch {
       showToast('Unable to place call right now.', 'error');
-      await remove(ref(rtdb, `incoming_calls/${partnerId}`)).catch(() => undefined);
+      await Promise.all([
+        remove(ref(rtdb, `incoming_calls/${partnerId}`)).catch(() => undefined),
+        remove(ref(rtdb, `calls/${callId}`)).catch(() => undefined),
+      ]);
       cleanupCallState();
     }
   });
@@ -746,7 +830,7 @@ export async function acceptIncomingCall(): Promise<void> {
       applyVideoCallLayout();
       scheduleCallControlsAutoHide();
 
-      peerConnection = new RTCPeerConnection(RTC_CONFIG);
+      peerConnection = new RTCPeerConnection(buildRtcConfig());
       remoteStream = new MediaStream();
 
       localStream?.getTracks().forEach((track) => peerConnection?.addTrack(track, localStream!));
@@ -882,6 +966,8 @@ export function cleanupCallState(): void {
   exitVideoCallFullscreen();
   stopRingtone();
   clearOutgoingRingTimeout();
+  clearIceRestartTimer();
+  iceRestartAttempted = false;
   clearCallAutoHideTimer();
   setCallControlsHidden(false);
   if (callTimerInterval) {
@@ -1033,7 +1119,7 @@ export async function switchCamera(): Promise<void> {
     localStream.addTrack(newTrack);
     currentFacingMode = nextFacing;
 
-    const sender = peerConnection?.getSenders().find((s) => s.track?.kind === 'video');
+    const sender = findVideoSender(peerConnection);
     if (sender) {
       await sender.replaceTrack(newTrack);
     }
@@ -1047,7 +1133,7 @@ export async function switchCamera(): Promise<void> {
       if (fallbackTrack && localStream) {
         fallbackTrack.enabled = isVideoEnabled;
         localStream.addTrack(fallbackTrack);
-        const sender = peerConnection?.getSenders().find((s) => s.track?.kind === 'video');
+        const sender = findVideoSender(peerConnection);
         if (sender) await sender.replaceTrack(fallbackTrack);
         attachLocalMediaPreview();
       }
@@ -1084,7 +1170,7 @@ export async function stopScreenShare(restoreCamera = true): Promise<void> {
     if (camTrack) {
       camTrack.enabled = isVideoEnabled;
       localStream.addTrack(camTrack);
-      const sender = peerConnection?.getSenders().find((s) => s.track?.kind === 'video');
+      const sender = findVideoSender(peerConnection);
       if (sender) {
         await sender.replaceTrack(camTrack);
       }
@@ -1141,7 +1227,7 @@ export async function toggleScreenShare(): Promise<void> {
     }
     localStream.addTrack(screenTrack);
 
-    const sender = peerConnection?.getSenders().find((s) => s.track?.kind === 'video');
+    const sender = findVideoSender(peerConnection);
     if (sender) {
       await sender.replaceTrack(screenTrack);
     }
@@ -1174,8 +1260,19 @@ export async function toggleScreenShare(): Promise<void> {
 
 export function toggleCallSpeaker(): void {
   isSpeakerBoost = !isSpeakerBoost;
-  const audioEl = document.getElementById('remote-audio') as HTMLAudioElement | null;
-  if (audioEl) audioEl.volume = isSpeakerBoost ? 1 : 0.45;
+  const audioEl = document.getElementById('remote-audio') as
+    | (HTMLAudioElement & { setSinkId?: (sinkId: string) => Promise<void> })
+    | null;
+  if (audioEl) {
+    if (typeof audioEl.setSinkId === 'function') {
+      void audioEl.setSinkId(isSpeakerBoost ? 'default' : '').catch(() => {
+        audioEl.volume = isSpeakerBoost ? 1 : 0.45;
+      });
+    } else {
+      audioEl.volume = isSpeakerBoost ? 1 : 0.45;
+    }
+    audioEl.volume = isSpeakerBoost ? 1 : 0.45;
+  }
   const btn = document.getElementById('btn-call-speaker');
   btn?.classList.toggle('muted-state', !isSpeakerBoost);
 }

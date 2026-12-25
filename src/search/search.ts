@@ -247,21 +247,32 @@ export async function performSearch(): Promise<void> {
   resEl.innerHTML = `<p class="text-xs text-[var(--sy-text-muted)] text-center py-6"><i class="fas fa-spinner fa-spin mr-1.5"></i> Searching...</p>`;
 
   try {
-    const [matchedUsers, groupsSnap] = await Promise.all([
-      resolveUsersForSearch(myUid, rawQuery, q),
-      searchMode === 'global' ? get(ref(rtdb, 'groups')).catch(() => null) : Promise.resolve(null),
-    ]);
-    if (requestToken !== searchRequestToken) return;
-
-    const matchedGroups: GroupRecord[] = [];
-    if (groupsSnap && groupsSnap.exists()) {
-      const rawGroups = groupsSnap.val() as Record<string, Omit<GroupRecord, 'id'>>;
-      Object.entries(rawGroups).forEach(([id, g]) => {
-        if (g?.name?.toLowerCase().includes(q.replace(/^@+/, ''))) {
-          matchedGroups.push({ id, ...g });
+    const searchJoinedGroups = async (): Promise<GroupRecord[]> => {
+      if (searchMode !== 'global') return [];
+      const chatsSnap = await get(ref(rtdb, `user_chats/${myUid}`)).catch(() => null);
+      if (!chatsSnap || !chatsSnap.exists()) return [];
+      const groupIds = Object.keys(chatsSnap.val() as Record<string, unknown>).filter((id) => id.startsWith('-')).slice(0, 40);
+      if (groupIds.length === 0) return [];
+      const cleanQ = q.replace(/^@+/, '');
+      const snaps = await Promise.all(
+        groupIds.map((gid) => get(ref(rtdb, `groups/${gid}`)).catch(() => null)),
+      );
+      const out: GroupRecord[] = [];
+      snaps.forEach((snap, idx) => {
+        if (!snap || !snap.exists()) return;
+        const g = snap.val() as Omit<GroupRecord, 'id'>;
+        if (g?.name?.toLowerCase().includes(cleanQ)) {
+          out.push({ id: groupIds[idx], ...g });
         }
       });
-    }
+      return out;
+    };
+
+    const [matchedUsers, matchedGroups] = await Promise.all([
+      resolveUsersForSearch(myUid, rawQuery, q),
+      searchJoinedGroups(),
+    ]);
+    if (requestToken !== searchRequestToken) return;
 
     if (matchedUsers.length === 0 && matchedGroups.length === 0) {
       resEl.innerHTML = `<p class="text-xs text-[var(--sy-text-muted)] text-center py-6">No results found for "${escapeHtml(rawQuery)}".</p>`;

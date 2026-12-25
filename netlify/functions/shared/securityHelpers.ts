@@ -42,19 +42,19 @@ export async function verifyCaller(req: Request, checkRevoked = true): Promise<C
   }
 
   const decoded = await getAdminAuth().verifyIdToken(token, checkRevoked);
-  const uid = decoded.email === 'admin@nexgen.com' ? 'nexgen_officials' : decoded.uid;
+  const uid = decoded.uid;
 
   // Enforce server-side account disable/suspension checks (bounded timeout prevents 502 hangs)
   try {
     const userSnap = await withServerTimeout(getAdminRtdb().ref(`users/${uid}`).get(), 3500);
     if (userSnap.exists()) {
       const u = userSnap.val() as { permanentlyDisabled?: boolean; blocked_until?: number; lastProcessedSuspension?: number };
-    if (uid !== 'nexgen_officials') {
-      if (u.permanentlyDisabled === true) {
-        throw new HttpError(403, 'Account is permanently disabled.');
-      }
-      const blockedUntil = Number(u.blocked_until) || 0;
-      const lastProcessed = Number(u.lastProcessedSuspension) || 0;
+      if (decoded.admin !== true) {
+        if (u.permanentlyDisabled === true) {
+          throw new HttpError(403, 'Account is permanently disabled.');
+        }
+        const blockedUntil = Number(u.blocked_until) || 0;
+        const lastProcessed = Number(u.lastProcessedSuspension) || 0;
         if (blockedUntil > Date.now() && blockedUntil > lastProcessed) {
           throw new HttpError(403, 'Account is temporarily suspended.');
         }
@@ -73,7 +73,7 @@ export async function verifyCaller(req: Request, checkRevoked = true): Promise<C
 }
 
 export async function requireAdmin(caller: CallerContext): Promise<void> {
-  if (caller.decoded.admin === true || caller.uid === 'nexgen_officials') {
+  if (caller.decoded.admin === true) {
     return;
   }
   const adminDoc = await getAdminFirestore().collection('admins').doc(caller.uid).get();

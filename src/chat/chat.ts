@@ -1380,7 +1380,7 @@ function bindChatMessageLongPress(container: HTMLElement): void {
     (ev) => {
       if (ev.button === 2) return;
       const target = ev.target as HTMLElement | null;
-      if (target?.closest('a, button, [data-sy-voice-player]')) return;
+      if (target?.closest('a, button, [data-sy-voice-player], [data-reply-jump], [data-chat-media-download], [data-chat-msg-action]')) return;
       const bubble = target?.closest<HTMLElement>('[data-chat-msg-bubble]');
       if (!bubble) return;
       const key = bubble.dataset.chatMsgKey || '';
@@ -1423,6 +1423,7 @@ function bindChatMessageLongPress(container: HTMLElement): void {
 
   container.addEventListener('contextmenu', (ev) => {
     const target = ev.target as HTMLElement | null;
+    if (target?.closest('[data-reply-jump], [data-chat-media-download], [data-chat-msg-action]')) return;
     const bubble = target?.closest<HTMLElement>('[data-chat-msg-bubble]');
     if (!bubble) return;
     const key = bubble.dataset.chatMsgKey || '';
@@ -1444,6 +1445,16 @@ function bindChatMessageLongPress(container: HTMLElement): void {
         ev.preventDefault();
         ev.stopPropagation();
         suppressNextMsgClickKey = null;
+        return;
+      }
+      // Guarantee tapping reply quote, download button, or inline action never bubbles to open reaction panel
+      if (target?.closest('[data-reply-jump]')) {
+        const replyEl = target.closest<HTMLElement>('[data-reply-jump]');
+        const jumpKey = replyEl?.dataset.replyJumpKey || '';
+        ev.preventDefault();
+        ev.stopPropagation();
+        cancel();
+        if (jumpKey) scrollToChatMessage(jumpKey);
       }
     },
     true,
@@ -1668,7 +1679,16 @@ function renderMessageBubble(key: string, msg: ChatMessage, myUid: string): stri
 
   const replyHtml = msg.replyTo
     ? `
-      <div onclick="scrollToChatMessage('${escapeHtml(msg.replyTo.key)}')" class="mb-1.5 px-2.5 py-1.5 rounded-xl bg-black/20 border-l-2 border-blue-300 text-[10px] cursor-pointer">
+      <div
+        data-reply-jump="1"
+        data-reply-jump-key="${escapeHtml(msg.replyTo.key)}"
+        role="button"
+        tabindex="0"
+        onclick="event.stopPropagation(); scrollToChatMessage('${escapeHtml(msg.replyTo.key)}')"
+        ondblclick="event.stopPropagation()"
+        onpointerdown="event.stopPropagation()"
+        class="mb-1.5 px-2.5 py-1.5 rounded-xl bg-black/25 hover:bg-black/35 border-l-2 border-blue-400 text-[10px] cursor-pointer transition select-none"
+      >
         <p class="font-black truncate">${escapeHtml(msg.replyTo.senderName)}</p>
         <p class="opacity-85 truncate">${escapeHtml(msg.replyTo.text || (msg.replyTo.mediaType ? `[${msg.replyTo.mediaType}]` : 'Message'))}</p>
       </div>`
@@ -1816,25 +1836,17 @@ function renderMessageBubble(key: string, msg: ChatMessage, myUid: string): stri
           </button>`;
       }
     } else if (msg.mediaType === 'image') {
-      const imgFileName = buildSafeDownloadName(msg.fileName || `syphra-photo-${msg.time || Date.now()}`, 'jpg');
       mediaHtml = `
-        <div class="relative inline-block max-w-[230px] mb-1">
-          <img src="${escapeHtml(safeUrl)}" alt="" loading="lazy" onclick="event.stopPropagation(); openChatMediaFullview('image','${escapeHtml(safeUrl)}')" class="rounded-xl max-w-[230px] max-h-[240px] object-cover block cursor-pointer">
-          <button type="button" onclick="event.stopPropagation(); downloadChatMedia('${escapeHtml(safeUrl)}','${escapeHtml(imgFileName)}','jpg')" aria-label="Download media" title="Download" class="w-7 h-7 rounded-full bg-black/55 hover:bg-black/75 border border-white/20 text-white flex items-center justify-center text-[10px] absolute bottom-1.5 right-1.5 shadow transition active:scale-90">
-            <i class="fas fa-download"></i>
-          </button>
+        <div class="relative block max-w-[248px] overflow-hidden rounded-2xl shadow-md">
+          <img src="${escapeHtml(safeUrl)}" alt="" loading="lazy" onclick="event.stopPropagation(); openChatMediaFullview('image','${escapeHtml(safeUrl)}')" ondblclick="event.stopPropagation()" class="rounded-2xl w-full max-w-[248px] max-h-[290px] object-cover block cursor-pointer">
         </div>`;
     } else if (msg.mediaType === 'video') {
-      const vidFileName = buildSafeDownloadName(msg.fileName || `syphra-video-${msg.time || Date.now()}`, 'mp4');
       mediaHtml = `
-        <div onclick="event.stopPropagation(); openChatMediaFullview('video','${escapeHtml(safeUrl)}')" class="relative rounded-xl max-w-[230px] max-h-[240px] overflow-hidden bg-zinc-900/40 mb-1 cursor-pointer">
-          <video src="${escapeHtml(safeUrl)}" preload="metadata" muted playsinline class="rounded-xl max-w-[230px] max-h-[240px] object-cover block pointer-events-none"></video>
+        <div onclick="event.stopPropagation(); openChatMediaFullview('video','${escapeHtml(safeUrl)}')" ondblclick="event.stopPropagation()" class="relative rounded-2xl max-w-[248px] max-h-[290px] overflow-hidden bg-zinc-900/50 shadow-md cursor-pointer">
+          <video src="${escapeHtml(safeUrl)}" preload="metadata" muted playsinline class="rounded-2xl w-full max-w-[248px] max-h-[290px] object-cover block pointer-events-none"></video>
           <span class="absolute inset-0 flex items-center justify-center bg-black/25 text-white">
-            <span class="w-10 h-10 rounded-full bg-black/65 border border-white/25 flex items-center justify-center text-sm shadow-lg"><i class="fas fa-play pl-0.5"></i></span>
+            <span class="w-11 h-11 rounded-full bg-black/65 border border-white/25 flex items-center justify-center text-sm shadow-lg"><i class="fas fa-play pl-0.5"></i></span>
           </span>
-          <button type="button" onclick="event.stopPropagation(); downloadChatMedia('${escapeHtml(safeUrl)}','${escapeHtml(vidFileName)}','mp4')" aria-label="Download media" title="Download" class="w-7 h-7 rounded-full bg-black/55 hover:bg-black/75 border border-white/20 text-white flex items-center justify-center text-[10px] absolute bottom-1.5 right-1.5 z-10 shadow transition active:scale-90">
-            <i class="fas fa-download"></i>
-          </button>
         </div>`;
     } else if (msg.mediaType === 'audio') {
       mediaHtml = `
@@ -1894,18 +1906,75 @@ function renderMessageBubble(key: string, msg: ChatMessage, myUid: string): stri
   const reactionValues = Object.values(reactionsObj);
   const reactionsBadge =
     reactionValues.length > 0
-      ? `<button type="button" onclick="openReactionDetailsModal('${escapeHtml(key)}')" class="mt-0.5 px-2 py-0.5 rounded-full bg-[var(--sy-surface)] border border-[var(--sy-border)] text-[10px] font-bold shadow-sm">${escapeHtml(Array.from(new Set(reactionValues)).slice(0, 3).join(' '))} ${reactionValues.length}</button>`
+      ? `<button type="button" data-chat-msg-action="1" onclick="event.stopPropagation(); openReactionDetailsModal('${escapeHtml(key)}')" onpointerdown="event.stopPropagation()" class="mt-0.5 px-2 py-0.5 rounded-full bg-[var(--sy-surface)] border border-[var(--sy-border)] text-[10px] font-bold shadow-sm">${escapeHtml(Array.from(new Set(reactionValues)).slice(0, 3).join(' '))} ${reactionValues.length}</button>`
       : '';
+
+  const isCleanMedia =
+    !msg.isDeleted &&
+    Boolean(safeUrl) &&
+    !richCardHtml &&
+    !msg.viewOnce &&
+    (msg.mediaType === 'image' || msg.mediaType === 'video');
+
+  if (isCleanMedia) {
+    const ext = msg.mediaType === 'video' ? 'mp4' : 'jpg';
+    const mediaFileName = buildSafeDownloadName(
+      msg.fileName || `syphra-${msg.mediaType === 'video' ? 'video' : 'photo'}-${msg.time || Date.now()}`,
+      ext,
+    );
+    const captionBlock = cleanText
+      ? `<div class="mt-1.5 px-3 py-1.5 rounded-xl bg-black/45 text-white text-[12.5px] leading-snug break-words whitespace-pre-wrap max-w-[248px]">${linkifyText(cleanText, { linkClass: 'underline underline-offset-2 text-blue-200 hover:text-white break-all' })}</div>`
+      : '';
+    const replyBlock = replyHtml
+      ? `<div class="max-w-[248px] text-white">${replyHtml}</div>`
+      : '';
+    const forwardedBlock = forwardedHtml
+      ? `<div class="text-white/90 px-1">${forwardedHtml}</div>`
+      : '';
+    return `
+      <div id="chat-msg-${escapeHtml(key)}" data-bubble-theme-row="1" class="flex flex-col ${alignClass} group sy-msg-enter shrink-0">
+        <div
+          data-chat-msg-bubble
+          data-chat-media-bubble="1"
+          data-chat-msg-key="${escapeHtml(key)}"
+          data-chat-msg-sender="${escapeHtml(msg.sender)}"
+          onclick="openMessageReactionPanel('${escapeHtml(key)}', '${escapeHtml(msg.sender)}')"
+          ondblclick="quickHeartMessage('${escapeHtml(key)}')"
+          class="relative max-w-[248px] flex flex-col ${isMe ? 'items-end' : 'items-start'} cursor-pointer isolate"
+        >
+          ${forwardedBlock}
+          ${replyBlock}
+          ${mediaHtml}
+          ${captionBlock}
+          <div class="mt-1 px-0.5 flex items-center gap-2 ${isMe ? 'justify-end' : 'justify-start'} w-full">
+            <button
+              type="button"
+              data-chat-media-download="1"
+              onclick="event.stopPropagation(); downloadChatMedia('${escapeHtml(safeUrl)}','${escapeHtml(mediaFileName)}','${ext}')"
+              ondblclick="event.stopPropagation()"
+              onpointerdown="event.stopPropagation()"
+              aria-label="Download media"
+              title="Download"
+              class="w-6 h-6 rounded-full bg-black/45 hover:bg-black/65 border border-white/20 text-white flex items-center justify-center text-[10px] shadow-sm transition active:scale-90 shrink-0"
+            >
+              <i class="fas fa-download"></i>
+            </button>
+            <span class="text-[10px] leading-none font-semibold text-white/90 bg-black/45 px-2 py-1 rounded-full tabular-nums shadow-sm">${escapeHtml(timeStr)}</span>
+          </div>
+        </div>
+        ${reactionsBadge}
+      </div>`;
+  }
 
   const activeBubbleTheme = getSavedChatBubbleThemeId();
   const mascotSide: 'out' | 'in' = isMe ? 'out' : 'in';
   const mascotSvg = isBorderlessSticker ? '' : getBubbleThemeCornerSvg(activeBubbleTheme, mascotSide);
   const bubbleShellClass = isBorderlessSticker
-    ? 'relative max-w-[78%] px-1 py-0.5 cursor-pointer transition active:scale-[0.97]'
-    : `relative max-w-[78%] px-3.5 py-2 ${bubbleClass} shadow-sm cursor-pointer transition active:scale-[0.99]`;
+    ? 'relative max-w-[78%] px-1 py-0.5 cursor-pointer transition active:scale-[0.97] flex flex-col items-end isolate'
+    : `relative max-w-[78%] px-3.5 py-2.5 ${bubbleClass} shadow-sm cursor-pointer transition active:scale-[0.99] isolate`;
 
   return `
-    <div id="chat-msg-${escapeHtml(key)}" data-bubble-theme-row="1" class="flex flex-col ${alignClass} group sy-msg-enter">
+    <div id="chat-msg-${escapeHtml(key)}" data-bubble-theme-row="1" class="flex flex-col ${alignClass} group sy-msg-enter shrink-0">
       <div
         data-chat-msg-bubble
         data-chat-msg-key="${escapeHtml(key)}"
@@ -1920,7 +1989,7 @@ function renderMessageBubble(key: string, msg: ChatMessage, myUid: string): stri
         ${richCardHtml}
         ${mediaHtml}
         ${textHtml}
-        <p class="text-[9px] ${isBorderlessSticker ? 'text-white/80 bg-black/40 inline-block px-1.5 py-0.5 rounded-full mt-0.5 float-right' : 'opacity-70 mt-1 text-right'}">${escapeHtml(timeStr)}</p>
+        <p class="text-[9.5px] leading-none clear-both ${isBorderlessSticker ? 'text-white/90 bg-black/45 inline-block px-1.5 py-0.5 rounded-full mt-1 self-end' : 'opacity-70 mt-1.5 text-right'}">${escapeHtml(timeStr)}</p>
       </div>
       ${reactionsBadge}
     </div>`;
@@ -2002,10 +2071,15 @@ export function bindChatVoicePlayers(container: HTMLElement): void {
 
 export function scrollToChatMessage(msgKey: string): void {
   const el = document.getElementById(`chat-msg-${msgKey}`);
-  if (!el) return;
+  if (!el) {
+    showToast('Original message is older or unavailable.', 'info');
+    return;
+  }
   el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  el.classList.add('ring-2', 'ring-blue-500', 'rounded-2xl');
-  setTimeout(() => el.classList.remove('ring-2', 'ring-blue-500', 'rounded-2xl'), 1400);
+  el.classList.remove('sy-reply-jump-flash');
+  void el.offsetWidth;
+  el.classList.add('sy-reply-jump-flash');
+  setTimeout(() => el.classList.remove('sy-reply-jump-flash'), 1600);
 }
 
 export async function quickHeartMessage(msgKey: string): Promise<void> {
@@ -2016,7 +2090,13 @@ export async function quickHeartMessage(msgKey: string): Promise<void> {
   const isGroup = activeId.startsWith('-');
   const basePath = isGroup ? `group_messages/${activeId}` : `chats/${activeId}/messages`;
   try {
-    await set(ref(rtdb, `${basePath}/${msgKey}/reactions/${myUid}`), '❤️');
+    const rxRef = ref(rtdb, `${basePath}/${msgKey}/reactions/${myUid}`);
+    const existing = await get(rxRef);
+    if (existing.exists() && existing.val() === '❤️') {
+      await remove(rxRef);
+    } else {
+      await set(rxRef, '❤️');
+    }
   } catch (err) {
     console.warn('[RTDB denied] quickHeartMessage:', err);
     showToast('Unable to react to this message right now.', 'error');
@@ -2041,7 +2121,13 @@ export async function submitMessageReaction(emoji: string): Promise<void> {
   const isGroup = activeId.startsWith('-');
   const basePath = isGroup ? `group_messages/${activeId}` : `chats/${activeId}/messages`;
   try {
-    await set(ref(rtdb, `${basePath}/${msgKey}/reactions/${myUid}`), emoji);
+    const rxRef = ref(rtdb, `${basePath}/${msgKey}/reactions/${myUid}`);
+    const existing = await get(rxRef);
+    if (existing.exists() && existing.val() === emoji) {
+      await remove(rxRef);
+    } else {
+      await set(rxRef, emoji);
+    }
     closeBottomSheet('sheet-msg-actions');
   } catch (err) {
     console.warn('[RTDB denied] submitMessageReaction:', err);
@@ -2597,7 +2683,10 @@ export function openFullscreenVideoPreview(url: string, poster?: string): void {
   if (video) {
     video.muted = false;
     video.controls = false;
-    void video.play().catch(() => undefined);
+    void video.play().catch(() => {
+      video.muted = true;
+      void video.play().catch(() => undefined);
+    });
 
     const syncProgress = () => {
       const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;

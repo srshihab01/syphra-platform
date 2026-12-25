@@ -420,7 +420,12 @@ export async function refreshChatLockStatus(): Promise<boolean> {
   const uid = auth?.currentUser?.uid || appState.myData?.uid || '';
   const { controller, cleanup } = createManagedAbortController(2_500);
   try {
-    const res = await apiFetch<{ enabled: boolean; configured?: boolean; recoveryEmail?: string }>(
+    const res = await apiFetch<{
+      enabled: boolean;
+      configured?: boolean;
+      recoveryEmail?: string;
+      recoveryEmailVerified?: boolean;
+    }>(
       '/api/security-chatlock',
       {
         method: 'POST',
@@ -437,7 +442,10 @@ export async function refreshChatLockStatus(): Promise<boolean> {
       chatLockRecoveryEmailCache = sec.chatLockRecoveryEmail;
     }
     chatLockRecoveryEmailVerifiedCache = Boolean(
-      chatLockRecoveryEmailCache && sec.chatLockRecoveryEmailVerified === true,
+      chatLockRecoveryEmailCache &&
+        (typeof res.recoveryEmailVerified === 'boolean'
+          ? res.recoveryEmailVerified
+          : sec.chatLockRecoveryEmailVerified === true),
     );
   } catch {
     if (uid) {
@@ -1135,7 +1143,11 @@ export async function open2FASetupModal(): Promise<void> {
     let enabled = initialEnabled;
     const { controller, cleanup } = createManagedAbortController(3_000);
     try {
-      const res = await apiFetch<{ enabled: boolean; recoveryEmail?: string }>('/api/security-2fa', {
+      const res = await apiFetch<{
+        enabled: boolean;
+        recoveryEmail?: string;
+        recoveryEmailVerified?: boolean;
+      }>('/api/security-2fa', {
         method: 'POST',
         body: JSON.stringify({ action: 'status' }),
         signal: controller.signal,
@@ -1150,7 +1162,14 @@ export async function open2FASetupModal(): Promise<void> {
           twoFactorRecoveryEmailCache = sec.twoFactorRecoveryEmail;
         }
         twoFactorRecoveryEmailVerifiedCache = Boolean(
-          twoFactorRecoveryEmailCache && sec.twoFactorRecoveryEmailVerified === true,
+          twoFactorRecoveryEmailCache &&
+            (typeof res.recoveryEmailVerified === 'boolean'
+              ? res.recoveryEmailVerified
+              : sec.twoFactorRecoveryEmailVerified === true),
+        );
+      } else {
+        twoFactorRecoveryEmailVerifiedCache = Boolean(
+          twoFactorRecoveryEmailCache && res.recoveryEmailVerified === true,
         );
       }
     } catch {
@@ -1470,17 +1489,24 @@ let pendingVerifyEmail = '';
 let pendingVerifyMode: 'account' | 'recovery-2fa' | 'recovery-chatlock' = 'account';
 let pendingVerifyOnSuccess: ((verifiedEmail: string) => void) | null = null;
 
-function setForgotPasswordStep(step: 1 | 2): void {
+let pendingResetToken = '';
+
+function setForgotPasswordStep(step: 1 | 2 | 3): void {
   document.getElementById('forgot-password-step-1')?.classList.toggle('hidden', step !== 1);
   document.getElementById('forgot-password-step-2')?.classList.toggle('hidden', step !== 2);
+  document.getElementById('forgot-password-step-3')?.classList.toggle('hidden', step !== 3);
 }
 
 export function backToForgotPasswordStep1(): void {
+  pendingResetToken = '';
   setPasswordInlineError('forgot-password-step2-error', null);
+  setPasswordInlineError('forgot-password-step3-error', null);
   setForgotPasswordStep(1);
 }
 
 export function openForgotPasswordSheet(prefillEmail?: string): void {
+  pendingResetEmail = '';
+  pendingResetToken = '';
   const input = document.getElementById('forgot-password-email') as HTMLInputElement | null;
   const fallback =
     prefillEmail ||
@@ -1498,6 +1524,7 @@ export function openForgotPasswordSheet(prefillEmail?: string): void {
   if (confPass) confPass.value = '';
   setPasswordInlineError('forgot-password-error', null);
   setPasswordInlineError('forgot-password-step2-error', null);
+  setPasswordInlineError('forgot-password-step3-error', null);
   setForgotPasswordStep(1);
   stopOtpResendTimer('btn-resend-forgot-otp', 'Resend 6-digit code');
   openBottomSheet('sheet-forgot-password');
@@ -1552,12 +1579,15 @@ export async function submitForgotPasswordEmail(): Promise<void> {
       }
 
       pendingResetEmail = email;
+      pendingResetToken = '';
       const targetLabel = document.getElementById('forgot-password-email-label');
       if (targetLabel) targetLabel.textContent = email;
+      const otpInput = document.getElementById('forgot-password-otp') as HTMLInputElement | null;
+      if (otpInput) otpInput.value = '';
       setForgotPasswordStep(2);
       startOtpResendTimer('btn-resend-forgot-otp', 60, 'Resend 6-digit code');
-      setTimeout(() => (document.getElementById('forgot-password-otp') as HTMLInputElement | null)?.focus(), 60);
-      showToast('Password reset code sent! Check your inbox.', 'success');
+      setTimeout(() => otpInput?.focus(), 60);
+      showToast('Password reset code sent! Check your inbox or Spam folder.', 'success');
     } catch (err) {
       setPasswordInlineError(
         'forgot-password-error',
@@ -1577,15 +1607,10 @@ export async function resendForgotPasswordOtp(): Promise<void> {
   await submitForgotPasswordEmail();
 }
 
-export async function submitForgotPasswordConfirmOtp(): Promise<void> {
+export async function submitForgotPasswordVerifyOtp(): Promise<void> {
   if (!requireOnline()) return;
   const otpInput = document.getElementById('forgot-password-otp') as HTMLInputElement | null;
-  const newPassInput = document.getElementById('forgot-password-new-pass') as HTMLInputElement | null;
-  const confPassInput = document.getElementById('forgot-password-conf-pass') as HTMLInputElement | null;
   const code = (otpInput?.value ?? '').replace(/\D/g, '').trim();
-  const newPassword = newPassInput?.value ?? '';
-  const confPassword = confPassInput?.value ?? '';
-
   setPasswordInlineError('forgot-password-step2-error', null);
   if (!pendingResetEmail) {
     setForgotPasswordStep(1);
@@ -1595,12 +1620,61 @@ export async function submitForgotPasswordConfirmOtp(): Promise<void> {
     setPasswordInlineError('forgot-password-step2-error', 'Enter the 6-digit verification code.');
     return;
   }
+
+  await runLockedAction('auth:forgot-password-verify-otp', async () => {
+    try {
+      const res = await fetch('/.netlify/functions/auth-email-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'verify_reset_otp',
+          email: pendingResetEmail,
+          code,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        verified?: boolean;
+        resetToken?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.ok || !data.resetToken) {
+        setPasswordInlineError('forgot-password-step2-error', data.error || 'Incorrect verification code.');
+        return;
+      }
+      pendingResetToken = data.resetToken;
+      stopOtpResendTimer('btn-resend-forgot-otp', 'Resend 6-digit code');
+      const newPassInput = document.getElementById('forgot-password-new-pass') as HTMLInputElement | null;
+      const confPassInput = document.getElementById('forgot-password-conf-pass') as HTMLInputElement | null;
+      if (newPassInput) newPassInput.value = '';
+      if (confPassInput) confPassInput.value = '';
+      setPasswordInlineError('forgot-password-step3-error', null);
+      setForgotPasswordStep(3);
+      setTimeout(() => newPassInput?.focus(), 60);
+    } catch (err) {
+      setPasswordInlineError('forgot-password-step2-error', formatFriendlyError(err, 'Could not verify code.'));
+    }
+  });
+}
+
+export async function submitForgotPasswordConfirmOtp(): Promise<void> {
+  if (!requireOnline()) return;
+  const newPassInput = document.getElementById('forgot-password-new-pass') as HTMLInputElement | null;
+  const confPassInput = document.getElementById('forgot-password-conf-pass') as HTMLInputElement | null;
+  const newPassword = newPassInput?.value ?? '';
+  const confPassword = confPassInput?.value ?? '';
+
+  setPasswordInlineError('forgot-password-step3-error', null);
+  if (!pendingResetEmail || !pendingResetToken) {
+    setForgotPasswordStep(1);
+    return;
+  }
   if (newPassword.length < 6) {
-    setPasswordInlineError('forgot-password-step2-error', 'Password must be at least 6 characters.');
+    setPasswordInlineError('forgot-password-step3-error', 'Password must be at least 6 characters.');
     return;
   }
   if (newPassword !== confPassword) {
-    setPasswordInlineError('forgot-password-step2-error', 'Passwords do not match.');
+    setPasswordInlineError('forgot-password-step3-error', 'Passwords do not match.');
     return;
   }
 
@@ -1612,20 +1686,21 @@ export async function submitForgotPasswordConfirmOtp(): Promise<void> {
         body: JSON.stringify({
           action: 'confirm_reset_otp',
           email: pendingResetEmail,
-          code,
+          resetToken: pendingResetToken,
           newPassword,
         }),
       });
       const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
       if (!res.ok || !data.ok) {
-        setPasswordInlineError('forgot-password-step2-error', data.error || 'Could not reset password.');
+        setPasswordInlineError('forgot-password-step3-error', data.error || 'Could not reset password.');
         return;
       }
       pendingResetEmail = '';
+      pendingResetToken = '';
       closeBottomSheet('sheet-forgot-password');
       showToast('Password updated! You can now sign in with your new password.', 'success');
     } catch (err) {
-      setPasswordInlineError('forgot-password-step2-error', formatFriendlyError(err, 'Could not reset password.'));
+      setPasswordInlineError('forgot-password-step3-error', formatFriendlyError(err, 'Could not reset password.'));
     }
   });
 }

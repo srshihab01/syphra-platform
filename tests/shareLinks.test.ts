@@ -13,12 +13,12 @@ describe('shareLinks', () => {
     expect(buildShareUrl('reel', 'r1', 'https://syphra.com')).toBe('https://syphra.com/reel/r1');
     expect(buildShareUrl('video', 'v1', 'https://syphra.com')).toBe('https://syphra.com/video/v1');
     expect(buildShareUrl('photo', 'p1', 'https://syphra.com')).toBe('https://syphra.com/photo/p1');
-    expect(buildShareUrl('profile', '@shihab', 'https://syphra.com')).toBe('https://syphra.com/@shihab');
+    expect(buildShareUrl('profile', '@shihab', 'https://syphra.com')).toBe('https://syphra.com/shihab');
     expect(buildShareUrl('group', 'grp_42', 'https://syphra.com')).toBe('https://syphra.com/group/grp_42');
   });
 
   it('automatically adapts to staging or custom domains', () => {
-    expect(buildShareUrl('profile', 'nexa', 'https://srsyphra.netlify.app')).toBe('https://srsyphra.netlify.app/@nexa');
+    expect(buildShareUrl('profile', 'nexa', 'https://srsyphra.netlify.app')).toBe('https://srsyphra.netlify.app/nexa');
     expect(buildPostShareUrl({ id: 'p99', authorUid: 'u1', isReel: true }, undefined, undefined, 'https://syphra.com')).toBe(
       'https://syphra.com/reel/p99',
     );
@@ -56,14 +56,28 @@ describe('shareLinks', () => {
       authorUid: 'u3',
       postId: 'ph4',
     });
+    expect(parseShareRoute('/SyphraUser')).toEqual({
+      kind: 'profile',
+      id: 'SyphraUser',
+      username: 'SyphraUser',
+    });
     expect(parseShareRoute('/@SyphraUser')).toEqual({
       kind: 'profile',
       id: 'SyphraUser',
       username: 'SyphraUser',
     });
+    expect(parseShareRoute('/settings')).toBeNull();
+    expect(parseShareRoute('/privacy')).toBeNull();
+    expect(parseShareRoute('/about')).toBeNull();
+    expect(parseShareRoute('/sw.js')).toBeNull();
     expect(parseShareRoute('/group/grp1')).toEqual({
       kind: 'group',
       id: 'grp1',
+    });
+    expect(parseShareRoute('/', '?__route=%2Fcreator')).toEqual({
+      kind: 'profile',
+      id: 'creator',
+      username: 'creator',
     });
     expect(parseShareRoute('/', '?__route=%2F%40creator')).toEqual({
       kind: 'profile',

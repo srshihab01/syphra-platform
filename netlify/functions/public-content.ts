@@ -41,6 +41,28 @@ function countObjectKeys(val: unknown): number {
   return Object.keys(val as Record<string, unknown>).length;
 }
 
+function deriveCloudinaryVideoThumbnail(videoUrl: string): string {
+  if (!videoUrl) return '';
+  try {
+    const parsed = new URL(videoUrl);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return '';
+    if (parsed.hostname.toLowerCase() !== 'res.cloudinary.com') return '';
+    const marker = '/video/upload/';
+    const idx = parsed.pathname.indexOf(marker);
+    if (idx < 0) return '';
+    const before = parsed.pathname.slice(0, idx + marker.length);
+    const after = parsed.pathname.slice(idx + marker.length);
+    const transformed = after.startsWith('so_') || after.startsWith('f_jpg')
+      ? after
+      : `so_0,f_jpg,q_auto,w_1200/${after}`;
+    parsed.pathname = `${before}${transformed}`.replace(/\.(mp4|webm|mov|m4v|mkv)$/i, '.jpg');
+    parsed.search = '';
+    return parsed.toString();
+  } catch {
+    return '';
+  }
+}
+
 export interface SanitizedPublicPost {
   kind: 'post' | 'reel' | 'video' | 'photo';
   id: string;
@@ -129,6 +151,38 @@ export async function resolvePublicPostRecord(
     }
   }
 
+  // 3) Bounded legacy fallback for older posts created before share_index existed
+  if (!postVal && isValidRtdbKey(cleanId)) {
+    try {
+      const legacyScan = await Promise.race([
+        db.ref('posts').limitToLast(200).get(),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 2500)),
+      ]);
+      if (legacyScan && legacyScan.exists() && typeof legacyScan.val() === 'object') {
+        const tree = legacyScan.val() as Record<string, Record<string, unknown>>;
+        for (const [candidateAuthor, authorPosts] of Object.entries(tree)) {
+          if (!authorPosts || typeof authorPosts !== 'object') continue;
+          const match = authorPosts[cleanId];
+          if (match && typeof match === 'object') {
+            authorUid = candidateAuthor;
+            postId = cleanId;
+            postVal = match as Record<string, unknown>;
+            // Lazily backfill share_index so future previews are instant O(1)
+            void db.ref(`share_index/${cleanId}`).set({
+              authorUid: candidateAuthor,
+              postId: cleanId,
+              kind: requestedKind,
+              updatedAt: Date.now(),
+            }).catch(() => {});
+            break;
+          }
+        }
+      }
+    } catch {
+      // ignore timeout or legacy scan error
+    }
+  }
+
   if (!postVal || !authorUid || !postId) return null;
 
   // Enforce visibility privacy — only public posts are exposed to guests
@@ -151,7 +205,12 @@ export async function resolvePublicPostRecord(
     sanitizeSafeUrl(postVal.video) ||
     sanitizeSafeUrl(postVal.image) ||
     sanitizeSafeUrl(postVal.url);
-  const rawThumb = sanitizeSafeUrl(postVal.thumbnailUrl) || sanitizeSafeUrl(postVal.thumb);
+  const rawThumb =
+    sanitizeSafeUrl(postVal.thumbnailUrl) ||
+    sanitizeSafeUrl(postVal.thumb) ||
+    sanitizeSafeUrl(postVal.thumbnail) ||
+    sanitizeSafeUrl(postVal.poster) ||
+    sanitizeSafeUrl(postVal.cover);
   const rawMediaType = String(postVal.mediaType || postVal.type || '').toLowerCase();
   const postType = String(postVal.postType || '').toLowerCase();
 
@@ -175,6 +234,11 @@ export async function resolvePublicPostRecord(
     db.ref(`post_comments/${compositeId}`).get().catch(() => null),
   ]);
 
+  const resolvedThumb =
+    rawThumb ||
+    (mediaType === 'image' ? rawMediaUrl : '') ||
+    (mediaType === 'video' ? deriveCloudinaryVideoThumbnail(rawMediaUrl) : '');
+
   return {
     kind: resolvedKind,
     id: postId,
@@ -186,7 +250,7 @@ export async function resolvePublicPostRecord(
     authorVerified: authorVal.isVerified === true,
     caption: clampText(postVal.caption || postVal.text || postVal.description, 1200),
     mediaUrl: rawMediaUrl,
-    thumbnailUrl: rawThumb || (mediaType === 'image' ? rawMediaUrl : ''),
+    thumbnailUrl: resolvedThumb,
     mediaType,
     time: typeof postVal.time === 'number' ? postVal.time : 0,
     likesCount: reactSnap && reactSnap.exists() ? countObjectKeys(reactSnap.val()) : 0,

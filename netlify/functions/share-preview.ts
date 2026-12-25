@@ -46,14 +46,50 @@ interface PreviewMeta {
   video?: string;
 }
 
+const RESERVED_ROOT_PATHS = new Set([
+  'post',
+  'reel',
+  'video',
+  'photo',
+  'group',
+  'story',
+  'api',
+  'assets',
+  'about',
+  'terms',
+  'privacy',
+  'disclaimer',
+  'contact',
+  'support',
+  'settings',
+  'security',
+  'home',
+  'chats',
+  'reels',
+  'profile',
+  'notifications',
+  'login',
+  'signin',
+  'signup',
+  'auth',
+  'admin',
+  'static',
+  'favicon.ico',
+  'robots.txt',
+  'sitemap.xml',
+  'manifest.webmanifest',
+  'sw.js',
+  'index.html',
+]);
+
 function parseIncomingPath(pathname: string): {
   kind: 'post' | 'reel' | 'video' | 'photo' | 'profile' | 'group';
   id: string;
 } | null {
   const normalized = pathname.replace(/\/+$/, '') || '/';
-  const profileMatch = normalized.match(/^\/@([^/]+)$/);
-  if (profileMatch) {
-    return { kind: 'profile', id: decodeURIComponent(profileMatch[1]) };
+  const legacyProfileMatch = normalized.match(/^\/@([^/]+)$/);
+  if (legacyProfileMatch) {
+    return { kind: 'profile', id: decodeURIComponent(legacyProfileMatch[1]) };
   }
   const contentMatch = normalized.match(/^\/(post|reel|video|photo|group)\/([^/]+)$/);
   if (contentMatch) {
@@ -61,6 +97,18 @@ function parseIncomingPath(pathname: string): {
       kind: contentMatch[1] as 'post' | 'reel' | 'video' | 'photo' | 'group',
       id: decodeURIComponent(contentMatch[2]),
     };
+  }
+  const cleanProfileMatch = normalized.match(/^\/([^/]+)$/);
+  if (cleanProfileMatch) {
+    const rawSeg = decodeURIComponent(cleanProfileMatch[1]).trim();
+    if (
+      rawSeg &&
+      !rawSeg.startsWith('.') &&
+      !RESERVED_ROOT_PATHS.has(rawSeg.toLowerCase()) &&
+      !/\.(?:js|css|png|jpe?g|webp|svg|ico|json|xml|txt|html|map|woff2?)$/i.test(rawSeg)
+    ) {
+      return { kind: 'profile', id: rawSeg };
+    }
   }
   return null;
 }
@@ -125,7 +173,11 @@ export default async function handler(req: Request): Promise<Response> {
             title: `${post.authorName}${tick} — ${label} on Syphra`,
             description:
               post.caption || `View this public ${label.toLowerCase()} by @${post.authorUsername || 'member'} on Syphra.`,
-            image: post.thumbnailUrl || post.authorPfp || defaultImage,
+            image:
+              post.thumbnailUrl ||
+              (post.mediaType === 'image' ? post.mediaUrl : '') ||
+              post.authorPfp ||
+              defaultImage,
             ogType: post.mediaType === 'video' ? 'video.other' : 'article',
             video: post.mediaType === 'video' ? post.mediaUrl : undefined,
           };
@@ -145,12 +197,19 @@ export default async function handler(req: Request): Promise<Response> {
   const escType = escapeHtmlAttr(meta.ogType);
   const escHandoff = escapeHtmlAttr(spaHandoffUrl);
   const escVideoTag = meta.video
-    ? `<meta property="og:video" content="${escapeHtmlAttr(meta.video)}">\n  <meta property="og:video:type" content="video/mp4">`
+    ? [
+        `<meta property="og:video" content="${escapeHtmlAttr(meta.video)}">`,
+        `<meta property="og:video:secure_url" content="${escapeHtmlAttr(meta.video)}">`,
+        `<meta property="og:video:type" content="video/mp4">`,
+        `<meta property="og:video:width" content="720">`,
+        `<meta property="og:video:height" content="1280">`,
+      ].join('\n  ')
     : '';
 
+  const safeRedirectLiteral = JSON.stringify(spaHandoffUrl).replace(/</g, '\\u003c');
   const autoRedirectScript = isLinkCrawler(userAgent)
     ? ''
-    : `<script>window.location.replace(${JSON.stringify(spaHandoffUrl)});</script>`;
+    : `<script>window.location.replace(${safeRedirectLiteral});</script>`;
 
   const html = `<!doctype html>
 <html lang="en">
@@ -165,12 +224,15 @@ export default async function handler(req: Request): Promise<Response> {
   <meta property="og:title" content="${escTitle}">
   <meta property="og:description" content="${escDesc}">
   <meta property="og:image" content="${escImage}">
+  <meta property="og:image:secure_url" content="${escImage}">
+  <meta property="og:image:alt" content="${escTitle}">
   <meta property="og:url" content="${escUrl}">
   ${escVideoTag}
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="${escTitle}">
   <meta name="twitter:description" content="${escDesc}">
   <meta name="twitter:image" content="${escImage}">
+  <meta name="twitter:image:alt" content="${escTitle}">
   <meta name="theme-color" content="#0b1220">
   ${autoRedirectScript}
   <style>

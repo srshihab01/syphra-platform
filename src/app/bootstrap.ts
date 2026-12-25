@@ -203,6 +203,7 @@ import {
   copyCurrentShareLink,
   deletePostComment,
   deleteCurrentPost,
+  toggleArchiveCurrentPost,
   editCurrentPostCaption,
   hasLoadedFeedSuccessfully,
   hydratePersistentUsersCache,
@@ -215,6 +216,7 @@ import {
   openPostSelectorModal,
   openSharePostSheet,
   pauseAllFeedVideos,
+  registerBackgroundAudioPauser,
   removeCreatePostPhotoAt,
   selectCreatePostFeeling,
   selectCreatePostLocation,
@@ -279,6 +281,39 @@ import {
   viewUserProfile,
 } from '../profile/profile';
 import {
+  closeSelfProfileMenu,
+  closeUserProfileMenu,
+  copyProfileLinkOnly,
+  copyQrProfileLink,
+  copyShareSheetLink,
+  downloadProfileQrPng,
+  openAboutAccountSheet,
+  openBlockedAccountsFromMenu,
+  openFollowPrivacySheet,
+  openProfileArchiveSheet,
+  openProfileInsightsSheet,
+  openProfileQrSheet,
+  openSelfProfileMenu,
+  openUserProfileMenu,
+  deleteArchivedItem,
+  restoreArchivedItem,
+  restoreArchivedPost,
+  saveFollowPrivacySettings,
+  shareMyProfileMenuAction,
+  shareProfileToPlatform,
+  shareViewedProfileMenuAction,
+  switchArchiveTab,
+  toggleBlockViewedProfile,
+  toggleMuteViewedProfile,
+} from '../profile/profileMenus';
+import {
+  closeProfileInsightsPage,
+  openInsightPostDetail,
+  selectInsightsDay,
+  setInsightsRange,
+  toggleInsightsChartSeries,
+} from '../profile/profileInsights';
+import {
   handleReelOptionAction,
   hideHomeReelsShelf,
   loadReelsFeed,
@@ -333,6 +368,7 @@ import {
   submitChatUnlockVerify,
   submitForgotPasswordConfirmOtp,
   submitForgotPasswordEmail,
+  submitForgotPasswordVerifyOtp,
   submitNewChatLockPassword,
   submitPasswordChallenge,
   submitVerifyEmailOtp,
@@ -384,6 +420,7 @@ import {
   closeStoryCreator,
   closeStoryView,
   configureStoriesHooks,
+  archiveActiveOwnStory,
   deleteActiveOwnStory,
   handleStoryTap,
   invalidateStoriesCache,
@@ -395,6 +432,7 @@ import {
   openStoryInsightsSheet,
   openStoryShareSheet,
   openStoryTextEditor,
+  pauseActiveStoryForBackground,
   reactToStory,
   resetStoryMediaPicker,
   saveStoryTextEditor,
@@ -417,7 +455,7 @@ import {
   triggerStoryCreatorPicker,
 } from '../stories/stories';
 import { applyAppTheme, getSavedTheme } from '../styles/theme';
-import { openSafeFilePicker, wasFilePickerRecentlyOpened } from '../utils/media';
+import { openSafeFilePicker } from '../utils/media';
 import { initNetworkGuard } from '../utils/network';
 import { buildAvatarFallback } from '../utils/sanitize';
 
@@ -564,6 +602,7 @@ function exposeWindowBridge(): void {
     deletePostComment,
     editCurrentPostCaption,
     deleteCurrentPost,
+    toggleArchiveCurrentPost,
     togglePostReaction,
     openPostReactionPicker,
     openSharePostSheet,
@@ -591,6 +630,7 @@ function exposeWindowBridge(): void {
     toggleStoriesExpand,
     openMyStoryChain,
     addAnotherStoryFromViewer,
+    archiveActiveOwnStory,
     deleteActiveOwnStory,
     openStoryInsightsSheet,
     switchStoryInsightsTab,
@@ -725,6 +765,35 @@ function exposeWindowBridge(): void {
     closeAvatarCropModal,
     onAvatarCropZoomChange,
     saveCroppedAvatarPhoto,
+    openSelfProfileMenu,
+    closeSelfProfileMenu,
+    openUserProfileMenu,
+    closeUserProfileMenu,
+    copyProfileLinkOnly,
+    copyShareSheetLink,
+    shareMyProfileMenuAction,
+    shareProfileToPlatform,
+    shareViewedProfileMenuAction,
+    openProfileQrSheet,
+    copyQrProfileLink,
+    downloadProfileQrPng,
+    openProfileArchiveSheet,
+    switchArchiveTab,
+    restoreArchivedPost,
+    restoreArchivedItem,
+    deleteArchivedItem,
+    openProfileInsightsSheet,
+    closeProfileInsightsPage,
+    setInsightsRange,
+    openInsightPostDetail,
+    toggleInsightsChartSeries,
+    selectInsightsDay,
+    openFollowPrivacySheet,
+    saveFollowPrivacySettings,
+    openBlockedAccountsFromMenu,
+    openAboutAccountSheet,
+    toggleMuteViewedProfile,
+    toggleBlockViewedProfile,
     // Groups
     openCreateGroupModal,
     openMyGroupsSheet,
@@ -787,6 +856,7 @@ function exposeWindowBridge(): void {
     submitForgotPasswordEmail,
     backToForgotPasswordStep1,
     resendForgotPasswordOtp,
+    submitForgotPasswordVerifyOtp,
     submitForgotPasswordConfirmOtp,
     openVerifyEmailOtpSheet,
     verifyRecoveryEmail,
@@ -1022,56 +1092,11 @@ export async function bootstrapSyphraApp(): Promise<void> {
       true,
     );
 
-    let backgroundedAt = 0;
-    const resetAppToFreshHome = () => {
-      if (!appState.myData) return;
-      const isCallOpen = !document.getElementById('modal-call-screen')?.classList.contains('hidden');
-      if (isCallOpen) return;
-      if (wasFilePickerRecentlyOpened(60_000)) return;
-      const storyCreatorOpen = !document.getElementById('modal-story-creator')?.classList.contains('hidden');
-      const createPostOpen = !document.getElementById('sheet-create-post')?.classList.contains('hidden');
-      if (storyCreatorOpen || createPostOpen) return;
-
-      [
-        'chat-room',
-        'modal-user-profile',
-        'modal-group-profile',
-        'screen-group-settings',
-        'screen-notifications',
-        'screen-search',
-        'screen-security-center',
-        'screen-settings-account',
-        'screen-settings-accounts',
-        'screen-settings-chatlock',
-        'screen-settings-2fa',
-        'screen-settings-privacy',
-        'screen-settings-storage',
-        'screen-chat-bubble-themes',
-        'modal-story-viewer',
-        'profile-accounts-popover',
-      ].forEach((id) => document.getElementById(id)?.classList.add('hidden'));
-      appState.currentChatWithId = null;
-      appState.activeSubPage = null;
-
-      void switchTab('home');
-      const homeTab = document.getElementById('tab-home');
-      if (homeTab) homeTab.scrollTop = 0;
-      void loadHomeFeed(true);
-      void loadStoriesBar(true);
-      loadChatList();
-    };
+    registerBackgroundAudioPauser(pauseActiveStoryForBackground);
 
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
-        backgroundedAt = Date.now();
         pauseAllFeedVideos();
-        return;
-      }
-      const awayMs = backgroundedAt ? Date.now() - backgroundedAt : 0;
-      backgroundedAt = 0;
-      const isCallOpen = !document.getElementById('modal-call-screen')?.classList.contains('hidden');
-      if (awayMs >= 3000 && !wasFilePickerRecentlyOpened(60_000) && !isCallOpen) {
-        resetAppToFreshHome();
         return;
       }
       resumeActiveReelIfVisible();
@@ -1081,12 +1106,9 @@ export async function bootstrapSyphraApp(): Promise<void> {
       window.addEventListener('pagehide', () => {
         pauseAllFeedVideos();
       });
-      window.addEventListener('blur', () => {
-        pauseAllFeedVideos();
-      });
       window.addEventListener('pageshow', (ev) => {
         if ((ev as PageTransitionEvent).persisted) {
-          resetAppToFreshHome();
+          resumeActiveReelIfVisible();
         }
       });
     }
@@ -1276,6 +1298,15 @@ export async function bootstrapSyphraApp(): Promise<void> {
       const guestRoute = resolveInitialShareRoute();
       if (guestRoute && guestRoute.kind !== 'story') {
         void openGuestPublicViewer(guestRoute);
+        if (window.history?.replaceState && window.location.search.includes('__route=')) {
+          try {
+            const params = new URLSearchParams(window.location.search);
+            const cleanPath = params.get('__route') || '/';
+            window.history.replaceState({}, document.title, cleanPath);
+          } catch {
+            // ignore history restriction
+          }
+        }
       }
     }
   });

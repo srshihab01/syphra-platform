@@ -47,6 +47,11 @@
   status = 200
 
 [[redirects]]
+  from = "/:username"
+  to = "/.netlify/functions/share-preview"
+  status = 200
+
+[[redirects]]
   from = "/*"
   to = "/index.html"
   status = 200

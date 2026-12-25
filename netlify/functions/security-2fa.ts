@@ -89,29 +89,47 @@ export default async function handler(req: Request): Promise<Response> {
         4500,
       );
       const data = secSnap.data() as
-        | { twoFactorEnabled?: boolean; twoFactorRecoveryEmail?: string | null }
+        | {
+            twoFactorEnabled?: boolean;
+            twoFactorRecoveryEmail?: string | null;
+            twoFactorRecoveryEmailVerified?: boolean;
+          }
         | undefined;
       return jsonResponse(200, {
         enabled: Boolean(data?.twoFactorEnabled || legacySnap.exists()),
         recoveryEmail: data?.twoFactorRecoveryEmail || '',
+        recoveryEmailVerified: Boolean(data?.twoFactorRecoveryEmailVerified),
       });
     }
 
     if (body.action === 'setRecoveryEmail') {
+      await withServerTimeout(enforceRateLimit(`2fa_recovery_set_${caller.uid}`, 6, 15 * 60 * 1000), 4000).catch(
+        (e) => {
+          if (e instanceof HttpError) throw e;
+        },
+      );
       const cleanEmail = body.recoveryEmail.trim().toLowerCase();
       await withServerTimeout(
-        secretRef.set(
-          {
-            uid: caller.uid,
+        Promise.all([
+          secretRef.set(
+            {
+              uid: caller.uid,
+              twoFactorRecoveryEmail: cleanEmail,
+              twoFactorRecoveryEmailVerified: false,
+              updatedAt: Date.now(),
+            },
+            { merge: true },
+          ),
+          getAdminRtdb().ref(`user_security/${caller.uid}`).update({
             twoFactorRecoveryEmail: cleanEmail,
+            twoFactorRecoveryEmailVerified: false,
             updatedAt: Date.now(),
-          },
-          { merge: true },
-        ),
+          }),
+        ]),
         4500,
       );
-      void logSecurityEvent(caller.uid, '2fa_changed', '2FA recovery email updated');
-      return jsonResponse(200, { recoveryEmail: cleanEmail });
+      void logSecurityEvent(caller.uid, '2fa_changed', '2FA recovery email updated (verification required)');
+      return jsonResponse(200, { recoveryEmail: cleanEmail, recoveryEmailVerified: false });
     }
 
     if (body.action === 'enable') {
@@ -129,7 +147,9 @@ export default async function handler(req: Request): Promise<Response> {
               uid: caller.uid,
               twoFactorEnabled: true,
               twoFactorHash: hash,
-              ...(cleanEmail ? { twoFactorRecoveryEmail: cleanEmail } : {}),
+              ...(cleanEmail
+                ? { twoFactorRecoveryEmail: cleanEmail, twoFactorRecoveryEmailVerified: false }
+                : {}),
               updatedAt: Date.now(),
             },
             { merge: true },
@@ -139,7 +159,10 @@ export default async function handler(req: Request): Promise<Response> {
         4500,
       );
       void logSecurityEvent(caller.uid, '2fa_changed', 'Two-Factor Authentication enabled');
-      return jsonResponse(200, { enabled: true, ...(cleanEmail ? { recoveryEmail: cleanEmail } : {}) });
+      return jsonResponse(200, {
+        enabled: true,
+        ...(cleanEmail ? { recoveryEmail: cleanEmail, recoveryEmailVerified: false } : {}),
+      });
     }
 
     if (body.action === 'resetWithFreshAuth') {

@@ -8,11 +8,45 @@ const JSON_HEADERS: Record<string, string> = {
   'X-Content-Type-Options': 'nosniff',
 };
 
-function jsonResponse(status: number, body: Record<string, unknown>): Response {
+function jsonResponse(status: number, body: Record<string, unknown>, extraHeaders?: Record<string, string>): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: JSON_HEADERS,
+    headers: extraHeaders ? { ...JSON_HEADERS, ...extraHeaders } : JSON_HEADERS,
   });
+}
+
+const RATE_WINDOW_MS = 60_000;
+const MAX_IP_REQUESTS = 60;
+const MAX_UID_REQUESTS = 30;
+const MAX_BUCKETS = 2000;
+const rateBuckets = new Map<string, { count: number; resetAt: number }>();
+
+function getClientIp(req: Request): string {
+  const raw = req.headers.get('x-nf-client-connection-ip') || req.headers.get('x-forwarded-for') || '';
+  return raw.split(',')[0]?.trim() || 'unknown';
+}
+
+function checkRateLimit(key: string, maxRequests: number): { allowed: boolean; retryAfterSec: number } {
+  const now = Date.now();
+  if (rateBuckets.size >= MAX_BUCKETS) {
+    for (const [k, v] of rateBuckets) {
+      if (v.resetAt <= now) rateBuckets.delete(k);
+    }
+    if (rateBuckets.size >= MAX_BUCKETS) {
+      const oldestKey = rateBuckets.keys().next().value;
+      if (oldestKey) rateBuckets.delete(oldestKey);
+    }
+  }
+  const existing = rateBuckets.get(key);
+  if (!existing || existing.resetAt <= now) {
+    rateBuckets.set(key, { count: 1, resetAt: now + RATE_WINDOW_MS });
+    return { allowed: true, retryAfterSec: 0 };
+  }
+  if (existing.count >= maxRequests) {
+    return { allowed: false, retryAfterSec: Math.max(1, Math.ceil((existing.resetAt - now) / 1000)) };
+  }
+  existing.count += 1;
+  return { allowed: true, retryAfterSec: 0 };
 }
 
 function extractBearerToken(req: Request): string | null {
@@ -67,7 +101,7 @@ function parseCloudinaryCredentials(): { cloudName: string; apiKey: string; apiS
   return { cloudName, apiKey, apiSecret };
 }
 
-async function verifyFirebaseIdTokenRest(idToken: string): Promise<void> {
+async function verifyFirebaseIdTokenRest(idToken: string): Promise<string> {
   const apiKey = firebaseConfig.apiKey;
   if (!apiKey) {
     throw new Error('Firebase Web API key is unavailable.');
@@ -108,6 +142,7 @@ async function verifyFirebaseIdTokenRest(idToken: string): Promise<void> {
     err.status = 403;
     throw err;
   }
+  return user.localId;
 }
 
 const MediaSignSchema = z.object({
@@ -136,12 +171,29 @@ export default async function handler(req: Request): Promise<Response> {
       return jsonResponse(200, { configured: false });
     }
 
+    const ipCheck = checkRateLimit(`ip:${getClientIp(req)}`, MAX_IP_REQUESTS);
+    if (!ipCheck.allowed) {
+      return jsonResponse(
+        429,
+        { error: 'Too many upload requests. Please try again shortly.' },
+        { 'Retry-After': String(ipCheck.retryAfterSec) },
+      );
+    }
+
     const token = extractBearerToken(req);
     if (!token) {
       return jsonResponse(401, { error: 'Missing Authorization Bearer token.' });
     }
 
-    await verifyFirebaseIdTokenRest(token);
+    const uid = await verifyFirebaseIdTokenRest(token);
+    const uidCheck = checkRateLimit(`uid:${uid}`, MAX_UID_REQUESTS);
+    if (!uidCheck.allowed) {
+      return jsonResponse(
+        429,
+        { error: 'Upload rate limit reached. Please wait a minute and retry.' },
+        { 'Retry-After': String(uidCheck.retryAfterSec) },
+      );
+    }
 
     let rawBody: unknown;
     try {

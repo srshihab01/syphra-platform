@@ -685,6 +685,15 @@ function resolveAuthorFallbackFromPost(post: PostRecord): UserProfile | null {
   };
 }
 
+const extraBackgroundPausers = new Set<() => void>();
+
+export function registerBackgroundAudioPauser(pauser: () => void): () => void {
+  extraBackgroundPausers.add(pauser);
+  return () => {
+    extraBackgroundPausers.delete(pauser);
+  };
+}
+
 export function pauseAllFeedVideos(): void {
   document.querySelectorAll<HTMLVideoElement>('video').forEach((vid) => {
     if (vid.id === 'local-video' || vid.id === 'remote-video' || vid.closest('#modal-call-screen')) {
@@ -692,6 +701,13 @@ export function pauseAllFeedVideos(): void {
     }
     try {
       vid.pause();
+    } catch {
+      // ignore
+    }
+  });
+  extraBackgroundPausers.forEach((fn) => {
+    try {
+      fn();
     } catch {
       // ignore
     }
@@ -816,6 +832,18 @@ export function canAutoplayInContext(context: 'home' | 'reels' | 'profile'): boo
     'screen-settings-2fa',
     'screen-chat-bubble-themes',
     'modal-group-profile',
+    'modal-post-detail',
+    'modal-confirm-dialog',
+    'modal-delete-account',
+    'sheet-reel-options',
+    'sheet-post-options',
+    'sheet-post-comments',
+    'sheet-share-post',
+    'sheet-report-post',
+    'sheet-story-insights',
+    'sheet-forgot-password',
+    'sheet-verify-email-otp',
+    'sheet-account-email-verify',
   ];
   if (
     alwaysBlockers.some((id) => {
@@ -1263,7 +1291,7 @@ function parseCandidatePosts(rawByAuthor: Record<string, Record<string, Partial<
   for (const [authorUid, userPosts] of Object.entries(rawByAuthor)) {
     if (!userPosts || typeof userPosts !== 'object') continue;
     for (const [postId, data] of Object.entries(userPosts)) {
-      if (!data || !data.time) continue;
+      if (!data || !data.time || data.archived === true) continue;
       const mediaUrls = Array.isArray(data.mediaUrls)
         ? data.mediaUrls.filter((u): u is string => typeof u === 'string' && Boolean(sanitizeUrl(u)))
         : undefined;
@@ -1285,6 +1313,7 @@ function parseCandidatePosts(rawByAuthor: Record<string, Record<string, Partial<
         authorUsername: typeof data.authorUsername === 'string' ? data.authorUsername.trim() : undefined,
         authorPfp: typeof data.authorPfp === 'string' ? data.authorPfp.trim() : undefined,
         authorVerified: Boolean(data.authorVerified),
+        archived: false,
       };
       candidatePosts.push(post);
       appState.postsRegistry[`${authorUid}_${postId}`] = post;
@@ -2073,6 +2102,8 @@ export async function loadHomeFeed(forceRefresh = false, options?: { silent?: bo
   }
 }
 
+const pendingPostReactionKeys = new Set<string>();
+
 export async function togglePostReaction(
   postId: string,
   authorUid: string,
@@ -2084,6 +2115,10 @@ export async function togglePostReaction(
   const uid = appState.myData?.uid;
   if (!uid) return;
 
+  const lockKey = `${uid}:${authorUid}_${postId}`;
+  if (pendingPostReactionKeys.has(lockKey)) return;
+  pendingPostReactionKeys.add(lockKey);
+
   const targetBtn =
     anchorBtn ||
     document.getElementById(`feed-like-btn-${postId}`) ||
@@ -2093,16 +2128,21 @@ export async function togglePostReaction(
     spawnFloatingReactionBurst(targetBtn, emoji);
   }
 
-  if (!rtdb) return;
+  if (!rtdb) {
+    pendingPostReactionKeys.delete(lockKey);
+    return;
+  }
   try {
     const rxRef = ref(rtdb, `post_reactions/${authorUid}_${postId}/${uid}`);
     const existing = await get(rxRef);
     if (existing.exists() && existing.val() === emoji) {
       if (!onlyAdd) {
         await remove(rxRef);
+        if (targetBtn) targetBtn.dataset.myReaction = '';
       }
     } else {
       await set(rxRef, emoji);
+      if (targetBtn) targetBtn.dataset.myReaction = emoji;
       recordPostView(postId, authorUid);
       const postMeta = appState.postsRegistry[`${authorUid}_${postId}`];
       recordFeedInteraction({
@@ -2125,6 +2165,8 @@ export async function togglePostReaction(
   } catch (err) {
     console.warn('[RTDB denied] togglePostReaction:', err);
     showToast('Unable to save reaction right now.', 'error');
+  } finally {
+    pendingPostReactionKeys.delete(lockKey);
   }
 }
 
@@ -3049,6 +3091,7 @@ export async function openPostDetail(
   const capEl = document.getElementById('pd-caption');
   const mediaEl = document.getElementById('pd-media-container');
   const editBtn = document.getElementById('pd-edit-btn');
+  const archiveBtn = document.getElementById('pd-archive-btn');
   const delBtn = document.getElementById('pd-delete-btn');
   const countEl = document.getElementById('pd-like-count');
   const iconEl = document.getElementById('pd-like-icon');
@@ -3065,6 +3108,7 @@ export async function openPostDetail(
     mediaEl.classList.add('hidden');
   }
   editBtn?.classList.add('hidden');
+  archiveBtn?.classList.add('hidden');
   delBtn?.classList.add('hidden');
   if (countEl) countEl.textContent = '0';
   if (iconEl) iconEl.className = 'far fa-heart';
@@ -3123,6 +3167,12 @@ export async function openPostDetail(
 
   const isOwner = myUid === authorUid;
   editBtn?.classList.toggle('hidden', !isOwner);
+  archiveBtn?.classList.toggle('hidden', !isOwner);
+  if (archiveBtn && isOwner) {
+    archiveBtn.innerHTML = post.archived
+      ? '<i class="fas fa-box-open"></i> Restore'
+      : '<i class="fas fa-box-archive"></i> Archive';
+  }
   delBtn?.classList.toggle('hidden', !isOwner);
 
   const isReelDetail = forceCommentsOnly || post.type === 'reel' || Boolean(post.isReel);
@@ -3355,6 +3405,53 @@ export async function deleteCurrentPost(): Promise<void> {
   }
 }
 
+export async function toggleArchivePostRecord(
+  postId: string,
+  authorUid: string,
+  shouldArchive: boolean,
+): Promise<boolean> {
+  const myUid = appState.myData?.uid;
+  if (!myUid || myUid !== authorUid || !postId || !rtdb) return false;
+  if (!requireOnline()) return false;
+  try {
+    await update(ref(rtdb, `posts/${authorUid}/${postId}`), {
+      archived: shouldArchive ? true : null,
+      archivedAt: shouldArchive ? Date.now() : null,
+    });
+    const key = `${authorUid}_${postId}`;
+    if (appState.postsRegistry[key]) {
+      appState.postsRegistry[key].archived = shouldArchive;
+      appState.postsRegistry[key].archivedAt = shouldArchive ? Date.now() : undefined;
+    }
+    invalidateFeedCache();
+    if (shouldArchive) {
+      document.querySelector(`[data-feed-item-id="${postId}"]`)?.remove();
+    }
+    showToast(
+      shouldArchive ? 'Moved to Archive' : 'Restored from Archive',
+      'success',
+    );
+    return true;
+  } catch (err) {
+    console.warn('[RTDB denied] toggleArchivePostRecord:', err);
+    showToast('Unable to update archive status right now.', 'error');
+    return false;
+  }
+}
+
+export async function toggleArchiveCurrentPost(): Promise<void> {
+  const postId = appState.currentDetailPostId;
+  const authorUid = appState.currentDetailAuthorUid;
+  if (!postId || !authorUid || appState.myData?.uid !== authorUid) return;
+  const cached = appState.postsRegistry[`${authorUid}_${postId}`];
+  const shouldArchive = !cached?.archived;
+  const ok = await toggleArchivePostRecord(postId, authorUid, shouldArchive);
+  if (ok) {
+    closeBottomSheet('sheet-post-detail');
+    await loadHomeFeed(true);
+  }
+}
+
 export async function openSharePostSheet(postId: string, authorUid: string): Promise<void> {
   appState.currentlySharingPostId = postId;
   appState.currentlySharingAuthorUid = authorUid;
@@ -3561,12 +3658,19 @@ export async function openPostOptionsSheet(postId: string, authorUid: string): P
   ];
 
   if (isSelf) {
+    const isArchived = Boolean(appState.postsRegistry[`${authorUid}_${postId}`]?.archived);
     actions.push(
       {
         id: 'edit',
         icon: 'fas fa-pen text-amber-500',
         label: 'Edit Caption',
         sub: 'Update the caption for your post',
+      },
+      {
+        id: 'archive',
+        icon: isArchived ? 'fas fa-box-open text-emerald-500' : 'fas fa-box-archive text-indigo-400',
+        label: isArchived ? 'Unarchive Post' : 'Archive Post',
+        sub: isArchived ? 'Restore this post back to your profile' : 'Hide from profile & feed privately',
       },
       {
         id: 'delete',
@@ -3636,6 +3740,11 @@ export async function openPostOptionsSheet(postId: string, authorUid: string): P
       } else if (act === 'edit') {
         void openPostDetail(postId, authorUid).then(() => {
           setTimeout(() => void editCurrentPostCaption(), 180);
+        });
+      } else if (act === 'archive') {
+        const isArchived = Boolean(appState.postsRegistry[`${authorUid}_${postId}`]?.archived);
+        void toggleArchivePostRecord(postId, authorUid, !isArchived).then((ok) => {
+          if (ok) void loadHomeFeed(true);
         });
       } else if (act === 'delete') {
         appState.currentDetailPostId = postId;

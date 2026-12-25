@@ -222,15 +222,18 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
     expect(document.getElementById('prof-header-inner')?.classList.contains('-mt-16')).toBe(true);
   });
 
-  it('ensures neither Chats tab nor Profile tab has a 3-line drawer menu while Home retains it', async () => {
+  it('keeps Chats tab free of 3-line drawer menu while Home and Profiles expose their right menus', async () => {
     const header = document.getElementById('main-global-header');
     const chatsTab = document.getElementById('tab-chats');
     const profileTab = document.getElementById('tab-profile');
     expect(header).not.toBeNull();
 
-    // No 3-line menu icon inside Chats or Profile tabs
+    // Chats tab has no 3-line menu; Self and User profiles have top-right 3-line menus opening right-side drawers
     expect(chatsTab?.querySelectorAll('.fa-bars').length).toBe(0);
-    expect(profileTab?.querySelectorAll('.fa-bars').length).toBe(0);
+    expect(profileTab?.querySelector('#prof-btn-menu')).not.toBeNull();
+    expect(document.getElementById('up-btn-menu')).not.toBeNull();
+    expect(document.getElementById('drawer-self-profile')).not.toBeNull();
+    expect(document.getElementById('drawer-user-profile')).not.toBeNull();
 
     await switchTab('chats');
     expect(header?.classList.contains('hidden')).toBe(true);
@@ -3329,7 +3332,7 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
 
     // 2. 14 cartoon dual-side bubble themes with live preview + Save persistence + no "(14 designs)" text
     expect(document.getElementById('screen-settings-appearance')?.textContent).not.toContain('(14 designs)');
-    expect(CHAT_BUBBLE_THEMES.length).toBe(15);
+    expect(CHAT_BUBBLE_THEMES.length).toBe(30);
     expect(CHAT_BUBBLE_THEMES.some((t) => t.id === 'queen')).toBe(true);
     openChatBubbleThemePage();
     expect(document.getElementById('screen-chat-bubble-themes')?.classList.contains('hidden')).toBe(false);
@@ -3667,21 +3670,89 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
     expect(groupsSrc).toContain('export function triggerGroupPfpUpload(): void');
     expect(groupsSrc).toContain('openSafeFilePicker(input)');
 
-    // 8. Global avatar error handler & reopen-on-Home reset present in bootstrap.ts
+    // 8. Global avatar error handler, background audio pause & reel resume present in bootstrap.ts
     const bootstrapSrc = readFileSync('src/app/bootstrap.ts', 'utf8');
     expect(bootstrapSrc).toContain('avatarFallbackApplied');
-    expect(bootstrapSrc).toContain('resetAppToFreshHome');
-    expect(bootstrapSrc).toContain('wasFilePickerRecentlyOpened');
+    expect(bootstrapSrc).toContain('registerBackgroundAudioPauser');
+    expect(bootstrapSrc).toContain('resumeActiveReelIfVisible');
+    expect(bootstrapSrc).not.toContain('resetAppToFreshHome');
   });
 
-  it('provides 27 chat themes, Telegram composer/emoji/attach sheet without premium icons, and profile story ring hydration', async () => {
+  it('provides Default first, Upload second, 29 full-room Glass UI themes, 30 bubble designs with anti-overlap spacing, share sheet fallback, and strict username validation', async () => {
     const { readFileSync } = await import('node:fs');
+    const { validateUsernameFormat } = await import('../src/utils/username');
+    const { CHAT_ROOM_THEMES } = await import('../src/chat/chatThemes');
+    const { CHAT_BUBBLE_THEMES } = await import('../src/chat/bubbleThemes');
     const html = renderAppShellHtml();
-    const themesSrc = readFileSync('src/chat/chatThemes.ts', 'utf8');
-    const themeCardMatches = themesSrc.match(/id:\s*'/g) || [];
-    expect(themeCardMatches.length).toBe(28);
-    expect(themesSrc).toContain("id: 'default'");
-    expect(themesSrc).toContain('Upload an image');
+    const cssSrc = readFileSync('src/styles/syphra.css', 'utf8');
+    const profileMenusSrc = readFileSync('src/profile/profileMenus.ts', 'utf8');
+    const profileSrc = readFileSync('src/profile/profile.ts', 'utf8');
+
+    // Exact ordering: #1 Default, #2 Upload an image, + 29 curated designs (18 classic + 11 flower) = 31 total
+    expect(CHAT_ROOM_THEMES.length).toBe(31);
+    expect(CHAT_ROOM_THEMES[0].id).toBe('default');
+    expect(CHAT_ROOM_THEMES[1].id).toBe('upload_image');
+    expect(CHAT_ROOM_THEMES[1].name).toBe('Upload an image');
+    expect(CHAT_ROOM_THEMES.slice(2).length).toBe(29);
+
+    // 30 bubble designs (15 classic + 15 new)
+    expect(CHAT_BUBBLE_THEMES.length).toBe(30);
+
+    // Full-room floating Glass UI CSS hooks + viewport/bottom-stack + 3-dot dropdown stacking fix
+    expect(html).toContain('id="chat-room-viewport"');
+    expect(html).toContain('id="chat-room-header"');
+    expect(html).toContain('id="chat-bottom-stack"');
+    expect(html).toContain('id="chat-input-pill"');
+    expect(cssSrc).toContain('#chat-room[data-room-theme] #chat-room-header');
+    expect(cssSrc).toContain('#chat-room[data-room-theme] #chat-bottom-stack');
+    expect(cssSrc).toContain('#chat-room[data-room-theme] #chat-input-row');
+    expect(cssSrc).toContain('#chat-room[data-room-theme] #chat-input-pill');
+    expect(cssSrc).toContain('#chat-room[data-room-theme] .sy-chat-bubble-out::before');
+    expect(cssSrc).toMatch(/#chat-dropdown-menu\s*\{[^}]*z-index:\s*80/);
+    expect(cssSrc).toContain('backdrop-filter: none');
+    expect(cssSrc).toContain('[data-chat-media-bubble="1"]');
+    expect(cssSrc).toContain('.sy-reply-jump-flash');
+    // Anti-overlap flex gap spacing on #messages-container
+    expect(cssSrc).toContain('html:not([data-bubble-theme="default"]) #messages-container');
+    expect(cssSrc).toContain('html[data-bubble-theme="queen"] #messages-container');
+
+    // Clean reply jump propagation guard & Telegram-style Profile Insights + Archive tabs/controls
+    const chatSrc = readFileSync('src/chat/chat.ts', 'utf8');
+    expect(chatSrc).toContain('data-reply-jump="1"');
+    expect(chatSrc).toContain('data-chat-media-bubble="1"');
+    expect(chatSrc).toContain('data-chat-media-download="1"');
+    expect(html).toContain('id="screen-profile-insights"');
+    expect(html).toContain('id="sheet-insight-post-detail"');
+    expect(html).toContain('data-insights-range="7d"');
+    expect(html).toContain('data-archive-tab="posts"');
+    expect(html).toContain('data-archive-tab="reels"');
+    expect(html).toContain('data-archive-tab="stories"');
+    expect(html).toContain('id="pd-archive-btn"');
+    expect(html).toContain('id="reel-opt-archive-btn"');
+    expect(html).toContain('archiveActiveOwnStory()');
+
+    // Share profile opens native share / fallback share sheet (never auto-copies)
+    expect(html).toContain('id="sheet-share-profile"');
+    expect(profileSrc).toContain('shareProfileObject(');
+    expect(profileMenusSrc).toContain('navigator.share');
+
+    // View As Public removed from profile drawer and code
+    expect(html).not.toContain('View As Public');
+    expect(html).not.toContain('up-public-preview-banner');
+    expect(profileMenusSrc).not.toContain('openViewAsPublicProfile');
+
+    // Account Email label updated cleanly
+    expect(html).not.toContain('Account email (login reset');
+    expect(html).toContain('Email Address');
+
+    // Strict username validation: first & last char must be alphanumeric, '_' only in middle
+    expect(validateUsernameFormat('sr_').valid).toBe(false);
+    expect(validateUsernameFormat('_sr').valid).toBe(false);
+    expect(validateUsernameFormat('_sr_').valid).toBe(false);
+    expect(validateUsernameFormat('a_').valid).toBe(false);
+    expect(validateUsernameFormat('sr_1').valid).toBe(true);
+    expect(validateUsernameFormat('a_b').valid).toBe(true);
+    expect(validateUsernameFormat('syphra_user_99').valid).toBe(true);
 
     // Bottom sheet theme picker has 3-column grid and no Quick reaction / Word effects tabs
     const themeSheetIdx = html.indexOf('id="sheet-chat-theme"');
@@ -3694,7 +3765,7 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
     expect(themeSheetHtml).not.toContain('Quick reaction');
     expect(themeSheetHtml).not.toContain('Word effects');
 
-    // Telegram input bar & Emoji/GIFs/Stickers drawer (no lock/star icons)
+    // Telegram/Messenger input bar & Emoji/GIFs/Stickers drawer (no lock/star icons)
     expect(html).toContain('id="btn-chat-emoji"');
     expect(html).toContain('id="btn-chat-attach"');
     expect(html).toContain('placeholder="Message"');
@@ -3720,7 +3791,6 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
     expect(attachHtml).not.toContain('>Ai<');
 
     // Profile story ring hydrates directly from RTDB for non-chat-list users
-    const profileSrc = readFileSync('src/profile/profile.ts', 'utf8');
     expect(profileSrc).toContain('hydrateProfileStoryRing');
   });
 });

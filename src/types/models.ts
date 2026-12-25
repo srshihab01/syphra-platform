@@ -36,6 +36,7 @@ export interface UserProfile {
   postsVisibility?: ProfileVisibility;
   phoneVisibility?: ProfileVisibility;
   emailVisibility?: ProfileVisibility;
+  whoCanFollow?: 'everyone' | 'contacts' | 'nobody';
   joined: number;
   usernameChangedAt?: number;
   phoneChangedAt?: number;
@@ -98,6 +99,8 @@ export interface PostRecord {
   authorUsername?: string;
   authorPfp?: string;
   authorVerified?: boolean;
+  archived?: boolean;
+  archivedAt?: number;
 }
 
 export interface CommentRecord {
@@ -145,6 +148,8 @@ export interface StoryRecord {
   stickers?: StoryStickerItem[];
   durationSec?: number;
   time: number;
+  archived?: boolean;
+  archivedAt?: number;
 }
 
 export interface StoryChainUser {

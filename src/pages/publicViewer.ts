@@ -75,7 +75,8 @@ export async function copyGuestPublicViewerLink(): Promise<void> {
 
 export function proceedFromGuestViewerToSignIn(): void {
   closeGuestPublicViewer();
-  document.getElementById('auth-screen')?.classList.remove('hidden');
+  document.getElementById('screen-welcome')?.classList.add('hidden');
+  document.getElementById('screen-auth')?.classList.remove('hidden');
 }
 
 function renderGuestPostHtml(data: PublicPostPayload): string {

@@ -2,7 +2,8 @@ import { get, onValue, push, ref, remove, set, update } from 'firebase/database'
 import { appState, BRAND_FALLBACK_ICON } from '../app/state';
 import { closeBottomSheet, openBottomSheet, registerSheetCloseHandler } from '../components/bottomSheet';
 import { showToast } from '../components/toast';
-import { buildShareUrl } from '../utils/shareLinks';
+import { validateUsernameFormat } from '../utils/username';
+import { shareProfileObject } from './profileMenus';
 import { rtdb } from '../firebase/client';
 import { extractModerationFrames, scheduleThreePassSafetyCheck } from '../moderation/safetyGuard';
 import { syncDrawerProfileCard, switchTab } from '../navigation/navigation';
@@ -352,15 +353,16 @@ async function loadProfilePosts(
     const contactSet = !isOwner && myUid ? await fetchActiveContactUidSet(myUid) : new Set<string>();
     if (isStale()) return;
 
-    const visibleEntries = entries.filter(([, p]) =>
-      isOwner
+    const visibleEntries = entries.filter(([, p]) => {
+      if (p.archived === true) return false;
+      return isOwner
         ? true
         : canViewerAccessPostVisibility(
             { authorUid: uid, visibility: p.visibility },
             myUid || '',
             contactSet,
-          ),
-    );
+          );
+    });
 
     if (postsCountEl) postsCountEl.textContent = String(visibleEntries.length);
 
@@ -597,41 +599,25 @@ export function openMyUserProfile(): void {
   void switchTab('profile');
 }
 
-async function copyProfileShareUrl(handleOrUid: string, label: string): Promise<void> {
-  const url = buildShareUrl('profile', handleOrUid);
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(url);
-      showToast(`${label} link copied!`, 'success');
-      return;
-    }
-    if (navigator.share) {
-      await navigator.share({ title: `${label} on Syphra`, url });
-      return;
-    }
-    showToast(url, 'info');
-  } catch {
-    showToast('Unable to copy link automatically.', 'info');
-  }
-}
-
 export async function shareMyProfileLink(): Promise<void> {
-  const user = appState.myData;
-  if (!user) return;
-  await copyProfileShareUrl(user.username || user.uid, 'Profile');
+  await shareProfileObject(appState.myData);
 }
 
 export async function shareViewedProfileLink(): Promise<void> {
   const user = appState.viewingProfileUserObj;
   const uid = appState.viewingProfileUid;
-  const handle = user?.username || uid;
-  if (!handle) return;
-  await copyProfileShareUrl(handle, user?.name || 'Profile');
+  if (user) {
+    await shareProfileObject(user);
+    return;
+  }
+  if (!uid) return;
+  await shareProfileObject({ name: 'Profile', username: '', uid, pfp: '', bio: '' });
 }
 
 export function closeUserProfileModal(): void {
   profileViewToken += 1;
   document.getElementById('modal-user-profile')?.classList.add('hidden');
+  document.getElementById('up-buttons-container')?.classList.remove('hidden');
   appState.listeners.unregister('profile:up-following');
   appState.listeners.unregister('profile:up-followers');
   appState.listeners.unregister('profile:am-following');
@@ -925,9 +911,10 @@ export async function saveEditedInfo(): Promise<void> {
   uErr?.classList.add('hidden');
   pErr?.classList.add('hidden');
 
-  if (!name || !username || !/^[a-z0-9_]{3,24}$/.test(username)) {
+  const usernameCheck = validateUsernameFormat(username);
+  if (!name || !usernameCheck.valid) {
     if (uErr) {
-      uErr.textContent = 'Username must be 3-24 characters (letters, numbers, underscores).';
+      uErr.textContent = usernameCheck.error || 'Enter a valid name and username.';
       uErr.classList.remove('hidden');
     }
     return;
@@ -1039,20 +1026,16 @@ function setUsernameLiveStatus(
 export function checkUsernameAvailabilityLive(rawValue: string): void {
   const user = appState.myData;
   if (!user) return;
-  const clean = rawValue.trim().replace(/^@+/, '').toLowerCase();
+  const check = validateUsernameFormat(rawValue);
+  const clean = check.clean;
   if (usernameCheckTimer) {
     clearTimeout(usernameCheckTimer);
     usernameCheckTimer = null;
   }
 
-  if (!clean) {
+  if (!check.valid) {
     lastUsernameCheckState = 'invalid';
-    setUsernameLiveStatus('Enter a username (3–24 characters).', 'muted');
-    return;
-  }
-  if (!/^[a-z0-9_]{3,24}$/.test(clean)) {
-    lastUsernameCheckState = 'invalid';
-    setUsernameLiveStatus('Use 3–24 lowercase letters, numbers, or underscores.', 'red');
+    setUsernameLiveStatus(check.error || 'Invalid username format.', clean ? 'red' : 'muted');
     return;
   }
   if (clean === (user.username || '').toLowerCase()) {
@@ -1181,9 +1164,11 @@ export async function saveAccountSingleField(field: 'name' | 'username' | 'bio' 
 
   if (field === 'username') {
     const raw = (document.getElementById('single-username-input') as HTMLInputElement | null)?.value || '';
-    const username = raw.trim().replace(/^@+/, '').toLowerCase();
-    if (!/^[a-z0-9_]{3,24}$/.test(username)) {
-      setUsernameLiveStatus('Use 3–24 lowercase letters, numbers, or underscores.', 'red');
+    const check = validateUsernameFormat(raw);
+    const username = check.clean;
+    if (!check.valid) {
+      lastUsernameCheckState = 'invalid';
+      setUsernameLiveStatus(check.error || 'Invalid username format.', 'red');
       return;
     }
     if (username === (user.username || '').toLowerCase()) {

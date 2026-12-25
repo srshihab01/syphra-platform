@@ -37,6 +37,20 @@ const inFlightAvatarLookups = new Set<string>();
 const LOCAL_NOTIF_PREFIX = 'syphra_local_notifs_';
 const MAX_LOCAL_NOTIFS = 30;
 const RTDB_NOTIF_PREFIX = 'rtdb_';
+const INITIAL_VISIBLE_NOTIFS = 6;
+let showAllNotifications = false;
+
+function getNotificationDateBucket(tsMs: number): 'Today' | 'Yesterday' | 'This Week' | 'Earlier' {
+  if (!tsMs || !Number.isFinite(tsMs)) return 'Earlier';
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfYesterday = startOfToday - 24 * 60 * 60 * 1000;
+  const startOfWeek = startOfToday - 6 * 24 * 60 * 60 * 1000;
+  if (tsMs >= startOfToday) return 'Today';
+  if (tsMs >= startOfYesterday) return 'Yesterday';
+  if (tsMs >= startOfWeek) return 'This Week';
+  return 'Earlier';
+}
 
 export function isRenderableAvatarUrl(url: unknown): boolean {
   if (typeof url !== 'string') return false;
@@ -485,6 +499,7 @@ export function openNotificationsPage(): void {
   if (myUid && localNotifications.length === 0) {
     localNotifications = readLocalNotifications(myUid);
   }
+  showAllNotifications = false;
   document.getElementById('screen-notifications')?.classList.remove('hidden');
   appState.activeSubPage = 'notifications';
   renderNotificationsList();
@@ -515,44 +530,89 @@ export function renderNotificationsList(): void {
   }
 
   const uidsToHydrate = new Set<string>();
+  const hasMore = items.length > INITIAL_VISIBLE_NOTIFS;
+  const visibleItems = showAllNotifications ? items : items.slice(0, INITIAL_VISIBLE_NOTIFS);
 
-  container.innerHTML = items
-    .map((n) => {
-      const actorName = n.actorName || 'Syphra';
-      const cachedLive = getCachedActorPfp(n.actorUid);
-      const validStored = isRenderableAvatarUrl(n.actorPfp) ? sanitizeUrl(n.actorPfp) : '';
-      const avatar = cachedLive || validStored || buildAvatarFallback(actorName);
-      if (
-        n.actorUid &&
-        ((!cachedLive && (!validStored || validStored === BRAND_FALLBACK_ICON)) ||
-          !actorVerifiedCache.has(n.actorUid))
-      ) {
-        uidsToHydrate.add(n.actorUid);
-      }
-      const isActorVerified = Boolean(
-        n.actorUid && (actorVerifiedCache.get(n.actorUid) || appState.usersCache.get(n.actorUid)?.isVerified),
-      );
-      const unreadClass = n.read ? 'opacity-80' : 'bg-blue-600/10 border-blue-500/35';
-      const badge = getTypeBadgeStyle(n.type);
-      return `
-        <button data-notif-id="${escapeHtml(n.id)}" class="w-full text-left p-3.5 rounded-2xl border border-[var(--sy-border)] bg-[var(--sy-surface)] ${unreadClass} flex items-start gap-3 transition active:scale-[0.99]">
-          <div class="relative shrink-0">
-            <img src="${escapeHtml(avatar)}" data-notif-actor-uid="${escapeHtml(n.actorUid || '')}" data-notif-actor-name="${escapeHtml(actorName)}" alt="" class="w-10 h-10 rounded-full object-cover border border-[var(--sy-border)] bg-[var(--sy-surface-muted)]" loading="lazy">
-            <span class="absolute -bottom-0.5 -right-0.5 w-4.5 h-4.5 rounded-full ${badge.badgeClass} border-2 border-[var(--sy-surface)] flex items-center justify-center text-[8px]">
-              <i class="${badge.icon}"></i>
-            </span>
+  const grouped: Record<'Today' | 'Yesterday' | 'This Week' | 'Earlier', NotificationRecord[]> = {
+    Today: [],
+    Yesterday: [],
+    'This Week': [],
+    Earlier: [],
+  };
+  for (const item of visibleItems) {
+    grouped[getNotificationDateBucket(toEpochMs(item.createdAt))].push(item);
+  }
+
+  const renderRow = (n: NotificationRecord): string => {
+    const actorName = n.actorName || 'Syphra';
+    const cachedLive = getCachedActorPfp(n.actorUid);
+    const validStored = isRenderableAvatarUrl(n.actorPfp) ? sanitizeUrl(n.actorPfp) : '';
+    const avatar = cachedLive || validStored || buildAvatarFallback(actorName);
+    if (
+      n.actorUid &&
+      ((!cachedLive && (!validStored || validStored === BRAND_FALLBACK_ICON)) ||
+        !actorVerifiedCache.has(n.actorUid))
+    ) {
+      uidsToHydrate.add(n.actorUid);
+    }
+    const isActorVerified = Boolean(
+      n.actorUid && (actorVerifiedCache.get(n.actorUid) || appState.usersCache.get(n.actorUid)?.isVerified),
+    );
+    const unreadClass = n.read ? 'opacity-80' : 'bg-blue-600/10 border-blue-500/35';
+    const badge = getTypeBadgeStyle(n.type);
+    return `
+      <button data-notif-id="${escapeHtml(n.id)}" class="w-full text-left p-3.5 rounded-2xl border border-[var(--sy-border)] bg-[var(--sy-surface)] ${unreadClass} flex items-start gap-3 transition active:scale-[0.99]">
+        <div class="relative shrink-0">
+          <img src="${escapeHtml(avatar)}" data-notif-actor-uid="${escapeHtml(n.actorUid || '')}" data-notif-actor-name="${escapeHtml(actorName)}" alt="" class="w-10 h-10 rounded-full object-cover border border-[var(--sy-border)] bg-[var(--sy-surface-muted)]" loading="lazy">
+          <span class="absolute -bottom-0.5 -right-0.5 w-4.5 h-4.5 rounded-full ${badge.badgeClass} border-2 border-[var(--sy-surface)] flex items-center justify-center text-[8px]">
+            <i class="${badge.icon}"></i>
+          </span>
+        </div>
+        <div class="flex-1 min-w-0">
+          <div class="flex items-center justify-between gap-2">
+            <p data-notif-title-uid="${escapeHtml(n.actorUid || '')}" class="text-xs font-bold text-[var(--sy-text)] inline-flex items-center min-w-0 max-w-full"><span class="truncate leading-tight">${escapeHtml(t(n.title))}</span>${isActorVerified ? getVerifiedBadgeMarkup(12) : ''}</p>
+            <span class="text-[10px] text-[var(--sy-text-muted)] shrink-0">${escapeHtml(getRelativeTimeString(n.createdAt))}</span>
           </div>
-          <div class="flex-1 min-w-0">
-            <div class="flex items-center justify-between gap-2">
-              <p data-notif-title-uid="${escapeHtml(n.actorUid || '')}" class="text-xs font-bold text-[var(--sy-text)] inline-flex items-center min-w-0 max-w-full"><span class="truncate leading-tight">${escapeHtml(t(n.title))}</span>${isActorVerified ? getVerifiedBadgeMarkup(12) : ''}</p>
-              <span class="text-[10px] text-[var(--sy-text-muted)] shrink-0">${escapeHtml(getRelativeTimeString(n.createdAt))}</span>
-            </div>
-            <p class="text-xs text-[var(--sy-text-secondary)] mt-0.5 break-words">${escapeHtml(t(n.body))}</p>
-          </div>
-          ${n.read ? '' : '<span class="w-2 h-2 rounded-full bg-blue-500 shrink-0 mt-1.5"></span>'}
-        </button>`;
-    })
+          <p class="text-xs text-[var(--sy-text-secondary)] mt-0.5 break-words">${escapeHtml(t(n.body))}</p>
+        </div>
+        ${n.read ? '' : '<span class="w-2 h-2 rounded-full bg-blue-500 shrink-0 mt-1.5"></span>'}
+      </button>`;
+  };
+
+  const bucketOrder: Array<'Today' | 'Yesterday' | 'This Week' | 'Earlier'> = [
+    'Today',
+    'Yesterday',
+    'This Week',
+    'Earlier',
+  ];
+
+  const sectionsHtml = bucketOrder
+    .filter((label) => grouped[label].length > 0)
+    .map(
+      (label) => `
+      <div class="space-y-2">
+        <p class="px-1 pt-1 text-xs font-black tracking-wide text-[var(--sy-text-muted)]">${label}</p>
+        ${grouped[label].map(renderRow).join('')}
+      </div>`,
+    )
     .join('');
+
+  const remainingCount = Math.max(0, items.length - INITIAL_VISIBLE_NOTIFS);
+  const toggleBtnHtml = hasMore
+    ? showAllNotifications
+      ? `<button type="button" id="btn-notifs-toggle-all" class="w-full py-3 rounded-2xl bg-[var(--sy-surface-muted)] hover:opacity-90 border border-[var(--sy-border)] text-xs font-extrabold text-[var(--sy-text)] transition mt-1">Show less</button>`
+      : `<button type="button" id="btn-notifs-toggle-all" class="w-full py-3 rounded-2xl bg-[var(--sy-surface-muted)] hover:opacity-90 border border-[var(--sy-border)] text-xs font-extrabold text-[var(--sy-text)] transition mt-1">See all notifications (${remainingCount} more)</button>`
+    : '';
+
+  container.innerHTML = sectionsHtml + toggleBtnHtml;
+
+  const toggleBtn = document.getElementById('btn-notifs-toggle-all');
+  if (toggleBtn) {
+    toggleBtn.addEventListener('click', () => {
+      showAllNotifications = !showAllNotifications;
+      renderNotificationsList();
+    });
+  }
 
   container.querySelectorAll<HTMLImageElement>('img[data-notif-actor-uid]').forEach((img) => {
     img.addEventListener('error', () => {

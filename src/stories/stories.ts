@@ -897,6 +897,7 @@ export async function loadStoriesBar(forceRefresh = false): Promise<void> {
       if (!storiesObj || typeof storiesObj !== 'object') continue;
       const valid: Array<[string, StoryRecord]> = [];
       for (const [id, s] of Object.entries(storiesObj)) {
+        if (s?.archived === true) continue;
         const time = Number(s?.time || 0);
         if (time > 0 && now - time < STORY_TTL_MS && sanitizeUrl(s?.url)) {
           if (s?.views && typeof s.views === 'object' && s.views[myUid]) {
@@ -1149,6 +1150,45 @@ export async function deleteActiveOwnStory(): Promise<void> {
     Math.max(0, appState.allUsersStoriesChain[myChainIdx].stories.length - 1),
   );
   playActiveStoryChainIndex();
+}
+
+export async function archiveActiveOwnStory(): Promise<void> {
+  const myUid = appState.myData?.uid;
+  const ownerUid = appState.activeStoryUserId;
+  const storyId = appState.activeStoryId;
+  if (!myUid || !ownerUid || !storyId || myUid !== ownerUid || !rtdb) return;
+
+  pauseStoryPlayback();
+  if (!requireOnline()) {
+    resumeStoryPlayback();
+    return;
+  }
+
+  try {
+    await update(ref(rtdb, `stories/${myUid}/${storyId}`), {
+      archived: true,
+      archivedAt: Date.now(),
+    });
+    invalidateStoriesCache();
+    showToast('Story moved to Archive!', 'success');
+    await loadStoriesBar(true);
+
+    const myChainIdx = appState.allUsersStoriesChain.findIndex((c) => c.uid === myUid);
+    if (myChainIdx < 0) {
+      closeStoryView();
+      return;
+    }
+    appState.currentUserChainIndex = myChainIdx;
+    appState.currentStorySubIndex = Math.min(
+      appState.currentStorySubIndex,
+      Math.max(0, appState.allUsersStoriesChain[myChainIdx].stories.length - 1),
+    );
+    playActiveStoryChainIndex();
+  } catch (err) {
+    console.warn('[RTDB denied] archiveActiveOwnStory:', err);
+    showToast('Unable to archive story right now.', 'error');
+    resumeStoryPlayback();
+  }
 }
 
 export function openStoryChainAt(chainIdx: number, subIdx = 0): void {
@@ -1408,6 +1448,28 @@ export function resumeStoryPlayback(): void {
   }
 }
 
+export function pauseActiveStoryForBackground(): void {
+  const modal = document.getElementById('modal-story-viewer');
+  if (modal && !modal.classList.contains('hidden')) {
+    pauseStoryPlayback();
+    return;
+  }
+  if (storyAudioPlayer && !storyAudioPlayer.paused) {
+    try {
+      storyAudioPlayer.pause();
+    } catch {
+      // ignore
+    }
+  }
+  if (activeStoryVideoEl && !activeStoryVideoEl.paused) {
+    try {
+      activeStoryVideoEl.pause();
+    } catch {
+      // ignore
+    }
+  }
+}
+
 function updateStoryLoveButtonUI(myReaction?: string): void {
   const btn = document.getElementById('story-love-btn');
   if (!btn) return;
@@ -1543,8 +1605,15 @@ export function playActiveStoryChainIndex(): void {
     updateStoryMuteButtonUI(true);
 
     if (mediaContainer) {
-      mediaContainer.innerHTML = `<video src="${escapeHtml(safeMedia)}" autoplay playsinline webkit-playsinline preload="auto" class="relative z-10 w-full h-full object-cover" style="filter:${escapeHtml(effectCss)}"></video>`;
+      mediaContainer.innerHTML = `
+        <video src="${escapeHtml(safeMedia)}" autoplay playsinline webkit-playsinline preload="auto" class="relative z-10 w-full h-full object-cover" style="filter:${escapeHtml(effectCss)}"></video>
+        <div id="story-video-spinner" class="pointer-events-none absolute inset-0 z-20 flex items-center justify-center bg-black/25">
+          <div class="w-9 h-9 rounded-full border-2 border-white/80 border-t-transparent animate-spin"></div>
+        </div>`;
       const vid = mediaContainer.querySelector('video');
+      const spinner = mediaContainer.querySelector<HTMLElement>('#story-video-spinner');
+      const hideSpinner = () => spinner?.classList.add('hidden');
+      const showSpinner = () => spinner?.classList.remove('hidden');
       if (vid) {
         vid.volume = 1;
         vid.muted = isStoryMuted;
@@ -1558,16 +1627,29 @@ export function playActiveStoryChainIndex(): void {
             }) * 1000;
           }
         });
+        vid.addEventListener('canplay', hideSpinner);
+        vid.addEventListener('waiting', showSpinner);
         vid.addEventListener('playing', () => {
+          hideSpinner();
           if (storyProgressRafId === null && !isStoryPaused) {
             startStoryProgressClock();
           }
+        });
+        vid.addEventListener('error', () => {
+          hideSpinner();
+          if (slideToken !== storySlideToken) return;
+          showToast('Story video failed to load — skipping.', 'warning');
+          setTimeout(() => {
+            if (slideToken === storySlideToken && !isStoryPaused) {
+              nextStorySlide();
+            }
+          }, 1200);
         });
         vid.addEventListener('ended', () => nextStorySlide());
         void vid.play().catch(() => {
           // If browser blocks unmuted autoplay before gesture, play muted immediately and unmute on next tap
           vid.muted = true;
-          void vid.play().catch(() => undefined);
+          void vid.play().catch(() => hideSpinner());
           if (!isStoryMuted) {
             const unmuteOnce = () => {
               if (activeStoryVideoEl === vid && !isStoryMuted) {
@@ -1630,18 +1712,6 @@ export function playActiveStoryChainIndex(): void {
     if (nextUrl && nextStory?.type === 'image' && typeof Image !== 'undefined') {
       const preloadImg = new Image();
       preloadImg.src = nextUrl;
-    } else if (nextUrl && nextStory?.type === 'video' && typeof document !== 'undefined') {
-      const existing = document.getElementById('sy-story-preload-link') as HTMLLinkElement | null;
-      if (existing) {
-        existing.href = nextUrl;
-      } else {
-        const link = document.createElement('link');
-        link.id = 'sy-story-preload-link';
-        link.rel = 'preload';
-        link.as = 'video';
-        link.href = nextUrl;
-        document.head?.appendChild(link);
-      }
     }
   } catch {
     // ignore preload errors
@@ -1887,32 +1957,45 @@ export async function reactToStory(emoji: string): Promise<void> {
   const now = Date.now();
   const prev = lastStoryReactionMap.get(reactionKey);
   const isDuplicateSameEmoji = Boolean(prev && prev.emoji === emoji && now - prev.at < 15_000);
-  const isRapidSameTap = Boolean(prev && prev.emoji === emoji && now - prev.at < 1_200);
+  const isRapidSameTap = Boolean(prev && prev.emoji === emoji && now - prev.at < 350);
+  if (isRapidSameTap) return;
 
-  updateStoryLoveButtonUI(emoji);
-  spawnReactionBurst(emoji);
   toggleStoryReactionTray(false);
 
-  if (isRapidSameTap) return;
-  lastStoryReactionMap.set(reactionKey, { emoji, at: now });
+  if (!rtdb) {
+    updateStoryLoveButtonUI(emoji);
+    spawnReactionBurst(emoji);
+    lastStoryReactionMap.set(reactionKey, { emoji, at: now });
+    return;
+  }
 
-  if (rtdb) {
-    try {
-      await set(ref(rtdb, `stories/${ownerUid}/${storyId}/reactions/${myUid}`), emoji);
-      if (ownerUid !== myUid && !isDuplicateSameEmoji) {
-        void pushAppNotification({
-          recipientUid: ownerUid,
-          type: 'reaction',
-          title: 'Story Reaction',
-          body: `${appState.myData?.name || 'Someone'} reacted ${emoji} to your story.`,
-          targetId: `story:${ownerUid}:${storyId}`,
-        });
-      }
-    } catch (err) {
-      console.warn('[RTDB denied] reactToStory:', err);
+  try {
+    const rxRef = ref(rtdb, `stories/${ownerUid}/${storyId}/reactions/${myUid}`);
+    const existing = await get(rxRef);
+    if (existing.exists() && existing.val() === emoji) {
+      await remove(rxRef);
       lastStoryReactionMap.delete(reactionKey);
-      showToast('Unable to react to this story right now.', 'error');
+      updateStoryLoveButtonUI('');
+      return;
     }
+
+    updateStoryLoveButtonUI(emoji);
+    spawnReactionBurst(emoji);
+    lastStoryReactionMap.set(reactionKey, { emoji, at: now });
+    await set(rxRef, emoji);
+    if (ownerUid !== myUid && !isDuplicateSameEmoji) {
+      void pushAppNotification({
+        recipientUid: ownerUid,
+        type: 'reaction',
+        title: 'Story Reaction',
+        body: `${appState.myData?.name || 'Someone'} reacted ${emoji} to your story.`,
+        targetId: `story:${ownerUid}:${storyId}`,
+      });
+    }
+  } catch (err) {
+    console.warn('[RTDB denied] reactToStory:', err);
+    lastStoryReactionMap.delete(reactionKey);
+    showToast('Unable to react to this story right now.', 'error');
   }
 }
 

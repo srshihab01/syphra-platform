@@ -623,7 +623,8 @@ function hideLoadingScreen(): void {
 
 export async function checkUser(user: User): Promise<void> {
   try {
-    const isAdminAccount = user.email === 'admin@nexgen.com';
+    const idTokenResult = await user.getIdTokenResult().catch(() => null);
+    const isAdminAccount = idTokenResult?.claims?.admin === true;
     const targetUid = isAdminAccount ? 'nexgen_officials' : user.uid;
 
     // Clear previous user's listeners & lock state when switching accounts
@@ -927,7 +928,7 @@ export async function checkUser(user: User): Promise<void> {
         pfp: DEFAULT_BROADCAST_CONFIG.pfp,
         bio: DEFAULT_BROADCAST_CONFIG.bio,
         phone: DEFAULT_BROADCAST_CONFIG.phone,
-        email: user.email || 'admin@nexgen.com',
+        email: user.email || '',
         isVerified: true,
         channelLink: DEFAULT_BROADCAST_CONFIG.channelLink,
         joined: Date.now(),
@@ -1098,7 +1099,7 @@ export function watchBroadcastChannel(): void {
         bio: data.bio || DEFAULT_BROADCAST_CONFIG.bio,
         pfp: data.pfp || BRAND_FALLBACK_ICON,
         phone: data.phone || '+4257',
-        email: data.email || 'admin@nexgen.com',
+        email: data.email || '',
         isVerified: data.isVerified !== undefined ? data.isVerified : true,
         channelLink: data.channelLink || DEFAULT_BROADCAST_CONFIG.channelLink,
       };

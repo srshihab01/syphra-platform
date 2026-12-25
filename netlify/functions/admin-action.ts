@@ -13,7 +13,7 @@ import {
  * NOTE: There is NO Admin Dashboard UI inside the user-facing Syphra app.
  * This endpoint lets a separate Admin App perform authenticated moderation,
  * blue-tick approvals, broadcast updates, feature limit changes, and report handling
- * using either Custom Claims (`admin: true`), Firestore `admins/{uid}`, or `admin@nexgen.com`.
+ * using either Custom Claims (`admin: true`) or Firestore `admins/{uid}`.
  */
 const AdminActionSchema = z.discriminatedUnion('action', [
   z.object({

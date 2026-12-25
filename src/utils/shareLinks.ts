@@ -67,11 +67,47 @@ export function sanitizeUsernameSlug(raw?: string | null): string {
     .replace(/[^a-zA-Z0-9._-]/g, '');
 }
 
+export const RESERVED_ROOT_PATHS = new Set([
+  'post',
+  'reel',
+  'video',
+  'photo',
+  'group',
+  'story',
+  'api',
+  'assets',
+  'about',
+  'terms',
+  'privacy',
+  'disclaimer',
+  'contact',
+  'support',
+  'settings',
+  'security',
+  'home',
+  'chats',
+  'reels',
+  'profile',
+  'notifications',
+  'login',
+  'signin',
+  'signup',
+  'auth',
+  'admin',
+  'static',
+  'favicon.ico',
+  'robots.txt',
+  'sitemap.xml',
+  'manifest.webmanifest',
+  'sw.js',
+  'index.html',
+]);
+
 export function buildSharePath(kind: ShareLinkKind, id: string): string {
   const cleanId = String(id || '').trim();
   if (kind === 'profile') {
     const handle = sanitizeUsernameSlug(cleanId);
-    return handle ? `/@${encodeURIComponent(handle)}` : '/';
+    return handle ? `/${encodeURIComponent(handle)}` : '/';
   }
   if (!cleanId) return '/';
   return `/${kind}/${encodeURIComponent(cleanId)}`;
@@ -136,10 +172,10 @@ export function parseShareRoute(pathname: string, search = ''): ParsedShareRoute
   const rawPath = (routeOverride || pathname || '/').trim();
   const normalizedPath = rawPath.replace(/\/+$/, '') || '/';
 
-  // /@username
-  const profileMatch = normalizedPath.match(/^\/@([^/]+)$/);
-  if (profileMatch) {
-    const username = sanitizeUsernameSlug(safeDecode(profileMatch[1]));
+  // Legacy /@username support
+  const legacyProfileMatch = normalizedPath.match(/^\/@([^/]+)$/);
+  if (legacyProfileMatch) {
+    const username = sanitizeUsernameSlug(safeDecode(legacyProfileMatch[1]));
     if (username) {
       return { kind: 'profile', id: username, username };
     }
@@ -161,6 +197,24 @@ export function parseShareRoute(pathname: string, search = ''): ParsedShareRoute
       authorUid,
       postId,
     };
+  }
+
+  // Clean /username profile link (no @)
+  const cleanProfileMatch = normalizedPath.match(/^\/([^/]+)$/);
+  if (cleanProfileMatch) {
+    const rawSeg = safeDecode(cleanProfileMatch[1]).trim();
+    const lowerSeg = rawSeg.toLowerCase();
+    if (
+      rawSeg &&
+      !rawSeg.startsWith('.') &&
+      !RESERVED_ROOT_PATHS.has(lowerSeg) &&
+      !/\.(?:js|css|png|jpe?g|webp|svg|ico|json|xml|txt|html|map|woff2?)$/i.test(rawSeg)
+    ) {
+      const username = sanitizeUsernameSlug(rawSeg);
+      if (username) {
+        return { kind: 'profile', id: username, username };
+      }
+    }
   }
 
   // Legacy query-string support (?post=uid_postId, ?story=uid_storyId)

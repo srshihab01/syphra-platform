@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { getAdminFirestore, isAdminConfigured } from './shared/firebaseAdmin.ts';
+import { getAdminFirestore, getAdminRtdb, isAdminConfigured } from './shared/firebaseAdmin.ts';
 import {
   createUnlockToken,
   enforceRateLimit,
@@ -87,30 +87,48 @@ export default async function handler(req: Request): Promise<Response> {
     if (body.action === 'status') {
       const snap = await withServerTimeout(secretRef.get(), 4500);
       const data = snap.data() as
-        | { chatLockEnabled?: boolean; chatLockRecoveryEmail?: string | null }
+        | {
+            chatLockEnabled?: boolean;
+            chatLockRecoveryEmail?: string | null;
+            chatLockRecoveryEmailVerified?: boolean;
+          }
         | undefined;
       return jsonResponse(200, {
         configured: true,
         enabled: Boolean(data?.chatLockEnabled),
         recoveryEmail: data?.chatLockRecoveryEmail || '',
+        recoveryEmailVerified: Boolean(data?.chatLockRecoveryEmailVerified),
       });
     }
 
     if (body.action === 'setRecoveryEmail') {
+      await withServerTimeout(enforceRateLimit(`chatlock_recovery_set_${caller.uid}`, 6, 15 * 60 * 1000), 4000).catch(
+        (e) => {
+          if (e instanceof HttpError) throw e;
+        },
+      );
       const cleanEmail = body.recoveryEmail.trim().toLowerCase();
       await withServerTimeout(
-        secretRef.set(
-          {
-            uid: caller.uid,
+        Promise.all([
+          secretRef.set(
+            {
+              uid: caller.uid,
+              chatLockRecoveryEmail: cleanEmail,
+              chatLockRecoveryEmailVerified: false,
+              updatedAt: Date.now(),
+            },
+            { merge: true },
+          ),
+          getAdminRtdb().ref(`user_security/${caller.uid}`).update({
             chatLockRecoveryEmail: cleanEmail,
+            chatLockRecoveryEmailVerified: false,
             updatedAt: Date.now(),
-          },
-          { merge: true },
-        ),
+          }),
+        ]),
         4500,
       );
-      void logSecurityEvent(caller.uid, 'chat_lock_changed', 'Chat Lock recovery email updated');
-      return jsonResponse(200, { recoveryEmail: cleanEmail });
+      void logSecurityEvent(caller.uid, 'chat_lock_changed', 'Chat Lock recovery email updated (verification required)');
+      return jsonResponse(200, { recoveryEmail: cleanEmail, recoveryEmailVerified: false });
     }
 
     if (body.action === 'set') {
@@ -122,16 +140,20 @@ export default async function handler(req: Request): Promise<Response> {
       const hash = hashSecretPassword(body.password);
       const cleanEmail = body.recoveryEmail ? body.recoveryEmail.trim().toLowerCase() : undefined;
       await withServerTimeout(
-        secretRef.set(
-          {
-            uid: caller.uid,
-            chatLockEnabled: true,
-            chatLockHash: hash,
-            ...(cleanEmail ? { chatLockRecoveryEmail: cleanEmail } : {}),
-            updatedAt: Date.now(),
-          },
-          { merge: true },
-        ),
+        Promise.all([
+          secretRef.set(
+            {
+              uid: caller.uid,
+              chatLockEnabled: true,
+              chatLockHash: hash,
+              ...(cleanEmail
+                ? { chatLockRecoveryEmail: cleanEmail, chatLockRecoveryEmailVerified: false }
+                : {}),
+              updatedAt: Date.now(),
+            },
+            { merge: true },
+          ),
+        ]),
         4500,
       );
       void logSecurityEvent(caller.uid, 'chat_lock_changed', 'Chat Lock password updated');
@@ -139,7 +161,7 @@ export default async function handler(req: Request): Promise<Response> {
       return jsonResponse(200, {
         enabled: true,
         unlockToken,
-        ...(cleanEmail ? { recoveryEmail: cleanEmail } : {}),
+        ...(cleanEmail ? { recoveryEmail: cleanEmail, recoveryEmailVerified: false } : {}),
       });
     }
 

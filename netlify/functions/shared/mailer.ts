@@ -74,34 +74,56 @@ export function getMailerConfigStatus(): MailerConfigStatus {
   };
 }
 
-async function sendViaBrevo(opts: SyphraMailOptions): Promise<void> {
+async function sendViaBrevo(opts: SyphraMailOptions): Promise<{ messageId?: string }> {
   const cfg = getBrevoConfig();
   if (!cfg) throw new Error('Brevo mailer is not configured.');
-  const res = await fetch('https://api.brevo.com/v3/smtp/email', {
-    method: 'POST',
-    headers: {
-      accept: 'application/json',
-      'content-type': 'application/json',
-      'api-key': cfg.apiKey,
-    },
-    body: JSON.stringify({
-      sender: { name: cfg.fromName, email: cfg.fromEmail },
-      to: [{ email: opts.to }],
-      subject: opts.subject,
-      htmlContent: opts.html,
-      textContent: opts.text,
-    }),
-  });
-  if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    throw new Error(`Brevo API error (${res.status}): ${errText.slice(0, 200)}`);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10_000);
+  let res: Response;
+  try {
+    res = await fetch('https://api.brevo.com/v3/smtp/email', {
+      method: 'POST',
+      headers: {
+        accept: 'application/json',
+        'content-type': 'application/json',
+        'api-key': cfg.apiKey,
+      },
+      body: JSON.stringify({
+        sender: { name: cfg.fromName, email: cfg.fromEmail },
+        to: [{ email: opts.to }],
+        subject: opts.subject,
+        htmlContent: opts.html,
+        textContent: opts.text,
+      }),
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timer);
   }
+  const rawBody = await res.text().catch(() => '');
+  if (!res.ok) {
+    throw new Error(`Brevo API error (${res.status}): ${rawBody.slice(0, 240)}`);
+  }
+  let messageId = '';
+  try {
+    const parsed = JSON.parse(rawBody) as { messageId?: string; messageIds?: string[] };
+    messageId = String(parsed?.messageId || parsed?.messageIds?.[0] || '').trim();
+  } catch {
+    // ignore non-JSON 2xx response
+  }
+  console.info('[Syphra Mailer] Brevo accepted email', {
+    status: res.status,
+    messageId: messageId || 'unknown',
+    fromDomain: cfg.fromEmail.split('@')[1] || 'unknown',
+  });
+  return { messageId: messageId || undefined };
 }
 
 export function classifyMailError(err: unknown): { code: string; message: string } {
-  const e = err as { code?: string; responseCode?: number; message?: string } | null;
+  const e = err as { code?: string; responseCode?: number; message?: string; name?: string } | null;
   const msg = String(e?.message || '').toLowerCase();
   const code = String(e?.code || '').toUpperCase();
+  const name = String(e?.name || '');
   const respCode = Number(e?.responseCode || 0);
   if (code === 'EAUTH' || respCode === 534 || respCode === 535 || msg.includes('invalid login') || msg.includes('username and password')) {
     return {
@@ -109,10 +131,10 @@ export function classifyMailError(err: unknown): { code: string; message: string
       message: 'Gmail SMTP rejected the login. Use a 16-character Google App Password (with 2-Step Verification enabled).',
     };
   }
-  if (code === 'ETIMEDOUT' || code === 'ESOCKET' || msg.includes('timeout')) {
+  if (name === 'AbortError' || code === 'ETIMEDOUT' || code === 'ESOCKET' || msg.includes('timeout')) {
     return {
       code: 'SMTP_TIMEOUT',
-      message: 'Gmail SMTP connection timed out on the server. Consider adding Brevo API key as a fast HTTP mailer.',
+      message: 'Email server connection timed out. Verify SMTP settings or use Brevo API key as the primary HTTP mailer.',
     };
   }
   if (code === 'ECONNECTION' || code === 'ECONNREFUSED' || code === 'ENOTFOUND' || code === 'EHOSTUNREACH') {
@@ -122,6 +144,18 @@ export function classifyMailError(err: unknown): { code: string; message: string
     };
   }
   if (msg.includes('brevo api error')) {
+    if (msg.includes('sender') || msg.includes('unverified')) {
+      return {
+        code: 'BREVO_SENDER_UNVERIFIED',
+        message: 'Your Brevo sender email (MAIL_FROM_EMAIL / BREVO_SENDER_EMAIL) is not verified in Brevo.',
+      };
+    }
+    if (msg.includes('(401)') || msg.includes('unauthorized') || msg.includes('key not found')) {
+      return {
+        code: 'BREVO_API_KEY_INVALID',
+        message: 'BREVO_API_KEY is invalid or expired. Check your Netlify environment variables.',
+      };
+    }
     return {
       code: 'BREVO_API_ERROR',
       message: 'Brevo email service rejected the request. Check BREVO_API_KEY and verified sender email.',
@@ -137,41 +171,51 @@ async function sendViaSmtpWithPort(
   cfg: NonNullable<ReturnType<typeof getSmtpConfig>>,
   port: number,
   opts: SyphraMailOptions,
-): Promise<void> {
+): Promise<{ messageId?: string }> {
   const transporter = nodemailer.createTransport({
     host: cfg.host,
     port,
     secure: port === 465,
     requireTLS: port === 587,
-    connectionTimeout: 3500,
-    greetingTimeout: 3500,
-    socketTimeout: 5000,
+    connectionTimeout: 8000,
+    greetingTimeout: 8000,
+    socketTimeout: 10000,
     auth: {
       user: cfg.user,
       pass: cfg.pass,
     },
   });
-  await transporter.sendMail({
+  const info = await transporter.sendMail({
     from: `"${cfg.fromName.replace(/"/g, '')}" <${cfg.fromEmail}>`,
     to: opts.to,
     subject: opts.subject,
     text: opts.text,
     html: opts.html,
   });
+  console.info('[Syphra Mailer] SMTP accepted email', {
+    host: cfg.host,
+    port,
+    messageId: info.messageId || 'unknown',
+    acceptedCount: Array.isArray(info.accepted) ? info.accepted.length : 0,
+    rejectedCount: Array.isArray(info.rejected) ? info.rejected.length : 0,
+  });
+  if (Array.isArray(info.rejected) && info.rejected.length > 0 && (!Array.isArray(info.accepted) || info.accepted.length === 0)) {
+    throw new Error(`SMTP rejected recipient (${info.rejected.length} rejected)`);
+  }
+  return { messageId: info.messageId || undefined };
 }
 
-async function sendViaSmtp(opts: SyphraMailOptions): Promise<void> {
+async function sendViaSmtp(opts: SyphraMailOptions): Promise<{ messageId?: string }> {
   const cfg = getSmtpConfig();
   if (!cfg) throw new Error('SMTP mailer is not configured.');
   try {
-    await sendViaSmtpWithPort(cfg, cfg.port, opts);
+    return await sendViaSmtpWithPort(cfg, cfg.port, opts);
   } catch (err) {
     const info = classifyMailError(err);
     // If Gmail port 465 times out or refuses connection, try port 587 STARTTLS once automatically
     if (cfg.port === 465 && (info.code === 'SMTP_TIMEOUT' || info.code === 'SMTP_CONNECTION_FAILED')) {
       console.warn('[Syphra Mailer] SMTP port 465 failed, retrying port 587 STARTTLS...');
-      await sendViaSmtpWithPort(cfg, 587, opts);
-      return;
+      return await sendViaSmtpWithPort(cfg, 587, opts);
     }
     throw err;
   }
@@ -180,7 +224,9 @@ async function sendViaSmtp(opts: SyphraMailOptions): Promise<void> {
 /**
  * Sends a Syphra-branded email using the primary provider with automatic backup failover.
  */
-export async function sendSyphraMail(opts: SyphraMailOptions): Promise<{ provider: 'brevo' | 'smtp'; usedBackup: boolean }> {
+export async function sendSyphraMail(
+  opts: SyphraMailOptions,
+): Promise<{ provider: 'brevo' | 'smtp'; usedBackup: boolean; messageId?: string }> {
   const status = getMailerConfigStatus();
   if (!status.configured) {
     throw new Error('Email service is not configured yet. Please add BREVO_API_KEY or SMTP_USER/SMTP_PASS in Netlify.');
@@ -195,12 +241,12 @@ export async function sendSyphraMail(opts: SyphraMailOptions): Promise<{ provide
     if (provider === 'brevo' && !status.hasBrevo) continue;
     if (provider === 'smtp' && !status.hasSmtp) continue;
     try {
-      if (provider === 'brevo') await sendViaBrevo(opts);
-      else await sendViaSmtp(opts);
-      return { provider, usedBackup: i > 0 };
+      const result = provider === 'brevo' ? await sendViaBrevo(opts) : await sendViaSmtp(opts);
+      return { provider, usedBackup: i > 0, messageId: result.messageId };
     } catch (err) {
       lastErr = err;
-      console.warn(`[Syphra Mailer] ${provider} failed, attempting backup if available:`, err);
+      const classified = classifyMailError(err);
+      console.warn(`[Syphra Mailer] ${provider} failed (${classified.code}):`, err instanceof Error ? err.message : err);
     }
   }
   throw lastErr instanceof Error ? lastErr : new Error('All configured email providers failed.');

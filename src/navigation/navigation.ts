@@ -557,6 +557,7 @@ export function setupNavigationInteractions(): void {
       'screen-info-page',
       'screen-security-center',
       'screen-chat-bubble-themes',
+      'screen-profile-insights',
       'screen-settings-accounts',
       ...SETTINGS_SUBPAGE_IDS,
       'modal-user-profile',

@@ -19,7 +19,7 @@ export const DEFAULT_BROADCAST_CONFIG: BroadcastChannelConfig = {
   bio: 'Official verified Syphra announcements globally.',
   pfp: BRAND_FALLBACK_ICON,
   phone: '+4257',
-  email: 'admin@nexgen.com',
+  email: '',
   isVerified: true,
   channelLink: '',
 };
