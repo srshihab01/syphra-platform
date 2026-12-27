@@ -112,7 +112,7 @@ export function getSessionSecret(): string {
     process.env.FIREBASE_DB_SECRET ||
     '';
   if (pk) {
-    return crypto.createHash('sha256').update(pk).digest('hex');
+    return crypto.createHash('sha256').update(`syphra:session_secret_fallback:v1:${pk}`).digest('hex');
   }
   if (!ephemeralFallbackSecret) {
     ephemeralFallbackSecret = crypto.randomBytes(32).toString('hex');

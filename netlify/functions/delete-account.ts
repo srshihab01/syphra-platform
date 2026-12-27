@@ -155,6 +155,7 @@ async function purgeAllUserData(uid: string): Promise<void> {
 
   const updates: Record<string, null> = {
     [`users/${uid}`]: null,
+    [`user_credentials/${uid}`]: null,
     [`user_security/${uid}`]: null,
     [`user_sessions/${uid}`]: null,
     [`user_notifications/${uid}`]: null,

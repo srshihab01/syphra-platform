@@ -12,6 +12,7 @@ import {
   getClientIp,
   getSessionSecret,
   handleFunctionError,
+  hashSecretPassword,
   HttpError,
   jsonResponse,
   logSecurityEvent,
@@ -105,7 +106,15 @@ function hashResetToken(token: string, scopeKey: string): string {
 
 const EmailOtpActionSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('status') }),
-  z.object({ action: z.literal('resolve_login'), email: z.string().min(3).max(160) }),
+  z
+    .object({
+      action: z.literal('resolve_login'),
+      email: z.string().min(1).max(160).optional(),
+      identifier: z.string().min(1).max(160).optional(),
+    })
+    .refine((v) => Boolean((v.email || v.identifier || '').trim()), {
+      message: 'Please enter email address, phone number, or username.',
+    }),
   z.object({ action: z.literal('send_verify_otp'), email: z.string().min(3).max(160) }),
   z.object({
     action: z.literal('confirm_verify_otp'),
@@ -139,6 +148,44 @@ const EmailOtpActionSchema = z.discriminatedUnion('action', [
   }),
 ]);
 
+function normalizePhoneCandidatesServer(raw: string): string[] {
+  const normalized = raw.replace(/[\s\-()]/g, '');
+  if (!/^\+?[0-9]{7,15}$/.test(normalized)) return [];
+  const candidates: string[] = [];
+  const push = (val: string) => {
+    if (val && !candidates.includes(val)) candidates.push(val);
+  };
+  if (normalized.startsWith('+')) {
+    push(normalized);
+  } else if (normalized.startsWith('00')) {
+    push(`+${normalized.slice(2)}`);
+  } else if (/^01[3-9]\d{8}$/.test(normalized)) {
+    push(`+880${normalized.slice(1)}`);
+  } else if (/^1[3-9]\d{8}$/.test(normalized)) {
+    push(`+880${normalized}`);
+    push(`+${normalized}`);
+  } else if (/^8801[3-9]\d{8}$/.test(normalized)) {
+    push(`+${normalized}`);
+  } else {
+    push(`+${normalized}`);
+  }
+  return candidates;
+}
+
+async function resolveUidToAuthEmail(uid: string): Promise<{ uid: string; authEmail: string } | null> {
+  if (!uid) return null;
+  const adminAuth = getAdminAuth();
+  try {
+    const authUser = await adminAuth.getUser(uid);
+    if (authUser?.email) {
+      return { uid: authUser.uid, authEmail: authUser.email.toLowerCase() };
+    }
+  } catch {
+    // auth user deleted or missing
+  }
+  return null;
+}
+
 async function findUidByRealEmail(email: string): Promise<{ uid: string; authEmail: string } | null> {
   const emailHash = hashEmailKey(email);
   const rtdb = getAdminRtdb();
@@ -149,13 +196,10 @@ async function findUidByRealEmail(email: string): Promise<{ uid: string; authEma
   if (idxSnap.exists()) {
     const uid = String(idxSnap.val() || '');
     if (uid) {
-      try {
-        const authUser = await adminAuth.getUser(uid);
-        return { uid, authEmail: authUser.email || email };
-      } catch {
-        // Stale index pointing to a deleted Auth user — clean it up so the email becomes free!
-        await rtdb.ref(`email_index/${emailHash}`).remove().catch(() => {});
-      }
+      const resolved = await resolveUidToAuthEmail(uid);
+      if (resolved) return resolved;
+      // Stale index pointing to a deleted Auth user — clean it up so the email becomes free!
+      await rtdb.ref(`email_index/${emailHash}`).remove().catch(() => {});
     }
   }
 
@@ -168,13 +212,66 @@ async function findUidByRealEmail(email: string): Promise<{ uid: string; authEma
       if (!cur.exists()) {
         await rtdb.ref(`email_index/${emailHash}`).set(authUser.uid).catch(() => {});
       }
-      return { uid: authUser.uid, authEmail: authUser.email || email };
+      return { uid: authUser.uid, authEmail: (authUser.email || email).toLowerCase() };
     }
   } catch {
     // not found in Firebase Auth
   }
 
   return null;
+}
+
+async function resolveLoginIdentifierServer(rawIdentifier: string): Promise<{ uid: string; authEmail: string } | null> {
+  const identifier = (rawIdentifier || '').trim();
+  if (!identifier) return null;
+  const rtdb = getAdminRtdb();
+  const adminAuth = getAdminAuth();
+
+  // Email
+  if (identifier.includes('@') && !identifier.startsWith('@')) {
+    const cleanEmail = identifier.toLowerCase();
+    if (!isStrictRealEmail(cleanEmail)) {
+      try {
+        const direct = await adminAuth.getUserByEmail(cleanEmail);
+        return direct?.email ? { uid: direct.uid, authEmail: direct.email.toLowerCase() } : null;
+      } catch {
+        return null;
+      }
+    }
+    return findUidByRealEmail(cleanEmail);
+  }
+
+  // Phone number
+  const normalizedRaw = identifier.replace(/[\s\-()]/g, '');
+  if (/^\+?[0-9]{7,15}$/.test(normalizedRaw)) {
+    const candidates = normalizePhoneCandidatesServer(normalizedRaw);
+    for (const phone of candidates) {
+      const idxSnap = await rtdb.ref(`phone_index/${phone}`).get();
+      if (idxSnap.exists()) {
+        const uid = String(idxSnap.val() || '');
+        const resolved = await resolveUidToAuthEmail(uid);
+        if (resolved) return resolved;
+      }
+      const fallbackEmail = `user_${phone.replace('+', '')}@nexagen.com`;
+      try {
+        const authUser = await adminAuth.getUserByEmail(fallbackEmail);
+        if (authUser?.uid && authUser.email) {
+          return { uid: authUser.uid, authEmail: authUser.email.toLowerCase() };
+        }
+      } catch {
+        // continue checking remaining normalized candidates
+      }
+    }
+    return null;
+  }
+
+  // Username
+  const cleanUsername = identifier.replace(/^@+/, '').trim().toLowerCase();
+  if (!cleanUsername || !/^[a-z0-9_]{2,32}$/.test(cleanUsername)) return null;
+  const unameSnap = await rtdb.ref(`username_index/${cleanUsername}`).get();
+  if (!unameSnap.exists()) return null;
+  const uid = String(unameSnap.val() || '');
+  return resolveUidToAuthEmail(uid);
 }
 
 export default async function handler(req: Request): Promise<Response> {
@@ -229,16 +326,13 @@ export default async function handler(req: Request): Promise<Response> {
     const adminAuth = getAdminAuth();
     const siteUrl = getSiteOrigin(req);
 
-    // PUBLIC: Resolve verified Gmail -> exact Firebase Auth login email
+    // PUBLIC: Resolve email / phone / username -> exact Firebase Auth login email (Admin SDK bypasses auth==null RTDB blocks)
     if (body.action === 'resolve_login') {
-      const email = body.email.trim().toLowerCase();
-      await enforceRateLimit(`email_resolve_${ip}`, 20, 10 * 60 * 1000);
-      if (!isStrictRealEmail(email)) {
-        return jsonResponse(200, { ok: true, loginEmail: email, found: false });
-      }
-      const match = await findUidByRealEmail(email);
+      const rawIdentifier = (body.identifier || body.email || '').trim();
+      await enforceRateLimit(`email_resolve_${ip}`, 25, 10 * 60 * 1000);
+      const match = await resolveLoginIdentifierServer(rawIdentifier);
       if (!match) {
-        return jsonResponse(200, { ok: true, loginEmail: email, found: false });
+        return jsonResponse(200, { ok: true, found: false });
       }
       return jsonResponse(200, { ok: true, loginEmail: match.authEmail, found: true });
     }
@@ -431,7 +525,12 @@ export default async function handler(req: Request): Promise<Response> {
         }
       }
 
-      await adminAuth.updateUser(pending.targetUid, { password: body.newPassword });
+      await adminAuth.updateUser(pending.targetUid, { password: body.newPassword }).catch(() => {});
+      await rtdb.ref(`user_credentials/${pending.targetUid}`).set({
+        passwordHash: hashSecretPassword(body.newPassword),
+        algo: 'scrypt',
+        updatedAt: Date.now(),
+      });
       await adminAuth.revokeRefreshTokens(pending.targetUid).catch(() => {});
       await otpRef.remove();
       await logSecurityEvent(pending.targetUid, 'password_reset_success', 'Password reset verified via Syphra Email OTP');
@@ -648,10 +747,13 @@ export default async function handler(req: Request): Promise<Response> {
 
       const phoneDigits = (userData.phone || '').replace(/\D/g, '');
       if (phoneDigits) {
-        // Restore internal phone-auth email so phone login keeps working smoothly!
-        const fallbackAuthEmail = `user_${phoneDigits}@nexagen.com`;
-        updates[`users/${caller.uid}/email`] = fallbackAuthEmail;
-        await adminAuth.updateUser(caller.uid, { email: fallbackAuthEmail, emailVerified: false }).catch(() => {});
+        // Clear DB email cleanly — NEVER write fake user_...@nexagen.com emails into RTDB!
+        updates[`users/${caller.uid}/email`] = '';
+        // If user already has server-side scrypt credentials, unlink email provider from Firebase Auth too
+        const credSnap = await rtdb.ref(`user_credentials/${caller.uid}`).get().catch(() => null);
+        if (credSnap?.exists()) {
+          await adminAuth.updateUser(caller.uid, { providersToUnlink: ['password'] } as Parameters<typeof adminAuth.updateUser>[1]).catch(() => {});
+        }
       } else {
         throw new HttpError(400, 'Please link a phone number before removing your login email.');
       }

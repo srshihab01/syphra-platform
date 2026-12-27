@@ -1259,6 +1259,122 @@ export async function saveAccountSingleField(field: 'name' | 'username' | 'bio' 
 // =========================================================================
 
 let pendingAccountEmailInput = '';
+let accountEmailOtpBoxesBound = false;
+
+function getAccountEmailOtpBoxes(): HTMLInputElement[] {
+  return Array.from(
+    document.querySelectorAll<HTMLInputElement>('#account-email-otp-boxes input[data-account-otp-idx]'),
+  ).sort((a, b) => Number(a.dataset.accountOtpIdx || 0) - Number(b.dataset.accountOtpIdx || 0));
+}
+
+function syncHiddenAccountEmailOtp(): string {
+  const boxes = getAccountEmailOtpBoxes();
+  const hidden = document.getElementById('account-email-otp-input') as HTMLInputElement | null;
+  if (boxes.length === 0) return (hidden?.value || '').replace(/\D/g, '').trim();
+  const code = boxes
+    .map((b) => {
+      const d = (b.value || '').replace(/\D/g, '').slice(0, 1);
+      b.classList.toggle('filled', d.length === 1);
+      return d;
+    })
+    .join('');
+  if (hidden) hidden.value = code;
+  return code;
+}
+
+function clearAccountEmailOtpBoxes(): void {
+  getAccountEmailOtpBoxes().forEach((b) => {
+    b.value = '';
+    b.classList.remove('filled');
+  });
+  const hidden = document.getElementById('account-email-otp-input') as HTMLInputElement | null;
+  if (hidden) hidden.value = '';
+}
+
+function bindAccountEmailOtpBoxes(): void {
+  if (accountEmailOtpBoxesBound) return;
+  const boxes = getAccountEmailOtpBoxes();
+  if (boxes.length === 0) return;
+  accountEmailOtpBoxesBound = true;
+
+  boxes.forEach((box, idx) => {
+    box.addEventListener('input', () => {
+      const digits = (box.value || '').replace(/\D/g, '');
+      if (digits.length > 1) {
+        digits
+          .slice(0, 6 - idx)
+          .split('')
+          .forEach((d, offset) => {
+            const target = boxes[idx + offset];
+            if (target) target.value = d;
+          });
+        const nextFocus = Math.min(boxes.length - 1, idx + digits.length);
+        boxes[nextFocus]?.focus();
+      } else {
+        box.value = digits;
+        if (digits && idx < boxes.length - 1) {
+          boxes[idx + 1]?.focus();
+        }
+      }
+      const code = syncHiddenAccountEmailOtp();
+      if (code.length === 6) {
+        void submitAccountEmailVerifyOtp();
+      }
+    });
+
+    box.addEventListener('keydown', (e) => {
+      if (e.key === 'Backspace' && !box.value && idx > 0) {
+        boxes[idx - 1]?.focus();
+        boxes[idx - 1].value = '';
+        syncHiddenAccountEmailOtp();
+      } else if (e.key === 'ArrowLeft' && idx > 0) {
+        boxes[idx - 1]?.focus();
+      } else if (e.key === 'ArrowRight' && idx < boxes.length - 1) {
+        boxes[idx + 1]?.focus();
+      }
+    });
+
+    box.addEventListener('paste', (e) => {
+      const pasted = (e.clipboardData?.getData('text') || '').replace(/\D/g, '').slice(0, 6);
+      if (!pasted) return;
+      e.preventDefault();
+      boxes.forEach((b, i) => {
+        b.value = pasted[i] || '';
+      });
+      const focusIdx = Math.min(boxes.length - 1, pasted.length);
+      boxes[focusIdx]?.focus();
+      const code = syncHiddenAccountEmailOtp();
+      if (code.length === 6) {
+        void submitAccountEmailVerifyOtp();
+      }
+    });
+  });
+}
+
+function setAccountEmailStep2View(mode: 'sending' | 'ready' | 'error', email = '', errorMsg = ''): void {
+  document.getElementById('account-email-sending-state')?.classList.toggle('hidden', mode !== 'sending');
+  document.getElementById('account-email-send-failed')?.classList.toggle('hidden', mode !== 'error');
+  document.getElementById('account-email-otp-area')?.classList.toggle('hidden', mode !== 'ready');
+
+  if (mode === 'sending') {
+    const targetEl = document.getElementById('account-email-sending-target');
+    if (targetEl) {
+      targetEl.innerHTML = email
+        ? `Sending a 6-digit verification code to <strong data-i18n-skip class="text-[var(--sy-text)]">${escapeHtml(email)}</strong>...`
+        : 'Sending a 6-digit verification code to your email...';
+    }
+  } else if (mode === 'error') {
+    const msgEl = document.getElementById('account-email-send-failed-msg');
+    if (msgEl) msgEl.textContent = errorMsg || 'Unable to send verification code.';
+  } else if (mode === 'ready') {
+    const statusEl = document.getElementById('account-email-step2-status');
+    if (statusEl && email) {
+      statusEl.innerHTML = `Enter the 6-digit code sent to <strong data-i18n-skip class="text-[var(--sy-text)]">${escapeHtml(email)}</strong>.`;
+    }
+    bindAccountEmailOtpBoxes();
+    setTimeout(() => getAccountEmailOtpBoxes()[0]?.focus(), 80);
+  }
+}
 
 function setAccountEmailSheetStep(step: 1 | 2): void {
   document.getElementById('account-email-step-1')?.classList.toggle('hidden', step !== 1);
@@ -1267,6 +1383,7 @@ function setAccountEmailSheetStep(step: 1 | 2): void {
 
 export function backToAccountEmailStep1(): void {
   setAccountEmailSheetStep(1);
+  clearAccountEmailOtpBoxes();
   stopOtpResendTimer('btn-resend-account-email-otp', 'Resend 6-digit code');
   document.getElementById('account-email-step2-error')?.classList.add('hidden');
 }
@@ -1276,9 +1393,9 @@ export function openAccountEmailSheet(): void {
   if (!user) return;
   const current = getPublicEmail(user.email);
   const input = document.getElementById('account-email-input') as HTMLInputElement | null;
-  const otpInput = document.getElementById('account-email-otp-input') as HTMLInputElement | null;
   if (input) input.value = current;
-  if (otpInput) otpInput.value = '';
+  clearAccountEmailOtpBoxes();
+  bindAccountEmailOtpBoxes();
   document.getElementById('btn-account-email-remove')?.classList.toggle('hidden', !current);
   document.getElementById('account-email-step1-error')?.classList.add('hidden');
   document.getElementById('account-email-step2-error')?.classList.add('hidden');
@@ -1336,51 +1453,24 @@ export async function submitAccountEmailStep1(): Promise<void> {
   await runLockedAction('account:email-step1', async () => {
     if (nextBtn) nextBtn.disabled = true;
     try {
-      const currentEmail = getPublicEmail(user.email);
-      if (email !== currentEmail) {
-        await update(ref(rtdb, `users/${user.uid}`), {
-          email,
-          emailVerified: false,
-          verifiedEmail: null,
-        });
-        user.email = email;
-        user.emailVerified = false;
-        user.verifiedEmail = '';
-        writeMeCache(user);
-        loadMyProfile();
-        syncTelegramSettingsOverview();
-      }
-
       pendingAccountEmailInput = email;
-      const otpInput = document.getElementById('account-email-otp-input') as HTMLInputElement | null;
-      if (otpInput) otpInput.value = '';
-      const statusEl = document.getElementById('account-email-step2-status');
-      if (statusEl) {
-        statusEl.innerHTML = `Sending a 6-digit verification code to <strong data-i18n-skip class="text-[var(--sy-text)]">${escapeHtml(email)}</strong>...`;
-      }
+      clearAccountEmailOtpBoxes();
+      document.getElementById('account-email-step2-error')?.classList.add('hidden');
       setAccountEmailSheetStep(2);
+      setAccountEmailStep2View('sending', email);
 
       const sent = await sendAccountEmailOtpRequest(email);
       if (!sent.ok) {
-        const err2 = document.getElementById('account-email-step2-error');
-        if (err2) {
-          err2.textContent = sent.error || 'Unable to send verification code.';
-          err2.classList.remove('hidden');
-        }
-        if (statusEl) {
-          statusEl.innerHTML = `Enter the 6-digit verification code for <strong data-i18n-skip class="text-[var(--sy-text)]">${escapeHtml(email)}</strong>.`;
-        }
+        setAccountEmailStep2View('error', email, sent.error || 'Unable to send verification code.');
         return;
       }
 
-      if (statusEl) {
-        statusEl.innerHTML = `Enter the 6-digit code sent to <strong data-i18n-skip class="text-[var(--sy-text)]">${escapeHtml(email)}</strong>.`;
-      }
+      setAccountEmailStep2View('ready', email);
       startOtpResendTimer('btn-resend-account-email-otp', 60, 'Resend 6-digit code');
-      setTimeout(() => otpInput?.focus(), 60);
       showToast('6-digit verification code sent! Check your inbox.', 'success');
     } catch (err) {
       showErr(formatFriendlyError(err, 'Unable to update email right now.'));
+      setAccountEmailSheetStep(1);
     } finally {
       if (nextBtn) nextBtn.disabled = false;
     }
@@ -1394,14 +1484,14 @@ export async function resendAccountEmailOtp(): Promise<void> {
     err2.textContent = '';
     err2.classList.add('hidden');
   }
+  clearAccountEmailOtpBoxes();
+  setAccountEmailStep2View('sending', pendingAccountEmailInput);
   const sent = await sendAccountEmailOtpRequest(pendingAccountEmailInput);
   if (!sent.ok) {
-    if (err2) {
-      err2.textContent = sent.error || 'Unable to resend verification code.';
-      err2.classList.remove('hidden');
-    }
+    setAccountEmailStep2View('error', pendingAccountEmailInput, sent.error || 'Unable to resend verification code.');
     return;
   }
+  setAccountEmailStep2View('ready', pendingAccountEmailInput);
   startOtpResendTimer('btn-resend-account-email-otp', 60, 'Resend 6-digit code');
   showToast('New verification code sent!', 'success');
 }

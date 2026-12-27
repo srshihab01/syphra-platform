@@ -262,53 +262,102 @@ export function buildSyphraOtpEmailTemplate(params: {
   const isReset = params.purpose === 'reset';
   const safeCode = escapeEmailHtml(params.code);
   const safeEmail = escapeEmailHtml(params.recipientEmail);
-  const safeSite = escapeEmailHtml(params.siteUrl || '');
-  const heading = isReset ? 'Reset your Syphra password' : 'Verify your email on Syphra';
-  const subject = isReset ? `${params.code} is your Syphra password reset code` : `${params.code} is your Syphra verification code`;
+  const safeSite = escapeEmailHtml((params.siteUrl || '').replace(/\/+$/, ''));
+  const isHttpsSite = /^https:\/\//i.test(params.siteUrl || '');
+  const logoUrl = isHttpsSite ? `${safeSite}/assets/brand.png` : '';
+  const heading = isReset ? 'Reset your password' : 'Verify your email address';
+  const badgeText = isReset ? 'Password Reset' : 'Email Verification';
+  const subject = isReset
+    ? `${params.code} is your Syphra password reset code`
+    : `${params.code} is your Syphra verification code`;
   const intro = isReset
-    ? `We received a request to reset the Syphra account password linked to <strong>${safeEmail}</strong>.`
-    : `Use the 6-digit code below to verify <strong>${safeEmail}</strong> for your Syphra account.`;
+    ? `We received a request to reset the password for your Syphra account (<strong style="color:#0f172a;">${safeEmail}</strong>). Enter the 6-digit code below to continue.`
+    : `Use the 6-digit verification code below to confirm <strong style="color:#0f172a;">${safeEmail}</strong> on your Syphra account.`;
+
+  const digits = String(params.code || '')
+    .replace(/\D/g, '')
+    .slice(0, 6)
+    .split('');
+  const digitCellsHtml = digits
+    .map(
+      (d) =>
+        `<td align="center" valign="middle" width="44" height="54" style="width:44px;height:54px;background:#f8fafc;border:1.5px solid #cbd5e1;border-radius:12px;font-size:26px;font-weight:800;color:#1d4ed8;font-family:'SFMono-Regular',Consolas,'Liberation Mono',Menlo,monospace;text-align:center;">${escapeEmailHtml(d)}</td>`,
+    )
+    .join('<td width="8" style="width:8px;font-size:1px;line-height:1px;">&nbsp;</td>');
+
+  const logoHtml = logoUrl
+    ? `<img src="${logoUrl}" alt="Syphra" width="48" height="48" style="display:block;width:48px;height:48px;border-radius:14px;margin:0 auto 12px;border:2px solid rgba(255,255,255,0.35);object-fit:cover;background:#ffffff;">`
+    : `<div style="width:48px;height:48px;line-height:48px;border-radius:14px;margin:0 auto 12px;background:rgba(255,255,255,0.18);border:1.5px solid rgba(255,255,255,0.38);color:#ffffff;font-size:24px;font-weight:900;text-align:center;">S</div>`;
 
   const text = [
-    'Syphra Security',
+    'Syphra Account Security',
     '',
     isReset
       ? `Your Syphra password reset code for ${params.recipientEmail} is: ${params.code}`
       : `Your Syphra email verification code for ${params.recipientEmail} is: ${params.code}`,
     '',
-    `This code expires in ${params.expiresMinutes} minutes.`,
+    `This code expires in ${params.expiresMinutes} minutes and can only be used once.`,
     'If you did not request this, you can safely ignore this email.',
     '',
-    '— Syphra Team',
+    '— Syphra Security Team',
   ].join('\n');
 
   const html = `<!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeEmailHtml(subject)}</title></head>
-<body style="margin:0;padding:24px;background:#0b1120;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#f8fafc;">
-  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:480px;margin:0 auto;background:#111827;border:1px solid #1f2937;border-radius:24px;overflow:hidden;">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="supported-color-schemes" content="light dark">
+  <title>${escapeEmailHtml(subject)}</title>
+</head>
+<body style="margin:0;padding:0;background-color:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0f172a;-webkit-font-smoothing:antialiased;">
+  <div style="display:none;max-height:0;overflow:hidden;opacity:0;mso-hide:all;">${escapeEmailHtml(safeCode)} is your Syphra ${isReset ? 'password reset' : 'verification'} code. Expires in ${params.expiresMinutes} minutes.</div>
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color:#f1f5f9;padding:32px 16px;">
     <tr>
-      <td style="padding:28px 28px 18px;text-align:center;background:linear-gradient(135deg,#1d4ed8 0%,#4f46e5 55%,#7c3aed 100%);">
-        <div style="font-size:24px;font-weight:900;letter-spacing:0.06em;color:#ffffff;">SYPHRA</div>
-        <div style="font-size:11px;font-weight:600;color:#dbeafe;letter-spacing:0.14em;text-transform:uppercase;margin-top:4px;">Account Security</div>
-      </td>
-    </tr>
-    <tr>
-      <td style="padding:28px;">
-        <h1 style="margin:0 0 10px;font-size:19px;font-weight:800;color:#ffffff;">${heading}</h1>
-        <p style="margin:0 0 22px;font-size:14px;line-height:1.6;color:#cbd5e1;">${intro}</p>
-        <div style="background:#0f172a;border:1px solid #334155;border-radius:16px;padding:18px;text-align:center;margin-bottom:20px;">
-          <div style="font-size:11px;font-weight:700;letter-spacing:0.14em;color:#94a3b8;text-transform:uppercase;margin-bottom:8px;">Verification Code</div>
-          <div style="font-size:34px;font-weight:900;letter-spacing:0.28em;color:#60a5fa;font-family:'SFMono-Regular',Consolas,'Liberation Mono',Menlo,monospace;">${safeCode}</div>
-        </div>
-        <p style="margin:0 0 8px;font-size:12.5px;line-height:1.5;color:#94a3b8;">This code expires in <strong style="color:#e2e8f0;">${params.expiresMinutes} minutes</strong> and can only be used once.</p>
-        <p style="margin:0;font-size:12px;line-height:1.5;color:#64748b;">If you did not request this code, no action is needed. Never share this code with anyone.</p>
-        ${safeSite ? `<p style="margin:18px 0 0;font-size:11px;color:#475569;text-align:center;">Sent securely from <span style="color:#93c5fd;">${safeSite}</span></p>` : ''}
-      </td>
-    </tr>
-    <tr>
-      <td style="padding:14px 24px;border-top:1px solid #1f2937;text-align:center;font-size:11px;color:#64748b;">
-        &copy; ${new Date().getFullYear()} Syphra &bull; All rights reserved
+      <td align="center">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width:460px;background-color:#ffffff;border:1px solid #e2e8f0;border-radius:24px;overflow:hidden;box-shadow:0 12px 32px rgba(15,23,42,0.08);">
+          <tr>
+            <td align="center" style="padding:30px 28px 24px;background:linear-gradient(135deg,#2563eb 0%,#4f46e5 58%,#7c3aed 100%);text-align:center;">
+              ${logoHtml}
+              <div style="font-size:21px;font-weight:900;letter-spacing:0.06em;color:#ffffff;line-height:1.1;">SYPHRA</div>
+              <div style="display:inline-block;margin-top:10px;padding:4px 12px;border-radius:999px;background:rgba(255,255,255,0.18);border:1px solid rgba(255,255,255,0.28);font-size:10px;font-weight:700;color:#eff6ff;letter-spacing:0.12em;text-transform:uppercase;">${badgeText}</div>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:30px 28px 26px;">
+              <h1 style="margin:0 0 10px;font-size:20px;font-weight:800;color:#0f172a;text-align:center;letter-spacing:-0.01em;">${heading}</h1>
+              <p style="margin:0 0 24px;font-size:14px;line-height:1.6;color:#475569;text-align:center;">${intro}</p>
+
+              <table role="presentation" cellspacing="0" cellpadding="0" border="0" align="center" style="margin:0 auto 20px;">
+                <tr>${digitCellsHtml}</tr>
+              </table>
+
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:0 0 22px;">
+                <tr>
+                  <td align="center">
+                    <span style="display:inline-block;padding:6px 14px;border-radius:999px;background:#eff6ff;border:1px solid #bfdbfe;font-size:12px;font-weight:700;color:#1d4ed8;">Expires in ${params.expiresMinutes} minutes &bull; Single use</span>
+                  </td>
+                </tr>
+              </table>
+
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:14px;">
+                <tr>
+                  <td style="padding:14px 16px;font-size:12px;line-height:1.55;color:#64748b;text-align:center;">
+                    <strong style="color:#334155;">Never share this code with anyone.</strong><br>
+                    If you didn&rsquo;t request this email, you can safely ignore it.
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:18px 24px;background:#f8fafc;border-top:1px solid #e2e8f0;text-align:center;">
+              <div style="font-size:12px;font-weight:700;color:#334155;">Syphra Account Security</div>
+              <div style="font-size:11px;color:#94a3b8;margin-top:4px;">&copy; ${new Date().getFullYear()} Syphra &bull; Automated security message</div>
+            </td>
+          </tr>
+        </table>
       </td>
     </tr>
   </table>

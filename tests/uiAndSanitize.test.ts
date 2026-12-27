@@ -3035,9 +3035,10 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
     expect(templateSrc).not.toContain('id="auth-phone-hint"');
 
     const authSrc = readFileSync('src/auth/auth.ts', 'utf8');
-    expect(authSrc).toContain('auth/email-already-in-use');
-    expect(authSrc).toContain('permission_denied');
-    expect(authSrc).toContain('This phone number is already registered.');
+    expect(authSrc).toContain("errCode === 'PHONE_TAKEN'");
+    const authServerSrc = readFileSync('netlify/functions/auth-account.ts', 'utf8');
+    expect(authServerSrc).toContain("code: 'PHONE_TAKEN'");
+    expect(authServerSrc).toContain('This phone number is already registered.');
     expect(authSrc).not.toContain('Valid ${country.name} number');
     expect(authSrc).toContain("phoneRow?.classList.add('border-red-500')");
     expect(authSrc).toContain('onConnectionRecovered');
@@ -3096,8 +3097,9 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
     expect(templateSrc).not.toContain('Syphra User');
 
     const authSrc = readFileSync('src/auth/auth.ts', 'utf8');
-    expect(authSrc.indexOf('const cachedMe = readMeCache(targetUid)')).toBeLessThan(
-      authSrc.indexOf('withAuthTimeout(get(ref(rtdb, `users/${targetUid}`)), 2200, null)'),
+    expect(authSrc.indexOf('const cachedMe = readMeDisplayCache(targetUid)')).toBeGreaterThan(-1);
+    expect(authSrc.indexOf('const cachedMe = readMeDisplayCache(targetUid)')).toBeLessThan(
+      authSrc.indexOf('withAuthTimeout(get(ref(rtdb, `users/${targetUid}`)), 2800, null)'),
     );
 
     const postsSrc = readFileSync('src/posts/posts.ts', 'utf8');

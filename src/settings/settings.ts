@@ -1,6 +1,7 @@
 import { equalTo, get, orderByChild, push, query, ref, update } from 'firebase/database';
-import { EmailAuthProvider, reauthenticateWithCredential, signOut } from 'firebase/auth';
+import { signOut } from 'firebase/auth';
 import { appState } from '../app/state';
+import { verifyCurrentUserPassword } from '../auth/auth';
 import { closeBottomSheet, openBottomSheet } from '../components/bottomSheet';
 import { openConfirmSheet } from '../components/confirmModal';
 import {
@@ -812,16 +813,15 @@ export async function confirmDeleteMyAccountWithPassword(): Promise<void> {
     showErr('Please enter your account password to confirm deletion.');
     return;
   }
-  if (!currentUser.email) {
-    showErr('Unable to verify account credentials right now.');
-    return;
-  }
 
   await runLockedAction('settings:delete-account', async () => {
     if (submitBtn) submitBtn.disabled = true;
     try {
-      const cred = EmailAuthProvider.credential(currentUser.email!, password);
-      await reauthenticateWithCredential(currentUser, cred);
+      const check = await verifyCurrentUserPassword(password);
+      if (!check.ok) {
+        showErr(check.error || 'Account password is incorrect. Please try again.');
+        return;
+      }
 
       const otpRes = await requestServerDeleteOtp();
       if (!otpRes.ok) {

@@ -349,13 +349,21 @@ function attachPeerConnectionGuards(pc: RTCPeerConnection, callId: string): void
       iceRestartTimer = setTimeout(() => {
         iceRestartTimer = null;
         if (currentCallId === callId && (pc.iceConnectionState === 'failed' || pc.connectionState === 'failed')) {
-          showToast('Call connection lost', 'warning');
+          const hasTurn = Boolean(
+            (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_TURN_URL?.trim(),
+          );
+          showToast(
+            hasTurn
+              ? 'Call connection lost. Please try again.'
+              : 'Could not connect on this network. Strict mobile data/Wi-Fi may require a TURN relay.',
+            'warning',
+          );
           void endCall();
         }
       }, 6500);
       return;
     }
-    showToast('Call connection lost', 'warning');
+    showToast('Call connection lost. Please try again.', 'warning');
     void endCall();
   };
 
@@ -632,12 +640,6 @@ function updateCallUiForState(status: string, type: 'audio' | 'video', partnerNa
   if (userNameEl) userNameEl.textContent = partnerName;
   if (userPfpEl) userPfpEl.src = safePfp;
   if (remoteCamPfp) remoteCamPfp.src = safePfp;
-  const ambientImg = document.getElementById('call-ambient-img') as HTMLImageElement | null;
-  if (ambientImg) {
-    ambientImg.src = safePfp;
-    ambientImg.classList.toggle('opacity-0', type === 'video');
-    ambientImg.classList.toggle('opacity-30', type !== 'video');
-  }
   if (localCamPfp && appState.myData) {
     localCamPfp.src = sanitizeUrl(appState.myData.pfp, buildAvatarFallback(appState.myData.name));
   }
@@ -709,7 +711,12 @@ export function initIncomingCallsListener(): void {
         timestamp?: number;
       };
       if (!data?.callId || !data.callerId) return;
-      if (typeof data.timestamp === 'number' && Date.now() - data.timestamp > 60_000) {
+
+      // Verify call doc status directly so phone clock differences (>1 min) never silently drop real calls.
+      const callSnap = await get(ref(rtdb, `calls/${data.callId}`)).catch(() => null);
+      if (currentCallId) return;
+      const callRecord = callSnap?.exists() ? (callSnap.val() as Partial<CallRecord>) : null;
+      if (!callRecord || (callRecord.status !== 'calling' && callRecord.status !== 'ringing')) {
         void remove(ref(rtdb, `incoming_calls/${myUid}`)).catch(() => undefined);
         return;
       }
@@ -1661,12 +1668,17 @@ export function setupCallTouchControls(): void {
   swipeBtn.addEventListener('pointerdown', (e) => {
     startY = e.clientY;
     dragging = true;
-    swipeBtn.setPointerCapture(e.pointerId);
+    swipeBtn.classList.add('sy-dragging');
+    try {
+      swipeBtn.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore synthetic test events
+    }
   });
 
   swipeBtn.addEventListener('pointermove', (e) => {
     if (!dragging) return;
-    const dy = Math.min(0, Math.max(-110, e.clientY - startY));
+    const dy = Math.min(0, Math.max(-56, e.clientY - startY));
     swipeBtn.style.transform = `translateY(${dy}px)`;
   });
 
@@ -1675,7 +1687,8 @@ export function setupCallTouchControls(): void {
     dragging = false;
     const dy = e.clientY - startY;
     swipeBtn.style.transform = '';
-    if (dy < -65) {
+    swipeBtn.classList.remove('sy-dragging');
+    if (dy < -32) {
       suppressNextAcceptClick = true;
       setTimeout(() => {
         suppressNextAcceptClick = false;
@@ -1687,6 +1700,7 @@ export function setupCallTouchControls(): void {
   swipeBtn.addEventListener('pointercancel', () => {
     dragging = false;
     swipeBtn.style.transform = '';
+    swipeBtn.classList.remove('sy-dragging');
   });
 
   swipeBtn.addEventListener('click', () => {

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { z } from 'zod';
 import { isAdminConfigured } from './shared/firebaseAdmin.ts';
 import {
@@ -29,7 +30,9 @@ export default async function handler(req: Request): Promise<Response> {
     const ip = getClientIp(req);
 
     if (body.phase === 'precheck') {
-      await enforceRateLimit(`login_pre_${ip}_${body.identifier || 'anon'}`, 12, 10 * 60 * 1000);
+      const normalizedId = (body.identifier || 'anon').trim().toLowerCase();
+      const idHash = crypto.createHash('sha256').update(normalizedId).digest('hex').slice(0, 24);
+      await enforceRateLimit(`login_pre_${ip}_${idHash}`, 12, 10 * 60 * 1000);
       return jsonResponse(200, { ok: true });
     }
 

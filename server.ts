@@ -3,29 +3,39 @@ import express, { type Request as ExpressRequest, type Response as ExpressRespon
 import fs from 'node:fs';
 import path from 'node:path';
 import adminActionHandler from './netlify/functions/admin-action.ts';
+import appConfigHandler from './netlify/functions/app-config.ts';
+import authAccountHandler from './netlify/functions/auth-account.ts';
 import authEmailOtpHandler from './netlify/functions/auth-email-otp.ts';
 import authLoginCheckHandler from './netlify/functions/auth-login-check.ts';
+import deleteAccountHandler from './netlify/functions/delete-account.ts';
 import firebaseConfigHandler from './netlify/functions/firebase-config.ts';
 import healthHandler from './netlify/functions/health.ts';
 import mediaSignHandler from './netlify/functions/media-sign.ts';
 import moderateMediaHandler from './netlify/functions/moderate-media.ts';
 import notificationsHandler from './netlify/functions/notifications.ts';
+import publicContentHandler from './netlify/functions/public-content.ts';
 import reportsHandler from './netlify/functions/reports.ts';
 import security2faHandler from './netlify/functions/security-2fa.ts';
 import securityAccountsHandler from './netlify/functions/security-accounts.ts';
 import securityChatlockHandler from './netlify/functions/security-chatlock.ts';
 import securitySessionHandler from './netlify/functions/security-session.ts';
+import sharePreviewHandler from './netlify/functions/share-preview.ts';
 
 type WebFn = (req: Request) => Promise<Response>;
 
 const FUNCTION_MAP: Record<string, WebFn> = {
   health: healthHandler,
+  'app-config': appConfigHandler,
   'firebase-config': firebaseConfigHandler,
   'media-sign': mediaSignHandler,
   'moderate-media': moderateMediaHandler,
+  'public-content': publicContentHandler,
+  'share-preview': sharePreviewHandler,
   notifications: notificationsHandler,
+  'auth-account': authAccountHandler,
   'auth-login-check': authLoginCheckHandler,
   'auth-email-otp': authEmailOtpHandler,
+  'delete-account': deleteAccountHandler,
   'security-chatlock': securityChatlockHandler,
   'security-2fa': security2faHandler,
   'security-accounts': securityAccountsHandler,

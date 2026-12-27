@@ -1,13 +1,12 @@
 import {
-  EmailAuthProvider,
-  reauthenticateWithCredential,
   sendPasswordResetEmail,
+  signInWithCustomToken,
   signOut,
-  updatePassword,
 } from 'firebase/auth';
 import { get, ref, remove, set, update } from 'firebase/database';
 import { collection, getDocs, limit, orderBy, query, where } from 'firebase/firestore';
 import { appState } from '../app/state';
+import { changeCurrentUserPassword, verifyCurrentUserPassword } from '../auth/auth';
 import { closeBottomSheet, openBottomSheet } from '../components/bottomSheet';
 import { openConfirmSheet } from '../components/confirmModal';
 import { showToast } from '../components/toast';
@@ -386,7 +385,13 @@ export async function registerActiveSession(): Promise<void> {
         browser: device.browser,
       }),
     });
-  } catch {
+  } catch (err) {
+    const msg = err instanceof Error ? err.message.toLowerCase() : '';
+    if (msg.includes('signed out remotely') || msg.includes('session_revoked')) {
+      showToast('This device was signed out from another session.', 'warning');
+      await signOut(auth).catch(() => undefined);
+      return;
+    }
     // Graceful no-op when backend admin keys are not yet configured locally
   }
 }
@@ -759,22 +764,21 @@ export async function submitPasswordChallenge(): Promise<void> {
   const password = input?.value ?? '';
   const user = auth.currentUser;
   setPasswordInlineError('challenge-password-error', null);
-  if (!user || !user.email || !password) {
+  if (!user || !password) {
     setPasswordInlineError('challenge-password-error', 'Please enter your account password.');
     return;
   }
 
   await runLockedAction('security:challenge', async () => {
-    try {
-      const cred = EmailAuthProvider.credential(user.email!, password);
-      await reauthenticateWithCredential(user, cred);
-      closeBottomSheet('sheet-challenge-password');
-      if (input) input.value = '';
-      chatLockGateVerified = true;
-      openChatLockSetup(true);
-    } catch {
-      setPasswordInlineError('challenge-password-error', 'Account password is incorrect. Please try again.');
+    const check = await verifyCurrentUserPassword(password);
+    if (!check.ok) {
+      setPasswordInlineError('challenge-password-error', check.error || 'Account password is incorrect. Please try again.');
+      return;
     }
+    closeBottomSheet('sheet-challenge-password');
+    if (input) input.value = '';
+    chatLockGateVerified = true;
+    openChatLockSetup(true);
   });
 }
 
@@ -810,23 +814,22 @@ export async function verifyChatLockAccountGate(): Promise<void> {
     return;
   }
   const user = auth.currentUser;
-  if (!user || !user.email) {
+  if (!user) {
     setPasswordInlineError('chatlock-gate-error', 'Please sign in again to continue.');
     return;
   }
 
   await runLockedAction('security:chatlock-gate', async () => {
-    try {
-      await reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email!, password));
-      await user.getIdToken(true).catch(() => undefined);
-      chatLockGateVerified = true;
-      if (input) input.value = '';
-      setPasswordInlineError('chatlock-gate-error', null);
-      await refreshChatLockStatus();
-      syncChatLockView(chatLockEnabledCache ? 'on' : 'off');
-    } catch {
-      setPasswordInlineError('chatlock-gate-error', 'Account password is incorrect. Please try again.');
+    const check = await verifyCurrentUserPassword(password);
+    if (!check.ok) {
+      setPasswordInlineError('chatlock-gate-error', check.error || 'Account password is incorrect. Please try again.');
+      return;
     }
+    chatLockGateVerified = true;
+    if (input) input.value = '';
+    setPasswordInlineError('chatlock-gate-error', null);
+    await refreshChatLockStatus();
+    syncChatLockView(chatLockEnabledCache ? 'on' : 'off');
   });
 }
 
@@ -1026,19 +1029,17 @@ export async function updatePasswordAction(): Promise<void> {
   }
 
   const user = auth.currentUser;
-  if (!user || !user.email) return;
+  if (!user) return;
 
   await runLockedAction('security:password', async () => {
-    try {
-      const cred = EmailAuthProvider.credential(user.email!, cur);
-      await reauthenticateWithCredential(user, cred);
-      await updatePassword(user, next);
-      setPasswordInlineError('ps-pass-error', null);
-      closeBottomSheet('sheet-privacy-security');
-      showToast('Account password updated!', 'success');
-    } catch {
-      setPasswordInlineError('ps-pass-error', 'Current password is incorrect. Please try again.');
+    const res = await changeCurrentUserPassword(cur, next);
+    if (!res.ok) {
+      setPasswordInlineError('ps-pass-error', res.error || 'Current password is incorrect. Please try again.');
+      return;
     }
+    setPasswordInlineError('ps-pass-error', null);
+    closeBottomSheet('sheet-privacy-security');
+    showToast('Account password updated!', 'success');
   });
 }
 
@@ -1209,22 +1210,21 @@ export async function verify2FAAccountGate(): Promise<void> {
     return;
   }
   const user = auth.currentUser;
-  if (!user || !user.email) {
+  if (!user) {
     setPasswordInlineError('twofa-gate-error', 'Please sign in again to manage 2FA.');
     return;
   }
 
   await runLockedAction('security:2fa-gate', async () => {
-    try {
-      await reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email!, password));
-      await user.getIdToken(true).catch(() => undefined);
-      twoFactorGateVerified = true;
-      setPasswordInlineError('twofa-gate-error', null);
-      const active = Boolean(appState.myData?.twoFactorEnabled || appState.myData?.two_factor_pass);
-      sync2FAView(active ? 'on' : 'off', active);
-    } catch {
-      setPasswordInlineError('twofa-gate-error', 'Current password is incorrect. Please try again.');
+    const check = await verifyCurrentUserPassword(password);
+    if (!check.ok) {
+      setPasswordInlineError('twofa-gate-error', check.error || 'Current password is incorrect. Please try again.');
+      return;
     }
+    twoFactorGateVerified = true;
+    setPasswordInlineError('twofa-gate-error', null);
+    const active = Boolean(appState.myData?.twoFactorEnabled || appState.myData?.two_factor_pass);
+    sync2FAView(active ? 'on' : 'off', active);
   });
 }
 
@@ -1249,7 +1249,7 @@ export async function save2FASettings(): Promise<void> {
   }
 
   const user = auth.currentUser;
-  if (!user || !user.email) {
+  if (!user) {
     setPasswordInlineError('setup-2fa-error', 'Please sign in again to update 2FA.');
     return;
   }
@@ -1271,14 +1271,12 @@ export async function save2FASettings(): Promise<void> {
 
   await runLockedAction('security:2fa-save', async () => {
     if (!twoFactorGateVerified) {
-      try {
-        await reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email!, curPass));
-        await user.getIdToken(true).catch(() => undefined);
-        twoFactorGateVerified = true;
-      } catch {
-        setPasswordInlineError('setup-2fa-error', 'Current password is incorrect.');
+      const check = await verifyCurrentUserPassword(curPass);
+      if (!check.ok) {
+        setPasswordInlineError('setup-2fa-error', check.error || 'Current password is incorrect.');
         return;
       }
+      twoFactorGateVerified = true;
     }
     try {
       await apiFetch('/api/security-2fa', {
@@ -1939,9 +1937,8 @@ export async function removeVerifiedAccountEmail(): Promise<boolean> {
       showToast(data.error || 'Could not remove email.', 'error');
       return false;
     }
-    const phoneDigits = (appState.myData?.phone || '').replace(/\D/g, '');
     if (appState.myData) {
-      if (phoneDigits) appState.myData.email = `user_${phoneDigits}@nexagen.com`;
+      appState.myData.email = '';
       appState.myData.emailVerified = false;
       appState.myData.verifiedEmail = '';
     }
@@ -1988,7 +1985,7 @@ export async function confirmResetPasscodeWithAccountPassword(): Promise<void> {
     return;
   }
   const user = auth.currentUser;
-  if (!user || !user.email) {
+  if (!user) {
     setPasswordInlineError('reset-passcode-error', 'Please sign in again to reset.');
     return;
   }
@@ -1997,11 +1994,9 @@ export async function confirmResetPasscodeWithAccountPassword(): Promise<void> {
   const uid = user.uid;
 
   await runLockedAction(`security:reset:${target}`, async () => {
-    try {
-      await reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email!, accountPass));
-      await user.getIdToken(true);
-    } catch {
-      setPasswordInlineError('reset-passcode-error', 'Incorrect account password. Please try again.');
+    const check = await verifyCurrentUserPassword(accountPass);
+    if (!check.ok) {
+      setPasswordInlineError('reset-passcode-error', check.error || 'Incorrect account password. Please try again.');
       return;
     }
 
@@ -2359,13 +2354,16 @@ export async function revokeOtherSessions(): Promise<void> {
   if (!confirmed || !requireOnline()) return;
 
   try {
-    await apiFetch('/api/security-session', {
+    const res = await apiFetch<{ ok?: boolean; customToken?: string }>('/api/security-session', {
       method: 'POST',
       body: JSON.stringify({
         action: 'revokeOthers',
         sessionId: getOrCreateSessionId(),
       }),
     });
+    if (res?.customToken) {
+      await signInWithCustomToken(auth, res.customToken).catch(() => undefined);
+    }
     showToast('All other sessions revoked!', 'success');
     await loadActiveSessions();
   } catch (err) {

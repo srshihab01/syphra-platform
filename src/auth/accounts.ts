@@ -13,7 +13,7 @@ import {
   getVerifiedBadgeMarkup,
   sanitizeUrl,
 } from '../utils/sanitize';
-import { resolveLoginEmailFromIdentifier } from './auth';
+import { resolveLoginEmailFromIdentifier, signInWithServerAccount } from './auth';
 
 const linkedSessionUids = new Set<string>();
 
@@ -492,26 +492,56 @@ export async function submitAddOrSwitchAccount(): Promise<void> {
   showToast('Switching account...', 'loading', { durationMs: 12_000 });
 
   try {
-    let authEmail = matchedSaved?.loginEmail || '';
-    if (!authEmail) {
-      const resolved = await resolveLoginEmailFromIdentifier(identifier);
-      if (!resolved.ok) {
-        showErr(resolved.error);
-        showToast(resolved.error, 'error');
-        return;
-      }
-      authEmail = resolved.loginEmail;
-    }
-
     if (appState.myData) registerCurrentAccountInSwitcher(appState.myData);
-    await signOut(auth).catch(() => undefined);
-    const cred = await signInWithEmailAndPassword(auth, authEmail, password);
-    if (cred.user) {
-      linkedSessionUids.delete(cred.user.uid);
+
+    const serverLogin = await signInWithServerAccount(identifier, password);
+    if (serverLogin.status === 'ok') {
+      linkedSessionUids.delete(serverLogin.user.uid);
       appState.listeners.clearAll();
       closeAccountsSubPage();
       showToast('Account switched!', 'success');
+      return;
     }
+    if (serverLogin.status === 'error') {
+      showErr(serverLogin.message);
+      showToast(serverLogin.message, 'error');
+      return;
+    }
+
+    let candidates: string[] = [];
+    if (matchedSaved?.loginEmail) candidates.push(matchedSaved.loginEmail);
+    const resolved = await resolveLoginEmailFromIdentifier(identifier);
+    if (resolved.ok) {
+      for (const e of [resolved.loginEmail, ...(resolved.fallbackEmails || [])]) {
+        if (e && !candidates.includes(e)) candidates.push(e);
+      }
+    } else if (candidates.length === 0) {
+      showErr(resolved.error);
+      showToast(resolved.error, 'error');
+      return;
+    }
+
+    await signOut(auth).catch(() => undefined);
+    let lastErr: unknown = null;
+    for (const authEmail of candidates) {
+      try {
+        const cred = await signInWithEmailAndPassword(auth, authEmail, password);
+        if (cred.user) {
+          linkedSessionUids.delete(cred.user.uid);
+          appState.listeners.clearAll();
+          closeAccountsSubPage();
+          showToast('Account switched!', 'success');
+          return;
+        }
+      } catch (err) {
+        lastErr = err;
+        const code = (err as { code?: string })?.code || '';
+        if (code !== 'auth/user-not-found' && code !== 'auth/invalid-credential') {
+          break;
+        }
+      }
+    }
+    throw lastErr || new Error('Unable to sign in to that account.');
   } catch (err) {
     const code = (err as { code?: string })?.code || '';
     const msg =

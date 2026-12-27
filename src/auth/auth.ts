@@ -1,4 +1,12 @@
-import { createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, type User } from 'firebase/auth';
+import {
+  EmailAuthProvider,
+  reauthenticateWithCredential,
+  signInWithCustomToken,
+  signInWithEmailAndPassword,
+  signOut,
+  updatePassword,
+  type User,
+} from 'firebase/auth';
 import { get, onDisconnect, onValue, ref, set, update } from 'firebase/database';
 import { appState, BRAND_FALLBACK_ICON, DEFAULT_BROADCAST_CONFIG } from '../app/state';
 import { closeBottomSheet, openBottomSheet } from '../components/bottomSheet';
@@ -204,7 +212,7 @@ export function showAuthScreen(): void {
   document.getElementById('screen-auth')?.classList.remove('hidden');
 }
 
-export function toggleAuthMode(): void {
+export function setAuthMode(isSignUp: boolean): void {
   const title = document.getElementById('auth-title');
   const subtitle = document.getElementById('auth-subtitle');
   const btn = document.getElementById('auth-btn');
@@ -219,7 +227,7 @@ export function toggleAuthMode(): void {
   document.getElementById('auth-error-signup')?.classList.add('hidden');
   document.getElementById('auth-phone-row')?.classList.remove('border-red-500');
 
-  appState.isSignUpMode = !appState.isSignUpMode;
+  appState.isSignUpMode = isSignUp;
 
   if (appState.isSignUpMode) {
     if (title) title.textContent = 'Create Account';
@@ -250,6 +258,10 @@ export function toggleAuthMode(): void {
   }
 }
 
+export function toggleAuthMode(): void {
+  setAuthMode(!appState.isSignUpMode);
+}
+
 export function normalizeLoginPhoneCandidates(raw: string): string[] {
   const normalized = raw.replace(/[\s\-()]/g, '');
   if (!/^\+?[0-9]{7,15}$/.test(normalized)) return [];
@@ -277,42 +289,181 @@ export function normalizeLoginPhoneCandidates(raw: string): string[] {
   return candidates;
 }
 
+async function resolveLoginViaServer(
+  identifier: string,
+): Promise<{ reached: true; found: boolean; loginEmail?: string } | { reached: false }> {
+  const payload = JSON.stringify({ action: 'resolve_login', identifier, email: identifier.includes('@') ? identifier.toLowerCase() : undefined });
+  for (const url of ['/.netlify/functions/auth-email-otp', '/api/auth-email-otp']) {
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: payload,
+      });
+      if (!res.ok) continue;
+      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; found?: boolean; loginEmail?: string };
+      if (data && data.ok === true) {
+        return {
+          reached: true,
+          found: Boolean(data.found && data.loginEmail),
+          loginEmail: data.loginEmail ? data.loginEmail.toLowerCase() : undefined,
+        };
+      }
+    } catch {
+      // try next endpoint or fall back below
+    }
+  }
+  return { reached: false };
+}
+
+async function postAuthAccount(
+  payload: Record<string, unknown>,
+  bearerToken?: string,
+): Promise<{ reached: true; status: number; data: Record<string, unknown> } | { reached: false }> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (bearerToken) headers.Authorization = `Bearer ${bearerToken}`;
+  const body = JSON.stringify(payload);
+
+  for (const url of ['/api/auth-account', '/.netlify/functions/auth-account']) {
+    try {
+      const res = await fetch(url, { method: 'POST', headers, body });
+      const contentType = res.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) continue;
+      const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      if (data.code === 'ADMIN_NOT_CONFIGURED' || res.status === 404 && !data.code && !data.ok) {
+        return { reached: false };
+      }
+      return { reached: true, status: res.status, data };
+    } catch {
+      // try alternate mount path
+    }
+  }
+  return { reached: false };
+}
+
+export async function signInWithServerAccount(
+  identifier: string,
+  password: string,
+): Promise<
+  | { status: 'ok'; user: User }
+  | { status: 'error'; code: string; message: string }
+  | { status: 'unavailable' }
+> {
+  const res = await postAuthAccount({ action: 'login', identifier, password });
+  if (!res.reached) return { status: 'unavailable' };
+  if (res.status >= 200 && res.status < 300 && res.data.ok === true && typeof res.data.customToken === 'string') {
+    const cred = await signInWithCustomToken(auth, res.data.customToken);
+    return { status: 'ok', user: cred.user };
+  }
+  const code = typeof res.data.code === 'string' ? res.data.code : 'LOGIN_FAILED';
+  const message =
+    typeof res.data.error === 'string' && res.data.error.trim()
+      ? res.data.error
+      : 'Unable to sign in right now. Please try again.';
+  return { status: 'error', code, message };
+}
+
+export async function verifyCurrentUserPassword(password: string): Promise<{ ok: boolean; error?: string }> {
+  const user = auth.currentUser;
+  if (!user) return { ok: false, error: 'Please sign in again to continue.' };
+  if (!password) return { ok: false, error: 'Please enter your account password.' };
+
+  const token = await user.getIdToken().catch(() => '');
+  if (token) {
+    const res = await postAuthAccount({ action: 'verify_password', password }, token);
+    if (res.reached) {
+      if (res.status >= 200 && res.status < 300 && res.data.ok === true) {
+        await user.getIdToken(true).catch(() => undefined);
+        return { ok: true };
+      }
+      return {
+        ok: false,
+        error: typeof res.data.error === 'string' ? res.data.error : 'Account password is incorrect. Please try again.',
+      };
+    }
+  }
+
+  // Fallback for legacy email-linked accounts only when server endpoint is unavailable
+  if (user.email) {
+    try {
+      await reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email, password));
+      await user.getIdToken(true).catch(() => undefined);
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Account password is incorrect. Please try again.' };
+    }
+  }
+  return { ok: false, error: 'Server authentication is unavailable right now. Please try again.' };
+}
+
+export async function changeCurrentUserPassword(
+  currentPassword: string,
+  newPassword: string,
+): Promise<{ ok: boolean; error?: string }> {
+  const user = auth.currentUser;
+  if (!user) return { ok: false, error: 'Please sign in again to continue.' };
+
+  const token = await user.getIdToken().catch(() => '');
+  if (token) {
+    const res = await postAuthAccount({ action: 'change_password', currentPassword, newPassword }, token);
+    if (res.reached) {
+      if (res.status >= 200 && res.status < 300 && res.data.ok === true) {
+        if (typeof res.data.customToken === 'string') {
+          await signInWithCustomToken(auth, res.data.customToken).catch(() => undefined);
+        }
+        return { ok: true };
+      }
+      return {
+        ok: false,
+        error: typeof res.data.error === 'string' ? res.data.error : 'Current password is incorrect. Please try again.',
+      };
+    }
+  }
+
+  if (user.email) {
+    try {
+      await reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email, currentPassword));
+      await updatePassword(user, newPassword);
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Current password is incorrect. Please try again.' };
+    }
+  }
+  return { ok: false, error: 'Server authentication is unavailable right now. Please try again.' };
+}
+
 export async function resolveLoginEmailFromIdentifier(
   rawIdentifier: string,
-): Promise<{ ok: true; loginEmail: string } | { ok: false; error: string }> {
+): Promise<{ ok: true; loginEmail: string; fallbackEmails?: string[] } | { ok: false; error: string }> {
   const identifier = (rawIdentifier || '').trim();
   if (!identifier) {
     return { ok: false, error: 'Please enter email address, phone number, or username.' };
   }
+
+  const serverResolved = await resolveLoginViaServer(identifier);
+  if (serverResolved.reached && serverResolved.found && serverResolved.loginEmail) {
+    return { ok: true, loginEmail: serverResolved.loginEmail };
+  }
+
   if (identifier.includes('@') && !identifier.startsWith('@')) {
-    const cleanEmail = identifier.toLowerCase();
-    try {
-      const res = await fetch('/.netlify/functions/auth-email-otp', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'resolve_login', email: cleanEmail }),
-      });
-      if (res.ok) {
-        const data = (await res.json().catch(() => ({}))) as { loginEmail?: string; found?: boolean };
-        if (data.found && data.loginEmail) {
-          return { ok: true, loginEmail: data.loginEmail.toLowerCase() };
-        }
-      }
-    } catch {
-      // fallback to direct email sign-in below
-    }
-    return { ok: true, loginEmail: cleanEmail };
+    return { ok: true, loginEmail: identifier.toLowerCase() };
   }
 
   const normalizedRaw = identifier.replace(/[\s\-()]/g, '');
   const isPhone = /^\+?[0-9]{7,15}$/.test(normalizedRaw);
   if (isPhone) {
+    if (serverResolved.reached && !serverResolved.found) {
+      return {
+        ok: false,
+        error: 'Phone number not registered. Include country code (e.g. +8801... or +1...).',
+      };
+    }
     const candidates = normalizeLoginPhoneCandidates(normalizedRaw);
     const primaryPhone = candidates[0] || `+${normalizedRaw.replace(/^\+/, '')}`;
     let sawPermissionDenied = false;
 
     for (const formattedPhone of candidates) {
-      const defaultPhoneEmail = `user_${formattedPhone.replace('+', '')}@nexagen.com`;
+      const legacyPhoneEmail = `user_${formattedPhone.replace('+', '')}@nexagen.com`;
       try {
         const phoneSnap = await get(ref(rtdb, `phone_index/${formattedPhone}`));
         if (phoneSnap.exists()) {
@@ -320,13 +471,33 @@ export async function resolveLoginEmailFromIdentifier(
           try {
             const userSnap = await get(ref(rtdb, `users/${uid}`));
             const userObj = userSnap.val() as UserProfile | null;
-            const resolvedEmail =
-              userObj?.email && userObj.email.includes('@')
-                ? userObj.email.toLowerCase()
-                : defaultPhoneEmail;
-            return { ok: true, loginEmail: resolvedEmail };
+            const verifiedEmail =
+              userObj?.emailVerified === true && userObj?.verifiedEmail && userObj.verifiedEmail.includes('@')
+                ? userObj.verifiedEmail.trim().toLowerCase()
+                : '';
+            const unverifiedDbEmail =
+              userObj?.email && userObj.email.includes('@') ? userObj.email.trim().toLowerCase() : '';
+
+            // Always prefer verified Gmail first; otherwise prefer legacy phone Auth email BEFORE any unverified DB email
+            const ordered: string[] = [];
+            const push = (e: string) => {
+              if (e && !ordered.includes(e)) ordered.push(e);
+            };
+            if (verifiedEmail) {
+              push(verifiedEmail);
+              push(legacyPhoneEmail);
+              push(unverifiedDbEmail);
+            } else {
+              push(legacyPhoneEmail);
+              push(unverifiedDbEmail);
+            }
+            return {
+              ok: true,
+              loginEmail: ordered[0],
+              fallbackEmails: ordered.slice(1),
+            };
           } catch {
-            return { ok: true, loginEmail: defaultPhoneEmail };
+            return { ok: true, loginEmail: legacyPhoneEmail };
           }
         }
       } catch {
@@ -347,6 +518,9 @@ export async function resolveLoginEmailFromIdentifier(
   if (!cleanUsername) {
     return { ok: false, error: 'Please enter a valid username.' };
   }
+  if (serverResolved.reached && !serverResolved.found) {
+    return { ok: false, error: 'Username is not registered on the system.' };
+  }
   try {
     const usernameSnap = await get(ref(rtdb, `username_index/${cleanUsername}`));
     if (!usernameSnap.exists()) {
@@ -355,12 +529,29 @@ export async function resolveLoginEmailFromIdentifier(
     const uid = String(usernameSnap.val());
     const userSnap = await get(ref(rtdb, `users/${uid}`));
     const userObj = userSnap.val() as UserProfile | null;
-    if (userObj?.email && userObj.email.includes('@')) {
-      return { ok: true, loginEmail: userObj.email.toLowerCase() };
-    }
     const digits = (userObj?.phone || '').replace(/\D/g, '');
-    if (digits) {
-      return { ok: true, loginEmail: `user_${digits}@nexagen.com` };
+    const legacyPhoneEmail = digits ? `user_${digits}@nexagen.com` : '';
+    const verifiedEmail =
+      userObj?.emailVerified === true && userObj?.verifiedEmail && userObj.verifiedEmail.includes('@')
+        ? userObj.verifiedEmail.trim().toLowerCase()
+        : '';
+    const unverifiedDbEmail =
+      userObj?.email && userObj.email.includes('@') ? userObj.email.trim().toLowerCase() : '';
+
+    const ordered: string[] = [];
+    const push = (e: string) => {
+      if (e && !ordered.includes(e)) ordered.push(e);
+    };
+    if (verifiedEmail) {
+      push(verifiedEmail);
+      push(legacyPhoneEmail);
+      push(unverifiedDbEmail);
+    } else {
+      push(legacyPhoneEmail);
+      push(unverifiedDbEmail);
+    }
+    if (ordered.length > 0) {
+      return { ok: true, loginEmail: ordered[0], fallbackEmails: ordered.slice(1) };
     }
     return { ok: false, error: 'Account login email is not configured.' };
   } catch {
@@ -436,76 +627,43 @@ export async function handleAuthAction(): Promise<void> {
       }
 
       appState.isSigningUp = true;
-      let phoneAlreadyExists = false;
-      try {
-        const phoneSnap = await get(ref(rtdb, `phone_index/${fullPhone}`));
-        phoneAlreadyExists = phoneSnap.exists();
-      } catch (err) {
-        const msg = String((err as { code?: string; message?: string })?.code || (err as Error)?.message || '').toLowerCase();
-        // Under database.rules.json, reading an existing phone_index entry unauthenticated returns PERMISSION_DENIED
-        if (msg.includes('permission_denied') || msg.includes('permission-denied')) {
-          phoneAlreadyExists = true;
-        }
-      }
-      if (phoneAlreadyExists) {
-        phoneRow?.classList.add('border-red-500');
-        if (signupErr) {
-          signupErr.textContent = 'This phone number is already registered.';
-          signupErr.classList.remove('hidden');
-        }
-        appState.isSigningUp = false;
-        return;
-      }
 
-      const authEmail = `user_${fullPhone.replace('+', '')}@nexagen.com`;
-      let userCred;
-      try {
-        userCred = await createUserWithEmailAndPassword(auth, authEmail, pass);
-      } catch (err) {
-        const code = String((err as { code?: string })?.code || '');
-        if (code === 'auth/email-already-in-use') {
-          phoneRow?.classList.add('border-red-500');
-          if (signupErr) {
-            signupErr.textContent = 'This phone number is already registered.';
-            signupErr.classList.remove('hidden');
-          }
-        } else if (signupErr) {
-          signupErr.textContent = formatFriendlyError(err, 'Unable to create account. Please try again.');
-          signupErr.classList.remove('hidden');
-        }
-        appState.isSigningUp = false;
-        return;
-      }
-      const user = userCred.user;
-      const username = `user_${user.uid.slice(0, 6)}`;
-
-      const profile: UserProfile = {
-        uid: user.uid,
+      // Primary path: zero-email server signup using Firebase Admin SDK + Custom Token
+      const signupRes = await postAuthAccount({
+        action: 'signup',
         name: `${fname} ${lname}`,
-        username,
         phone: fullPhone,
-        email: '',
-        bio: '',
-        pfp: buildAvatarFallback(`${fname} ${lname}`),
-        joined: Date.now(),
-        usernameChangedAt: 0,
-        phoneChangedAt: 0,
-        emailChangedAt: 0,
-        isVerified: false,
-        lastProcessedSuspension: 0,
-        warning: null,
-      };
+        password: pass,
+      });
 
-      const updates: Record<string, unknown> = {
-        [`users/${user.uid}`]: profile,
-        [`phone_index/${fullPhone}`]: user.uid,
-        [`username_index/${username}`]: user.uid,
-      };
-      await update(ref(rtdb), updates);
+      if (signupRes.reached) {
+        if (signupRes.status >= 200 && signupRes.status < 300 && signupRes.data.ok === true && typeof signupRes.data.customToken === 'string') {
+          if (signupRes.data.profile) {
+            appState.myData = signupRes.data.profile as UserProfile;
+          }
+          const userCred = await signInWithCustomToken(auth, signupRes.data.customToken);
+          appState.isSigningUp = false;
+          await checkUser(userCred.user);
+          return;
+        }
+        const errCode = String(signupRes.data.code || '');
+        const errMsg = String(signupRes.data.error || 'Unable to create account. Please try again.');
+        if (errCode === 'PHONE_TAKEN') {
+          phoneRow?.classList.add('border-red-500');
+        }
+        if (signupErr) {
+          signupErr.textContent = errMsg;
+          signupErr.classList.remove('hidden');
+        }
+        appState.isSigningUp = false;
+        return;
+      }
 
-      appState.myData = profile;
       appState.isSigningUp = false;
-      await checkUser(user);
+      if (signupErr) {
+        signupErr.textContent = 'Account server is not available right now. Please try again shortly.';
+        signupErr.classList.remove('hidden');
+      }
       return;
     }
 
@@ -524,21 +682,11 @@ export async function handleAuthAction(): Promise<void> {
       return;
     }
 
-    const resolved = await resolveLoginEmailFromIdentifier(identifier);
-    if (!resolved.ok) {
-      if (emailErr) {
-        emailErr.textContent = resolved.error;
-        emailErr.classList.remove('hidden');
-      }
-      return;
-    }
-    const loginEmail = resolved.loginEmail;
-
     // Optional server-side rate-limit pre-check
     try {
       await apiFetch('/api/auth-login-check', {
         method: 'POST',
-        body: JSON.stringify({ phase: 'precheck', identifier: loginEmail }),
+        body: JSON.stringify({ phase: 'precheck', identifier }),
       });
     } catch (preErr) {
       if (preErr instanceof Error && preErr.message.toLowerCase().includes('too many')) {
@@ -547,25 +695,70 @@ export async function handleAuthAction(): Promise<void> {
       }
     }
 
-    try {
-      const result = await signInWithEmailAndPassword(auth, loginEmail, pass);
-      await checkUser(result.user);
-    } catch (err) {
+    // Primary path: authoritative server Custom Token login (zero fake emails + auto-migrates legacy accounts!)
+    const serverLogin = await signInWithServerAccount(identifier, pass);
+    if (serverLogin.status === 'ok') {
+      await checkUser(serverLogin.user);
+      return;
+    }
+    if (serverLogin.status === 'error') {
       void apiFetch('/api/auth-login-check', {
         method: 'POST',
-        body: JSON.stringify({ phase: 'failed', identifier: loginEmail }),
+        body: JSON.stringify({ phase: 'failed', identifier }),
       }).catch(() => undefined);
 
-      const code = (err as { code?: string })?.code;
-      if (code === 'auth/wrong-password' || code === 'auth/invalid-credential') {
+      if (serverLogin.code === 'INVALID_PASSWORD') {
         if (passErr) {
-          passErr.textContent = 'Password is incorrect. Please try again.';
+          passErr.textContent = serverLogin.message;
           passErr.classList.remove('hidden');
         }
       } else if (emailErr) {
-        emailErr.textContent = formatFriendlyError(err, 'Server problem. Please try again later.');
+        emailErr.textContent = serverLogin.message;
         emailErr.classList.remove('hidden');
       }
+      return;
+    }
+
+    // Fallback path (only when server endpoint is unreachable): smart ordered email retry
+    const resolved = await resolveLoginEmailFromIdentifier(identifier);
+    if (!resolved.ok) {
+      if (emailErr) {
+        emailErr.textContent = resolved.error;
+        emailErr.classList.remove('hidden');
+      }
+      return;
+    }
+    const candidates = [resolved.loginEmail, ...(resolved.fallbackEmails || [])];
+    let lastErr: unknown = null;
+
+    for (const loginEmail of candidates) {
+      try {
+        const result = await signInWithEmailAndPassword(auth, loginEmail, pass);
+        await checkUser(result.user);
+        return;
+      } catch (err) {
+        lastErr = err;
+        const code = (err as { code?: string })?.code;
+        if (code !== 'auth/user-not-found' && code !== 'auth/invalid-credential') {
+          break;
+        }
+      }
+    }
+
+    void apiFetch('/api/auth-login-check', {
+      method: 'POST',
+      body: JSON.stringify({ phase: 'failed', identifier }),
+    }).catch(() => undefined);
+
+    const code = (lastErr as { code?: string })?.code;
+    if (code === 'auth/wrong-password' || code === 'auth/invalid-credential') {
+      if (passErr) {
+        passErr.textContent = 'Password is incorrect. Please try again.';
+        passErr.classList.remove('hidden');
+      }
+    } else if (emailErr) {
+      emailErr.textContent = formatFriendlyError(lastErr, 'Server problem. Please try again later.');
+      emailErr.classList.remove('hidden');
     }
     } finally {
       appState.isSigningUp = false;
@@ -621,7 +814,22 @@ function hideLoadingScreen(): void {
   if (loading) loading.classList.add('hidden');
 }
 
+let activeCheckUser: { uid: string; promise: Promise<void> } | null = null;
+
 export async function checkUser(user: User): Promise<void> {
+  if (activeCheckUser && activeCheckUser.uid === user.uid) {
+    return activeCheckUser.promise;
+  }
+  const run = runCheckUser(user).finally(() => {
+    if (activeCheckUser?.uid === user.uid) {
+      activeCheckUser = null;
+    }
+  });
+  activeCheckUser = { uid: user.uid, promise: run };
+  return run;
+}
+
+async function runCheckUser(user: User): Promise<void> {
   try {
     const idTokenResult = await user.getIdTokenResult().catch(() => null);
     const isAdminAccount = idTokenResult?.claims?.admin === true;
@@ -743,10 +951,16 @@ export async function checkUser(user: User): Promise<void> {
       return;
     }
 
-    const [snap, settingsSnap] = await Promise.all([
-      withAuthTimeout(get(ref(rtdb, `users/${targetUid}`)), 2200, null),
+    let [snap, settingsSnap] = await Promise.all([
+      withAuthTimeout(get(ref(rtdb, `users/${targetUid}`)), 2800, null),
       withAuthTimeout(get(ref(rtdb, 'system_settings/feature_limits')), 2200, null),
     ]);
+
+    // Brief retry if RTDB returned empty immediately after fresh sign-in / Custom Token exchange
+    if (snap && !snap.exists() && !appState.isSigningUp) {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      snap = await withAuthTimeout(get(ref(rtdb, `users/${targetUid}`)), 2800, snap);
+    }
 
     if (settingsSnap && settingsSnap.exists()) {
       appState.featureLimits = settingsSnap.val() as FeatureLimitsConfig;
@@ -945,8 +1159,7 @@ export async function checkUser(user: User): Promise<void> {
     }
 
     hideLoadingScreen();
-    appState.isSignUpMode = false;
-    toggleAuthMode();
+    setAuthMode(false);
     document.getElementById('screen-welcome')?.classList.remove('hidden');
     document.getElementById('screen-auth')?.classList.remove('hidden');
     appState.hasInitializedSucceeded = true;
