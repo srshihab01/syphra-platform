@@ -705,6 +705,16 @@ export function pauseAllFeedVideos(): void {
       // ignore
     }
   });
+  document.querySelectorAll<HTMLAudioElement>('audio').forEach((aud) => {
+    if (aud.id === 'remote-audio' || aud.closest('#modal-call-screen')) {
+      return;
+    }
+    try {
+      aud.pause();
+    } catch {
+      // ignore
+    }
+  });
   extraBackgroundPausers.forEach((fn) => {
     try {
       fn();
@@ -815,8 +825,24 @@ export function canAutoplayInContext(context: 'home' | 'reels' | 'profile'): boo
   if (typeof document === 'undefined' || document.hidden) return false;
   if (appState.currentChatWithId) return false;
 
+  if (appState.isDrawerOpen || appState.activeSubPage) return false;
   const alwaysBlockers = [
     'chat-room',
+    'syphra-drawer-backdrop',
+    'screen-notifications',
+    'screen-search',
+    'screen-security-center',
+    'screen-support',
+    'screen-report',
+    'screen-info-page',
+    'screen-account-edit',
+    'screen-settings-account',
+    'screen-settings-blocked',
+    'screen-settings-delete',
+    'screen-accounts-switcher',
+    'modal-edit-profile',
+    'modal-blue-tick',
+    'modal-comments',
     'modal-call-screen',
     'modal-story-viewer',
     'modal-story-creator',
@@ -851,6 +877,9 @@ export function canAutoplayInContext(context: 'home' | 'reels' | 'profile'): boo
       return el && !el.classList.contains('hidden');
     })
   ) {
+    return false;
+  }
+  if (document.querySelector('[data-bottom-sheet]:not(.hidden)')) {
     return false;
   }
 

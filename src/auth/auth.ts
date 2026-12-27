@@ -815,6 +815,7 @@ function hideLoadingScreen(): void {
 }
 
 let activeCheckUser: { uid: string; promise: Promise<void> } | null = null;
+const linkedSecurityAccountUids = new Set<string>();
 
 export async function checkUser(user: User): Promise<void> {
   if (activeCheckUser && activeCheckUser.uid === user.uid) {
@@ -851,10 +852,15 @@ async function runCheckUser(user: User): Promise<void> {
       void ensureBroadcastChatNode(cachedMe.uid);
       setupPresence(cachedMe.uid);
       initNotificationsListener(cachedMe.uid);
-      void apiFetch('/api/security-accounts', {
-        method: 'POST',
-        body: JSON.stringify({ action: 'link' }),
-      }).catch(() => undefined);
+      if (!linkedSecurityAccountUids.has(cachedMe.uid)) {
+        linkedSecurityAccountUids.add(cachedMe.uid);
+        void apiFetch('/api/security-accounts', {
+          method: 'POST',
+          body: JSON.stringify({ action: 'link' }),
+        }).catch(() => {
+          linkedSecurityAccountUids.delete(cachedMe.uid);
+        });
+      }
       showMain();
 
       void Promise.all([
@@ -1119,10 +1125,15 @@ async function runCheckUser(user: User): Promise<void> {
       setupPresence(profile.uid);
       initNotificationsListener(profile.uid);
       void registerActiveSession();
-      void apiFetch('/api/security-accounts', {
-        method: 'POST',
-        body: JSON.stringify({ action: 'link' }),
-      }).catch(() => undefined);
+      if (!linkedSecurityAccountUids.has(profile.uid)) {
+        linkedSecurityAccountUids.add(profile.uid);
+        void apiFetch('/api/security-accounts', {
+          method: 'POST',
+          body: JSON.stringify({ action: 'link' }),
+        }).catch(() => {
+          linkedSecurityAccountUids.delete(profile.uid);
+        });
+      }
       void apiFetch('/api/auth-login-check', {
         method: 'POST',
         body: JSON.stringify({ phase: 'success' }),

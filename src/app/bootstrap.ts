@@ -214,6 +214,7 @@ import {
   openPostOptionsSheet,
   openPostReactionPicker,
   openPostReportSheet,
+  canAutoplayInContext,
   openPostSelectorModal,
   openSharePostSheet,
   pauseAllFeedVideos,
@@ -1095,6 +1096,30 @@ export async function bootstrapSyphraApp(): Promise<void> {
     );
 
     registerBackgroundAudioPauser(pauseActiveStoryForBackground);
+
+    // 0ms global media guard: if an async play() resolves after switching tab/page/overlay, halt it instantly
+    document.addEventListener(
+      'play',
+      (ev) => {
+        const target = ev.target;
+        if (!(target instanceof HTMLVideoElement)) return;
+        if (target.id === 'local-video' || target.id === 'remote-video' || target.closest('#modal-call-screen')) return;
+        if (target.closest('#modal-story-viewer') || target.closest('#modal-story-creator') || target.closest('#modal-chat-media-fullview')) return;
+        const context: 'home' | 'reels' | 'profile' = target.classList.contains('sy-reel-video')
+          ? 'reels'
+          : target.closest('#tab-profile, #modal-user-profile')
+            ? 'profile'
+            : 'home';
+        if (!canAutoplayInContext(context)) {
+          try {
+            target.pause();
+          } catch {
+            // ignore
+          }
+        }
+      },
+      true,
+    );
 
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {

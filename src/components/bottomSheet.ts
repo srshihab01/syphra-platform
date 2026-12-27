@@ -35,6 +35,16 @@ export function openBottomSheet(id: string): void {
   modal.setAttribute('aria-hidden', 'false');
   applyTranslationsToDom(modal);
 
+  // Immediately pause feed/reel videos when any bottom sheet covers the screen
+  document.querySelectorAll<HTMLVideoElement>('video').forEach((vid) => {
+    if (vid.id === 'local-video' || vid.id === 'remote-video' || vid.closest('#modal-call-screen')) return;
+    try {
+      vid.pause();
+    } catch {
+      // ignore
+    }
+  });
+
   const panel = modal.querySelector<HTMLElement>('.sy-sheet-panel');
   if (panel) {
     requestAnimationFrame(() => {

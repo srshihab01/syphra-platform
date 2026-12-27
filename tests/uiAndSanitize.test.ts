@@ -2677,6 +2677,14 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
       expect(video?.muted).toBe(false);
 
       // Single tap pauses & shows persistent Play icon; next tap resumes & flashes Pause icon briefly
+      const prevTab = appState.currentTab;
+      const prevDrawer = appState.isDrawerOpen;
+      const prevSubPage = appState.activeSubPage;
+      const prevHiddenDesc = Object.getOwnPropertyDescriptor(document, 'hidden');
+      appState.currentTab = 'reels';
+      appState.isDrawerOpen = false;
+      appState.activeSubPage = null;
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
       vi.useFakeTimers();
       try {
         Object.defineProperty(video!, 'paused', { configurable: true, get: () => false });
@@ -2700,6 +2708,14 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
         expect(tapIndicator?.classList.contains('is-visible')).toBe(false);
       } finally {
         vi.useRealTimers();
+        if (prevHiddenDesc) {
+          Object.defineProperty(document, 'hidden', prevHiddenDesc);
+        } else {
+          delete (document as unknown as Record<string, unknown>).hidden;
+        }
+        appState.currentTab = prevTab;
+        appState.isDrawerOpen = prevDrawer;
+        appState.activeSubPage = prevSubPage;
       }
 
       // Opening Reel comments sheet keeps #pd-media-container hidden (no duplicate video player)

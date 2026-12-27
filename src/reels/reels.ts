@@ -232,23 +232,41 @@ function hydrateReelAuthorsInBackground(reels: EnrichedFeedPost[], myUid: string
 export function buildHomeReelsShelfElement(reels: EnrichedFeedPost[]): HTMLElement | null {
   if (isHomeReelsShelfHidden()) return null;
   const blockedIds = readNotInterestedIds();
-  const validReels = reels.filter(
-    (r) =>
-      (r.isReel || r.type === 'reel') &&
-      r.archived !== true &&
-      sanitizeUrl(r.url) &&
-      !blockedIds.has(r.postId),
-  );
+  const seenIds = new Set<string>();
+  const validReels = reels.filter((r) => {
+    if (!((r.isReel || r.type === 'reel') && r.archived !== true && sanitizeUrl(r.url) && !blockedIds.has(r.postId))) {
+      return false;
+    }
+    if (seenIds.has(r.postId)) return false;
+    seenIds.add(r.postId);
+    return true;
+  });
   if (validReels.length === 0) return null;
 
   ensureShelfOutsideClickBound();
+
+  // Rotate starting position each render so users always see a fresh batch of up to 7 unique reels
+  const HOME_SHELF_LIMIT = 7;
+  let shelfPool = validReels;
+  if (validReels.length > 1) {
+    let cursor = 0;
+    try {
+      const saved = Number(sessionStorage.getItem('syphra_home_reel_cursor_v1') || '0');
+      cursor = Number.isFinite(saved) && saved >= 0 ? Math.floor(saved) : 0;
+      sessionStorage.setItem('syphra_home_reel_cursor_v1', String((cursor + 1) % validReels.length));
+    } catch {
+      cursor = Math.floor(Math.random() * validReels.length);
+    }
+    const start = cursor % validReels.length;
+    shelfPool = [...validReels.slice(start), ...validReels.slice(0, start)];
+  }
 
   const shelf = document.createElement('section');
   shelf.id = 'home-reels-shelf';
   shelf.className = 'sy-home-reels-shelf py-3 border-y border-[var(--sy-border)] bg-[var(--sy-bg)] space-y-2.5';
 
-  const cardsHtml = validReels
-    .slice(0, 12)
+  const cardsHtml = shelfPool
+    .slice(0, HOME_SHELF_LIMIT)
     .map((reel) => {
       const safePoster = sanitizeUrl(reel.thumbnail) || deriveVideoThumbnailUrl(reel.url || '');
       const safeAvatar = sanitizeUrl(reel.author.pfp, buildAvatarFallback(reel.author.name));
@@ -386,14 +404,23 @@ function formatCompactReelViews(count: number): string {
 
 function tryPlayReelVideo(vid: HTMLVideoElement): void {
   if (vid.dataset.userPaused === 'true') return;
+  if (!canAutoplayInContext('reels')) {
+    vid.pause();
+    return;
+  }
   vid.muted = false;
   vid.playbackRate = reelPlaybackSpeed;
   vid.loop = !autoScrollToNextReel;
   void vid.play().catch(() => {
+    if (!canAutoplayInContext('reels')) {
+      vid.pause();
+      return;
+    }
     // Fallback to muted playback if browser blocks unmuted autoplay before gesture
     vid.muted = true;
     void vid.play().catch(() => undefined);
     const unlockSound = () => {
+      if (!canAutoplayInContext('reels')) return;
       vid.muted = false;
       vid.volume = 1;
     };
@@ -582,11 +609,19 @@ function scrollToReelIndex(index: number, instant = false): void {
     video.muted = false;
     video.playbackRate = reelPlaybackSpeed;
     video.loop = !autoScrollToNextReel;
+    if (!canAutoplayInContext('reels')) {
+      video.pause();
+      return;
+    }
     void video.play().catch(() => {
+      if (!canAutoplayInContext('reels')) {
+        video.pause();
+        return;
+      }
       video.muted = true;
       void video.play().catch(() => undefined);
       const unmuteOnce = () => {
-        if (!video.paused && video.muted && appState.currentTab === 'reels') {
+        if (!video.paused && video.muted && canAutoplayInContext('reels')) {
           video.muted = false;
           video.volume = 1;
         }
@@ -813,6 +848,7 @@ function createReelCard(reel: EnrichedFeedPost, index: number, myUid: string): H
       singleTapTimer = setTimeout(() => {
         singleTapTimer = null;
         if (video.paused) {
+          if (!canAutoplayInContext('reels')) return;
           video.dataset.userPaused = 'false';
           video.muted = false;
           void video.play().catch(() => undefined);

@@ -2813,48 +2813,48 @@ export function renderAppShellHtml(): string {
       <!-- Step 2: Animated Sending -> 6-Digit Verification OTP -->
       <div id="account-email-step-2" class="hidden space-y-4">
         <!-- Animated sending state (shown until server confirms OTP sent) -->
-        <div id="account-email-sending-state" class="py-5 text-center space-y-3">
-          <div class="relative w-16 h-16 mx-auto flex items-center justify-center">
-            <span class="absolute inset-0 rounded-full bg-blue-500/20 animate-ping"></span>
-            <span class="relative w-14 h-14 rounded-2xl bg-blue-500/15 text-blue-500 flex items-center justify-center text-2xl shadow-inner">
-              <i class="fas fa-paper-plane animate-bounce"></i>
+        <div id="account-email-sending-state" class="py-4 text-center space-y-3">
+          <div class="sy-otp-loader-wrap mx-auto">
+            <span class="sy-otp-loader-ring"></span>
+            <span class="sy-otp-loader-ring-inner"></span>
+            <span class="sy-otp-loader-core">
+              <i class="fas fa-envelope text-lg text-white"></i>
             </span>
           </div>
-          <div class="space-y-1">
-            <h3 class="font-black text-base">Sending code...</h3>
-            <p id="account-email-sending-target" class="text-[11.5px] text-[var(--sy-text-secondary)]">Preparing a 6-digit verification code for your email.</p>
+          <div class="space-y-1 px-2">
+            <h3 class="font-black text-[15px] tracking-tight">Sending verification code</h3>
+            <p id="account-email-sending-target" class="text-[11px] leading-relaxed text-[var(--sy-text-secondary)]">Preparing a 6-digit code for your email.</p>
           </div>
-          <div class="flex items-center justify-center gap-1.5 pt-1">
-            <span class="w-2 h-2 rounded-full bg-blue-500 animate-bounce [animation-delay:-0.2s]"></span>
-            <span class="w-2 h-2 rounded-full bg-blue-500 animate-bounce [animation-delay:-0.1s]"></span>
-            <span class="w-2 h-2 rounded-full bg-blue-500 animate-bounce"></span>
+          <div class="sy-otp-progress-track mx-auto">
+            <span class="sy-otp-progress-bar"></span>
           </div>
+          <p class="text-[10.5px] font-semibold text-[var(--sy-text-muted)]">This usually takes 2–5 seconds...</p>
         </div>
 
         <!-- Send error state with Retry CTA -->
         <div id="account-email-send-failed" class="hidden py-3 text-center space-y-3">
-          <div class="w-12 h-12 mx-auto rounded-2xl bg-rose-500/12 text-rose-500 flex items-center justify-center text-xl">
+          <div class="w-11 h-11 mx-auto rounded-2xl bg-rose-500/12 text-rose-500 flex items-center justify-center text-lg">
             <i class="fas fa-triangle-exclamation"></i>
           </div>
           <div class="space-y-1">
-            <h3 class="font-black text-base">Could not send code</h3>
-            <p id="account-email-send-failed-msg" class="text-[11.5px] text-rose-500 font-semibold">Unable to send verification code.</p>
+            <h3 class="font-black text-[15px]">Could not send code</h3>
+            <p id="account-email-send-failed-msg" class="text-[11px] text-rose-500 font-semibold">Unable to send verification code.</p>
           </div>
           <div class="flex gap-2 font-bold text-xs pt-1">
-            <button type="button" onclick="resendAccountEmailOtp()" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white py-3 rounded-xl">Retry</button>
-            <button type="button" onclick="backToAccountEmailStep1()" class="flex-1 bg-[var(--sy-surface-muted)] py-3 rounded-xl">Back</button>
+            <button type="button" onclick="resendAccountEmailOtp()" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white py-2.5 rounded-xl">Retry</button>
+            <button type="button" onclick="backToAccountEmailStep1()" class="flex-1 bg-[var(--sy-surface-muted)] py-2.5 rounded-xl">Back</button>
           </div>
         </div>
 
         <!-- Ready OTP input area (revealed smoothly after code is sent) -->
-        <div id="account-email-otp-area" class="hidden space-y-3.5 sy-otp-fade-in">
+        <div id="account-email-otp-area" class="hidden space-y-3 sy-otp-fade-in">
           <div class="text-center space-y-1">
-            <div class="w-12 h-12 mx-auto rounded-2xl bg-emerald-500/12 text-emerald-500 flex items-center justify-center text-xl"><i class="fas fa-envelope-circle-check"></i></div>
-            <h3 class="font-black text-base">Verify Email Code</h3>
-            <p id="account-email-step2-status" class="text-[11.5px] text-[var(--sy-text-secondary)]">Enter the 6-digit code sent to your email.</p>
+            <div class="w-11 h-11 mx-auto rounded-2xl bg-emerald-500/12 text-emerald-500 flex items-center justify-center text-lg"><i class="fas fa-envelope-circle-check"></i></div>
+            <h3 class="font-black text-[15px]">Enter Verification Code</h3>
+            <p id="account-email-step2-status" class="text-[11px] leading-relaxed text-[var(--sy-text-secondary)]">Enter the 6-digit code sent to your email.</p>
           </div>
           <input id="account-email-otp-input" type="hidden" value="">
-          <div id="account-email-otp-boxes" class="flex items-center justify-center gap-2" aria-label="6-digit verification code">
+          <div id="account-email-otp-boxes" class="flex items-center justify-center gap-1.5 py-1" aria-label="6-digit verification code">
             <input type="text" inputmode="numeric" maxlength="1" autocomplete="one-time-code" data-account-otp-idx="0" class="sy-otp-digit-box" aria-label="Digit 1">
             <input type="text" inputmode="numeric" maxlength="1" data-account-otp-idx="1" class="sy-otp-digit-box" aria-label="Digit 2">
             <input type="text" inputmode="numeric" maxlength="1" data-account-otp-idx="2" class="sy-otp-digit-box" aria-label="Digit 3">
@@ -2862,10 +2862,11 @@ export function renderAppShellHtml(): string {
             <input type="text" inputmode="numeric" maxlength="1" data-account-otp-idx="4" class="sy-otp-digit-box" aria-label="Digit 5">
             <input type="text" inputmode="numeric" maxlength="1" data-account-otp-idx="5" class="sy-otp-digit-box" aria-label="Digit 6">
           </div>
+          <p class="text-[10.5px] text-center text-[var(--sy-text-muted)]">Not in Inbox? Check Spam or Promotions folder.</p>
           <p id="account-email-step2-error" class="hidden text-[11px] font-semibold text-rose-500 text-center"></p>
-          <div class="flex gap-2 font-bold text-xs">
-            <button id="btn-account-email-confirm" type="button" onclick="submitAccountEmailVerifyOtp()" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white py-3 rounded-xl">Verify</button>
-            <button type="button" onclick="backToAccountEmailStep1()" class="flex-1 bg-[var(--sy-surface-muted)] py-3 rounded-xl">Back</button>
+          <div class="flex gap-2 font-bold text-xs pt-0.5">
+            <button id="btn-account-email-confirm" type="button" onclick="submitAccountEmailVerifyOtp()" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white py-2.5 rounded-xl">Verify</button>
+            <button type="button" onclick="backToAccountEmailStep1()" class="flex-1 bg-[var(--sy-surface-muted)] py-2.5 rounded-xl">Back</button>
           </div>
           <button id="btn-resend-account-email-otp" type="button" onclick="resendAccountEmailOtp()" class="w-full text-center text-[11px] font-bold text-blue-500 hover:underline py-1">Resend 6-digit code</button>
         </div>

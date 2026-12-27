@@ -5,6 +5,7 @@ import {
   getDocs,
   limit,
   onSnapshot,
+  orderBy,
   query,
   updateDoc,
   where,
@@ -282,31 +283,61 @@ export function initNotificationsListener(uid: string): void {
   rtdbNotificationsLoaded = false;
   syncNotificationsUI();
 
-  // 1. Firestore listener without composite orderBy index requirement (sorted client-side via toEpochMs)
+  // 1. Firestore listener ordered by newest first (falls back cleanly if composite index is not created yet)
   if (firestore) {
-    const q = query(collection(firestore, 'notifications'), where('recipientUid', '==', uid), limit(60));
-    const unsubFs = onSnapshot(
-      q,
-      (snap) => {
-        remoteNotifications = snap.docs.map((d) => {
-          const data = d.data() as Omit<NotificationRecord, 'id'>;
-          return {
-            id: d.id,
-            ...data,
-            createdAt: toEpochMs(data.createdAt),
-          };
-        });
-        syncNotificationsUI();
-      },
-      (err) => {
-        if (isQuotaExceededError(err)) {
-          showToast('Notification sync paused due to free-tier quota limit.', 'warning');
-          return;
-        }
-        console.warn('Notifications snapshot error:', err);
-      },
-    );
-    appState.listeners.register('notifications:list', unsubFs);
+    const mapDocs = (snap: { docs: Array<{ id: string; data: () => unknown }> }) => {
+      remoteNotifications = snap.docs.map((d) => {
+        const data = d.data() as Omit<NotificationRecord, 'id'>;
+        return {
+          id: d.id,
+          ...data,
+          createdAt: toEpochMs(data.createdAt),
+        };
+      });
+      syncNotificationsUI();
+    };
+
+    const startFallbackListener = () => {
+      if (!firestore) return;
+      const fallbackQ = query(collection(firestore, 'notifications'), where('recipientUid', '==', uid), limit(60));
+      const unsubFallback = onSnapshot(
+        fallbackQ,
+        mapDocs,
+        (err) => {
+          if (isQuotaExceededError(err)) {
+            showToast('Notification sync paused due to free-tier quota limit.', 'warning');
+            return;
+          }
+          console.warn('Notifications snapshot error:', err);
+        },
+      );
+      appState.listeners.register('notifications:list', unsubFallback);
+    };
+
+    try {
+      const orderedQ = query(
+        collection(firestore, 'notifications'),
+        where('recipientUid', '==', uid),
+        orderBy('createdAt', 'desc'),
+        limit(60),
+      );
+      const unsubFs = onSnapshot(
+        orderedQ,
+        mapDocs,
+        (err) => {
+          if (isQuotaExceededError(err)) {
+            showToast('Notification sync paused due to free-tier quota limit.', 'warning');
+            return;
+          }
+          // Missing composite index -> seamlessly attach unordered listener so feed never stalls
+          console.warn('Ordered notifications listener unavailable, falling back:', err);
+          startFallbackListener();
+        },
+      );
+      appState.listeners.register('notifications:list', unsubFs);
+    } catch {
+      startFallbackListener();
+    }
   }
 
   // 2. Realtime Database listener for instant cross-user notifications even without server Admin SDK
@@ -404,7 +435,7 @@ export async function pushAppNotification(params: {
   if (!params.recipientUid) return;
 
   const title = params.title.slice(0, 120);
-  const body = params.body.slice(0, 500);
+  const body = params.body.slice(0, 400);
   const targetId = params.targetId ? params.targetId.slice(0, 128) : undefined;
   const actorName = (params.actorName || appState.myData?.name || 'Syphra').slice(0, 120);
   const rawActorPfp = params.actorPfp || appState.myData?.pfp || '';
@@ -413,25 +444,14 @@ export async function pushAppNotification(params: {
 
   let persistedRemote = false;
 
-  // Path 1: Server-side Firestore via /api/notifications (when Admin SDK credentials are configured)
-  try {
-    await apiFetch('/api/notifications', {
-      method: 'POST',
-      body: JSON.stringify({
-        recipientUid: params.recipientUid,
-        type: params.type,
-        title,
-        body,
-        ...(targetId ? { targetId } : {}),
-      }),
-    });
-    persistedRemote = true;
-  } catch {
-    persistedRemote = false;
-  }
-
-  // Path 2: Direct RTDB write (deterministic key for reactions so updating a reaction replaces instead of duplicating)
-  if (!persistedRemote && rtdb && myUid) {
+  // Path 1: Always mirror live RTDB notifications immediately for instant updates without Firestore index/quota lag
+  const canDirectRtdb =
+    Boolean(rtdb && myUid) &&
+    (params.recipientUid === myUid ||
+      params.type === 'reaction' ||
+      params.type === 'comment' ||
+      params.type === 'follow');
+  if (canDirectRtdb && rtdb && myUid) {
     try {
       const safeTargetKey =
         params.type === 'reaction' && targetId
@@ -451,6 +471,25 @@ export async function pushAppNotification(params: {
         ...(targetId ? { targetId } : {}),
         read: false,
         createdAt,
+      });
+      persistedRemote = true;
+    } catch {
+      // fall through to server API
+    }
+  }
+
+  // Path 2: Server-side Firestore via /api/notifications (for system/verification/security or when RTDB write denied)
+  if (!persistedRemote) {
+    try {
+      await apiFetch('/api/notifications', {
+        method: 'POST',
+        body: JSON.stringify({
+          recipientUid: params.recipientUid,
+          type: params.type,
+          title,
+          body,
+          ...(targetId ? { targetId } : {}),
+        }),
       });
       persistedRemote = true;
     } catch {
@@ -503,6 +542,31 @@ export function openNotificationsPage(): void {
   document.getElementById('screen-notifications')?.classList.remove('hidden');
   appState.activeSubPage = 'notifications';
   renderNotificationsList();
+  // Always pull fresh RTDB notifications snapshot on open so feed never feels stale
+  if (myUid && rtdb) {
+    void get(rtdbQuery(ref(rtdb, `user_notifications/${myUid}`), limitToLast(60)))
+      .then((snap) => {
+        if (!snap.exists()) return;
+        const raw = snap.val() as Record<string, Partial<NotificationRecord>>;
+        rtdbNotifications = Object.entries(raw)
+          .filter(([, val]) => Boolean(val && typeof val === 'object'))
+          .map(([key, val]) => ({
+            id: `${RTDB_NOTIF_PREFIX}${key}`,
+            recipientUid: val.recipientUid || myUid,
+            type: (val.type || 'system') as NotificationRecord['type'],
+            title: String(val.title || 'Notification'),
+            body: String(val.body || ''),
+            actorUid: val.actorUid,
+            actorName: val.actorName,
+            actorPfp: val.actorPfp,
+            targetId: val.targetId,
+            read: Boolean(val.read),
+            createdAt: toEpochMs(val.createdAt),
+          }));
+        syncNotificationsUI();
+      })
+      .catch(() => undefined);
+  }
 }
 
 export function closeNotificationsPage(): void {

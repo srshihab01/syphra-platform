@@ -45,6 +45,7 @@ export function openDrawer(): void {
   const panel = document.getElementById('syphra-drawer-panel');
   if (!backdrop || !panel) return;
 
+  navHooks.onPauseVideos?.();
   syncDrawerProfileCard();
   backdrop.classList.remove('hidden');
   requestAnimationFrame(() => {
@@ -179,6 +180,12 @@ export function closeAllSubPages(): void {
 }
 
 export async function switchTab(tab: MainTab): Promise<void> {
+  // Immediately halt active media before any async unlock dialog or animation
+  const prevTabForMedia = appState.currentTab;
+  if (tab !== prevTabForMedia || (tab !== 'home' && tab !== 'reels')) {
+    navHooks.onPauseVideos?.();
+  }
+
   if (tab === 'chats' && navHooks.onRequireChatUnlock) {
     let unlocked = false;
     try {
@@ -195,11 +202,6 @@ export async function switchTab(tab: MainTab): Promise<void> {
   closeDrawer();
   closeAllSubPages();
   hideVisibleDropdowns();
-
-  const prevTabForMedia = appState.currentTab;
-  if (tab !== prevTabForMedia || (tab !== 'home' && tab !== 'reels')) {
-    navHooks.onPauseVideos?.();
-  }
 
   const tabOrder: MainTab[] = ['home', 'chats', 'reels', 'settings', 'profile'];
   const prevTab = appState.currentTab;
@@ -281,10 +283,12 @@ export function navigateFromDrawer(action: string): void {
     return;
   }
   if (action === 'groups') {
+    navHooks.onPauseVideos?.();
     navHooks.onOpenMyGroups?.();
     return;
   }
   if (action === 'share-app') {
+    navHooks.onPauseVideos?.();
     navHooks.onShareApp?.();
     return;
   }
@@ -293,11 +297,13 @@ export function navigateFromDrawer(action: string): void {
     return;
   }
   if (action === 'support') {
+    navHooks.onPauseVideos?.();
     appState.activeSubPage = 'support';
     navHooks.onOpenSupport?.();
     return;
   }
   if (action === 'report') {
+    navHooks.onPauseVideos?.();
     appState.activeSubPage = 'report';
     navHooks.onOpenReport?.();
     return;
@@ -309,6 +315,7 @@ export function navigateFromDrawer(action: string): void {
     action === 'privacy' ||
     action === 'terms'
   ) {
+    navHooks.onPauseVideos?.();
     appState.activeSubPage = action;
     navHooks.onOpenInfoPage?.(action);
   }

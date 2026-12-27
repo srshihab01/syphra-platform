@@ -423,32 +423,124 @@ body.sy-video-call-fullscreen #modal-call-screen {
 }
 
 .sy-otp-fade-in {
-  animation: syOtpFadeIn 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: syOtpFadeIn 0.26s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes syOtpSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes syOtpSpinReverse {
+  to {
+    transform: rotate(-360deg);
+  }
+}
+
+@keyframes syOtpPulseCore {
+  0%, 100% {
+    transform: scale(1);
+    box-shadow: 0 8px 22px rgba(37, 99, 235, 0.32);
+  }
+  50% {
+    transform: scale(1.06);
+    box-shadow: 0 10px 28px rgba(79, 70, 229, 0.48);
+  }
+}
+
+@keyframes syOtpBarSlide {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(220%);
+  }
+}
+
+.sy-otp-loader-wrap {
+  position: relative;
+  width: 68px;
+  height: 68px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.sy-otp-loader-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  border: 2.5px solid rgba(59, 130, 246, 0.14);
+  border-top-color: #2563eb;
+  border-right-color: #6366f1;
+  animation: syOtpSpin 1.15s linear infinite;
+}
+
+.sy-otp-loader-ring-inner {
+  position: absolute;
+  inset: 6px;
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  border-bottom-color: rgba(124, 58, 237, 0.55);
+  animation: syOtpSpinReverse 1.65s linear infinite;
+}
+
+.sy-otp-loader-core {
+  position: relative;
+  width: 42px;
+  height: 42px;
+  border-radius: 14px;
+  background: linear-gradient(135deg, #2563eb 0%, #4f46e5 100%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  animation: syOtpPulseCore 1.8s ease-in-out infinite;
+}
+
+.sy-otp-progress-track {
+  width: 156px;
+  height: 4px;
+  border-radius: 9999px;
+  background: rgba(59, 130, 246, 0.14);
+  overflow: hidden;
+  position: relative;
+}
+
+.sy-otp-progress-bar {
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  border-radius: 9999px;
+  background: linear-gradient(90deg, #2563eb, #6366f1);
+  animation: syOtpBarSlide 1.35s ease-in-out infinite;
 }
 
 .sy-otp-digit-box {
-  width: 44px;
-  height: 52px;
-  border-radius: 14px;
+  width: 38px;
+  height: 44px;
+  border-radius: 11px;
   background: var(--sy-bg);
   border: 1.5px solid var(--sy-border);
   color: var(--sy-text);
-  font-size: 22px;
+  font-size: 18px;
   font-weight: 900;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   text-align: center;
   outline: none;
-  transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.12s ease;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.12s ease, background-color 0.16s ease;
 }
 
 .sy-otp-digit-box:focus {
   border-color: #2563eb;
+  background: var(--sy-surface);
   box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.18);
   transform: translateY(-1px);
 }
 
 .sy-otp-digit-box.filled {
   border-color: #3b82f6;
+  background: rgba(37, 99, 235, 0.06);
 }
 
 .mirrored {
