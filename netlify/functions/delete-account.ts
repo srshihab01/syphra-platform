@@ -341,25 +341,25 @@ export default async function handler(req: Request): Promise<Response> {
       };
       await rtdb.ref(`email_otp_pending/delete_${caller.uid}`).set(record);
 
+      const userProfileSnap = await rtdb.ref(`users/${caller.uid}`).get().catch(() => null);
+      const userProfile = (userProfileSnap?.val() || {}) as { name?: string; username?: string; pfp?: string };
+      const rawPfp = String(userProfile.pfp || '').trim();
       const tpl = buildSyphraOtpEmailTemplate({
-        purpose: 'verify',
+        purpose: 'delete',
         code,
         recipientEmail: verifiedEmail,
+        recipientName: String(userProfile.name || userProfile.username || '').trim().slice(0, 80),
+        recipientAvatarUrl: /^https:\/\//i.test(rawPfp) && rawPfp.length <= 512 ? rawPfp : '',
         expiresMinutes: 10,
         siteUrl: getSiteOrigin(req),
       });
-      const subject = 'Syphra Account Deletion Verification Code';
-      const text = `Your Syphra account deletion verification code is ${code}. It expires in 10 minutes. If you did not request account deletion, change your password immediately.`;
-      const html = tpl.html
-        .replace(/Verify Your Syphra Email/gi, 'Confirm Account Deletion')
-        .replace(/confirm your email address/gi, 'permanently delete your Syphra account');
 
       try {
         await sendSyphraMail({
           to: verifiedEmail,
-          subject,
-          html,
-          text,
+          subject: tpl.subject,
+          html: tpl.html,
+          text: tpl.text,
         });
       } catch (mailErr) {
         const info = classifyMailError(mailErr);

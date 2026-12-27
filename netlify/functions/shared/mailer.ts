@@ -1,4 +1,9 @@
 import nodemailer from 'nodemailer';
+import {
+  SYPHRA_LOGO_CID,
+  SYPHRA_LOGO_FILENAME,
+  SYPHRA_LOGO_PNG_BASE64,
+} from './brandLogoData.ts';
 
 export interface SyphraMailOptions {
   to: string;
@@ -52,7 +57,9 @@ function getSmtpConfig(): {
   if (!user || !pass) return null;
   const host = stripEnv(process.env.SMTP_HOST) || 'smtp.gmail.com';
   const port = Number(stripEnv(process.env.SMTP_PORT) || 465) || 465;
-  const fromEmail = stripEnv(process.env.MAIL_FROM_EMAIL) || user;
+  const isGmailHost = /(^|\.)gmail\.com$/i.test(host);
+  // Gmail heavily filters messages whose From address does not match the authenticated SMTP account.
+  const fromEmail = isGmailHost ? user : stripEnv(process.env.MAIL_FROM_EMAIL) || user;
   const fromName = stripEnv(process.env.MAIL_FROM_NAME) || 'Syphra';
   return { host, port, user, pass, fromEmail, fromName };
 }
@@ -185,12 +192,30 @@ async function sendViaSmtpWithPort(
       pass: cfg.pass,
     },
   });
+  const usesInlineLogo = opts.html.includes(`cid:${SYPHRA_LOGO_CID}`);
   const info = await transporter.sendMail({
     from: `"${cfg.fromName.replace(/"/g, '')}" <${cfg.fromEmail}>`,
+    replyTo: cfg.fromEmail,
     to: opts.to,
     subject: opts.subject,
     text: opts.text,
     html: opts.html,
+    headers: {
+      'Auto-Submitted': 'auto-generated',
+    },
+    ...(usesInlineLogo
+      ? {
+          attachments: [
+            {
+              filename: SYPHRA_LOGO_FILENAME,
+              content: Buffer.from(SYPHRA_LOGO_PNG_BASE64, 'base64'),
+              cid: SYPHRA_LOGO_CID,
+              contentType: 'image/png',
+              contentDisposition: 'inline',
+            },
+          ],
+        }
+      : {}),
   });
   console.info('[Syphra Mailer] SMTP accepted email', {
     host: cfg.host,
@@ -198,6 +223,7 @@ async function sendViaSmtpWithPort(
     messageId: info.messageId || 'unknown',
     acceptedCount: Array.isArray(info.accepted) ? info.accepted.length : 0,
     rejectedCount: Array.isArray(info.rejected) ? info.rejected.length : 0,
+    response: String(info.response || '').slice(0, 120),
   });
   if (Array.isArray(info.rejected) && info.rejected.length > 0 && (!Array.isArray(info.accepted) || info.accepted.length === 0)) {
     throw new Error(`SMTP rejected recipient (${info.rejected.length} rejected)`);
@@ -253,53 +279,102 @@ export async function sendSyphraMail(
 }
 
 export function buildSyphraOtpEmailTemplate(params: {
-  purpose: 'verify' | 'reset';
+  purpose: 'verify' | 'reset' | 'delete';
   code: string;
   recipientEmail: string;
+  recipientName?: string;
+  recipientAvatarUrl?: string;
   expiresMinutes: number;
   siteUrl?: string;
 }): { subject: string; html: string; text: string } {
   const isReset = params.purpose === 'reset';
-  const safeCode = escapeEmailHtml(params.code);
-  const safeEmail = escapeEmailHtml(params.recipientEmail);
-  const safeSite = escapeEmailHtml((params.siteUrl || '').replace(/\/+$/, ''));
-  const isHttpsSite = /^https:\/\//i.test(params.siteUrl || '');
-  const logoUrl = isHttpsSite ? `${safeSite}/assets/brand.png` : '';
-  const heading = isReset ? 'Reset your password' : 'Verify your email address';
-  const badgeText = isReset ? 'Password Reset' : 'Email Verification';
-  const subject = isReset
-    ? `${params.code} is your Syphra password reset code`
-    : `${params.code} is your Syphra verification code`;
-  const intro = isReset
-    ? `We received a request to reset the password for your Syphra account (<strong style="color:#0f172a;">${safeEmail}</strong>). Enter the 6-digit code below to continue.`
-    : `Use the 6-digit verification code below to confirm <strong style="color:#0f172a;">${safeEmail}</strong> on your Syphra account.`;
-
-  const digits = String(params.code || '')
+  const isDelete = params.purpose === 'delete';
+  const cleanCode = String(params.code || '')
     .replace(/\D/g, '')
-    .slice(0, 6)
-    .split('');
-  const digitCellsHtml = digits
-    .map(
-      (d) =>
-        `<td align="center" valign="middle" width="44" height="54" style="width:44px;height:54px;background:#f8fafc;border:1.5px solid #cbd5e1;border-radius:12px;font-size:26px;font-weight:800;color:#1d4ed8;font-family:'SFMono-Regular',Consolas,'Liberation Mono',Menlo,monospace;text-align:center;">${escapeEmailHtml(d)}</td>`,
-    )
-    .join('<td width="8" style="width:8px;font-size:1px;line-height:1px;">&nbsp;</td>');
+    .slice(0, 6);
+  const safeCode = escapeEmailHtml(cleanCode);
+  const safeEmail = escapeEmailHtml(params.recipientEmail);
+  const rawName = (params.recipientName || '').trim();
+  const displayName = rawName || '';
+  const safeGreetingName = escapeEmailHtml(displayName || 'there');
+  const safeCardName = escapeEmailHtml(displayName || params.recipientEmail);
+  const rawSite = (params.siteUrl || '').replace(/\/+$/, '');
+  const isHttpsSite = /^https:\/\//i.test(rawSite);
+  const ctaUrl = isHttpsSite ? escapeEmailHtml(rawSite) : 'https://ssyphra.netlify.app';
 
-  const logoHtml = logoUrl
-    ? `<img src="${logoUrl}" alt="Syphra" width="48" height="48" style="display:block;width:48px;height:48px;border-radius:14px;margin:0 auto 12px;border:2px solid rgba(255,255,255,0.35);object-fit:cover;background:#ffffff;">`
-    : `<div style="width:48px;height:48px;line-height:48px;border-radius:14px;margin:0 auto 12px;background:rgba(255,255,255,0.18);border:1.5px solid rgba(255,255,255,0.38);color:#ffffff;font-size:24px;font-weight:900;text-align:center;">S</div>`;
+  const safeAvatarUrl = (() => {
+    const raw = (params.recipientAvatarUrl || '').trim();
+    if (!/^https:\/\//i.test(raw)) return '';
+    if (raw.length > 512) return '';
+    if (/\.netlify\.app\//i.test(raw)) return '';
+    return escapeEmailHtml(raw);
+  })();
+
+  const initialSource = displayName || params.recipientEmail || 'S';
+  const avatarInitial = escapeEmailHtml(
+    Array.from(initialSource.trim())[0]?.toUpperCase() || 'S',
+  );
+
+  const heading = isDelete
+    ? 'Confirm account deletion'
+    : isReset
+      ? 'Your password reset code'
+      : 'Your email confirmation code';
+
+  const subject = isDelete
+    ? 'Confirm Syphra account deletion'
+    : isReset
+      ? 'Your Syphra password reset code'
+      : 'Your Syphra email confirmation code';
+
+  const introLine = isDelete
+    ? 'To permanently delete your Syphra account, we need to verify that this request came from you.'
+    : isReset
+      ? 'To help us reset your password on Syphra, we need to confirm your identity.'
+      : 'To help us confirm your identity on Syphra, we need to verify your email address.';
+
+  const codeLabel = isDelete
+    ? 'Your account deletion code'
+    : isReset
+      ? 'Your password reset code'
+      : 'Your email confirmation code';
+
+  const securityLine = isDelete
+    ? `This code expires in ${params.expiresMinutes} minutes and can only be used once. If you didn't request account deletion, ignore this email and change your password.`
+    : `This code expires in ${params.expiresMinutes} minutes and can only be used once. If you didn't request a code, please ignore this email. Never share this code with anyone else.`;
+
+  const ctaLabel = isReset ? 'Log In to Syphra' : 'Open Syphra';
+
+  const preheader = isDelete
+    ? `Enter ${cleanCode} to confirm your Syphra account deletion.`
+    : isReset
+      ? `Enter ${cleanCode} to reset your Syphra password.`
+      : `Enter ${cleanCode} to confirm your email address on Syphra.`;
+
+  const accountAvatarHtml = safeAvatarUrl
+    ? `<img src="${safeAvatarUrl}" alt="${safeCardName}" width="44" height="44" style="display:block;width:44px;height:44px;border-radius:50%;object-fit:cover;border:1px solid #dadde1;">`
+    : `<div style="width:44px;height:44px;line-height:44px;border-radius:50%;background-color:#1877f2;color:#ffffff;font-size:18px;font-weight:700;text-align:center;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">${avatarInitial}</div>`;
 
   const text = [
+    heading,
+    '',
+    `Hi ${displayName || 'there'},`,
+    '',
+    introLine,
+    '',
+    securityLine,
+    '',
+    codeLabel,
+    cleanCode,
+    '',
+    displayName ? `Account: ${displayName}` : `Account: ${params.recipientEmail}`,
+    `${ctaLabel}: ${ctaUrl}`,
+    '',
+    'Thanks,',
+    'The Syphra team',
+    '',
+    `This message was sent to ${params.recipientEmail} at your request.`,
     'Syphra Account Security',
-    '',
-    isReset
-      ? `Your Syphra password reset code for ${params.recipientEmail} is: ${params.code}`
-      : `Your Syphra email verification code for ${params.recipientEmail} is: ${params.code}`,
-    '',
-    `This code expires in ${params.expiresMinutes} minutes and can only be used once.`,
-    'If you did not request this, you can safely ignore this email.',
-    '',
-    '— Syphra Security Team',
   ].join('\n');
 
   const html = `<!doctype html>
@@ -310,51 +385,80 @@ export function buildSyphraOtpEmailTemplate(params: {
   <meta name="color-scheme" content="light dark">
   <meta name="supported-color-schemes" content="light dark">
   <title>${escapeEmailHtml(subject)}</title>
+  <style>
+    :root { color-scheme: light dark; supported-color-schemes: light dark; }
+    @media (prefers-color-scheme: dark) {
+      .sy-mail-body, .sy-mail-wrap { background-color: #121212 !important; color: #e4e6eb !important; }
+      .sy-mail-card { background-color: #18191a !important; }
+      .sy-mail-divider { border-top-color: #3a3b3c !important; }
+      .sy-mail-title, .sy-mail-text, .sy-mail-code, .sy-mail-name { color: #e4e6eb !important; }
+      .sy-mail-muted { color: #b0b3b8 !important; }
+      .sy-mail-acct { background-color: #18191a !important; border-color: #3a3b3c !important; }
+      .sy-mail-footer { color: #8a8d91 !important; }
+    }
+  </style>
 </head>
-<body style="margin:0;padding:0;background-color:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0f172a;-webkit-font-smoothing:antialiased;">
-  <div style="display:none;max-height:0;overflow:hidden;opacity:0;mso-hide:all;">${escapeEmailHtml(safeCode)} is your Syphra ${isReset ? 'password reset' : 'verification'} code. Expires in ${params.expiresMinutes} minutes.</div>
-  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color:#f1f5f9;padding:32px 16px;">
+<body class="sy-mail-body" style="margin:0;padding:0;background-color:#ffffff;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#1c1e21;-webkit-font-smoothing:antialiased;">
+  <div style="display:none;font-size:1px;line-height:1px;max-height:0;max-width:0;opacity:0;overflow:hidden;mso-hide:all;">${escapeEmailHtml(preheader)}</div>
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" class="sy-mail-wrap" style="background-color:#ffffff;">
     <tr>
-      <td align="center">
-        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width:460px;background-color:#ffffff;border:1px solid #e2e8f0;border-radius:24px;overflow:hidden;box-shadow:0 12px 32px rgba(15,23,42,0.08);">
+      <td align="center" style="padding:24px 16px 28px;">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" class="sy-mail-card" style="max-width:520px;background-color:#ffffff;text-align:left;">
+          <!-- Header: Crisp Inline CID Syphra Logo (zero external host) -->
           <tr>
-            <td align="center" style="padding:30px 28px 24px;background:linear-gradient(135deg,#2563eb 0%,#4f46e5 58%,#7c3aed 100%);text-align:center;">
-              ${logoHtml}
-              <div style="font-size:21px;font-weight:900;letter-spacing:0.06em;color:#ffffff;line-height:1.1;">SYPHRA</div>
-              <div style="display:inline-block;margin-top:10px;padding:4px 12px;border-radius:999px;background:rgba(255,255,255,0.18);border:1px solid rgba(255,255,255,0.28);font-size:10px;font-weight:700;color:#eff6ff;letter-spacing:0.12em;text-transform:uppercase;">${badgeText}</div>
+            <td style="padding:4px 0 18px;">
+              <img src="cid:${SYPHRA_LOGO_CID}" alt="Syphra" width="40" height="40" style="display:block;width:40px;height:40px;border-radius:50%;border:0;">
             </td>
           </tr>
           <tr>
-            <td style="padding:30px 28px 26px;">
-              <h1 style="margin:0 0 10px;font-size:20px;font-weight:800;color:#0f172a;text-align:center;letter-spacing:-0.01em;">${heading}</h1>
-              <p style="margin:0 0 24px;font-size:14px;line-height:1.6;color:#475569;text-align:center;">${intro}</p>
+            <td class="sy-mail-divider" style="border-top:1px solid #dadde1;font-size:1px;line-height:1px;">&nbsp;</td>
+          </tr>
+          <!-- Content -->
+          <tr>
+            <td style="padding:24px 0 8px;">
+              <h1 class="sy-mail-title" style="margin:0 0 16px;font-size:19px;font-weight:700;line-height:1.35;color:#1c1e21;">${heading}</h1>
+              <p class="sy-mail-text" style="margin:0 0 14px;font-size:15px;line-height:1.5;color:#1c1e21;">Hi ${safeGreetingName},</p>
+              <p class="sy-mail-text" style="margin:0 0 14px;font-size:15px;line-height:1.5;color:#1c1e21;">${introLine}</p>
+              <p class="sy-mail-text" style="margin:0 0 22px;font-size:15px;line-height:1.5;color:#1c1e21;">${securityLine}</p>
 
-              <table role="presentation" cellspacing="0" cellpadding="0" border="0" align="center" style="margin:0 auto 20px;">
-                <tr>${digitCellsHtml}</tr>
-              </table>
+              <p class="sy-mail-muted" style="margin:0 0 8px;font-size:14px;line-height:1.4;color:#606770;">${codeLabel}</p>
+              <!-- Single continuous 6-digit string enables Gmail native Copy code pill & top card -->
+              <p class="sy-mail-code" style="margin:0 0 24px;font-size:28px;font-weight:700;line-height:1.25;letter-spacing:6px;color:#1c1e21;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;-webkit-user-select:all;user-select:all;">${safeCode}</p>
 
-              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:0 0 22px;">
+              <!-- Account Identity Card -->
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" class="sy-mail-acct" style="margin:0 0 22px;border:1px solid #dadde1;border-radius:10px;background-color:#ffffff;">
                 <tr>
-                  <td align="center">
-                    <span style="display:inline-block;padding:6px 14px;border-radius:999px;background:#eff6ff;border:1px solid #bfdbfe;font-size:12px;font-weight:700;color:#1d4ed8;">Expires in ${params.expiresMinutes} minutes &bull; Single use</span>
+                  <td width="60" valign="middle" style="padding:14px 0 14px 16px;width:60px;">
+                    ${accountAvatarHtml}
+                  </td>
+                  <td valign="middle" style="padding:14px 16px 14px 10px;">
+                    <div class="sy-mail-name" style="font-size:15px;font-weight:600;line-height:1.3;color:#1c1e21;">${safeCardName}</div>
                   </td>
                 </tr>
               </table>
 
-              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:14px;">
+              <!-- Primary Action Button -->
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:0 0 28px;">
                 <tr>
-                  <td style="padding:14px 16px;font-size:12px;line-height:1.55;color:#64748b;text-align:center;">
-                    <strong style="color:#334155;">Never share this code with anyone.</strong><br>
-                    If you didn&rsquo;t request this email, you can safely ignore it.
+                  <td align="center" bgcolor="#1877f2" style="background-color:#1877f2;border-radius:6px;">
+                    <a href="${ctaUrl}" target="_blank" rel="noopener noreferrer" style="display:block;padding:12px 20px;font-size:15px;font-weight:600;line-height:1.25;color:#ffffff;text-decoration:none;border-radius:6px;text-align:center;">${ctaLabel}</a>
                   </td>
                 </tr>
               </table>
+
+              <p class="sy-mail-text" style="margin:0;font-size:15px;line-height:1.5;color:#1c1e21;">Thanks,<br>The Syphra team</p>
             </td>
           </tr>
           <tr>
-            <td style="padding:18px 24px;background:#f8fafc;border-top:1px solid #e2e8f0;text-align:center;">
-              <div style="font-size:12px;font-weight:700;color:#334155;">Syphra Account Security</div>
-              <div style="font-size:11px;color:#94a3b8;margin-top:4px;">&copy; ${new Date().getFullYear()} Syphra &bull; Automated security message</div>
+            <td style="padding:26px 0 16px;">
+              <div class="sy-mail-divider" style="border-top:1px solid #dadde1;font-size:1px;line-height:1px;">&nbsp;</div>
+            </td>
+          </tr>
+          <!-- Footer -->
+          <tr>
+            <td class="sy-mail-footer" style="font-size:12px;line-height:1.5;color:#65676b;">
+              This message was sent to <span style="color:#1877f2;">${safeEmail}</span> at your request.<br>
+              Syphra Account Security
             </td>
           </tr>
         </table>

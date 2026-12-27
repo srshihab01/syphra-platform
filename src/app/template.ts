@@ -2862,7 +2862,6 @@ export function renderAppShellHtml(): string {
             <input type="text" inputmode="numeric" maxlength="1" data-account-otp-idx="4" class="sy-otp-digit-box" aria-label="Digit 5">
             <input type="text" inputmode="numeric" maxlength="1" data-account-otp-idx="5" class="sy-otp-digit-box" aria-label="Digit 6">
           </div>
-          <p class="text-[10.5px] text-center text-[var(--sy-text-muted)]">Not in Inbox? Check Spam or Promotions folder.</p>
           <p id="account-email-step2-error" class="hidden text-[11px] font-semibold text-rose-500 text-center"></p>
           <div class="flex gap-2 font-bold text-xs pt-0.5">
             <button id="btn-account-email-confirm" type="button" onclick="submitAccountEmailVerifyOtp()" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white py-2.5 rounded-xl">Verify</button>

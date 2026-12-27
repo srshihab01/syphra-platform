@@ -84,6 +84,22 @@ function getSiteOrigin(req: Request): string {
   return '';
 }
 
+async function getRecipientProfileMeta(
+  rtdb: ReturnType<typeof getAdminRtdb>,
+  uid: string,
+): Promise<{ name: string; avatarUrl: string }> {
+  try {
+    const snap = await rtdb.ref(`users/${uid}`).get();
+    const data = (snap.val() || {}) as { name?: string; username?: string; pfp?: string };
+    const name = String(data.name || data.username || '').trim().slice(0, 80);
+    const rawPfp = String(data.pfp || '').trim();
+    const avatarUrl = /^https:\/\//i.test(rawPfp) && rawPfp.length <= 512 ? rawPfp : '';
+    return { name, avatarUrl };
+  } catch {
+    return { name: '', avatarUrl: '' };
+  }
+}
+
 interface PendingOtpRecord {
   email: string;
   emailHash: string;
@@ -382,10 +398,13 @@ export default async function handler(req: Request): Promise<Response> {
       };
       await rtdb.ref(`email_otp_pending/reset_${emailHash}`).set(record);
 
+      const profileMeta = await getRecipientProfileMeta(rtdb, account.uid);
       const tpl = buildSyphraOtpEmailTemplate({
         purpose: 'reset',
         code,
         recipientEmail: email,
+        recipientName: profileMeta.name,
+        recipientAvatarUrl: profileMeta.avatarUrl,
         expiresMinutes: 10,
         siteUrl,
       });
@@ -600,10 +619,13 @@ export default async function handler(req: Request): Promise<Response> {
       };
       await rtdb.ref(`email_otp_pending/verify_${caller.uid}`).set(record);
 
+      const profileMeta = await getRecipientProfileMeta(rtdb, caller.uid);
       const tpl = buildSyphraOtpEmailTemplate({
         purpose: 'verify',
         code,
         recipientEmail: email,
+        recipientName: profileMeta.name,
+        recipientAvatarUrl: profileMeta.avatarUrl,
         expiresMinutes: 10,
         siteUrl,
       });
@@ -799,10 +821,13 @@ export default async function handler(req: Request): Promise<Response> {
       };
       await rtdb.ref(`email_otp_pending/recovery_${caller.uid}_${body.target}`).set(record);
 
+      const profileMeta = await getRecipientProfileMeta(rtdb, caller.uid);
       const tpl = buildSyphraOtpEmailTemplate({
         purpose: 'verify',
         code,
         recipientEmail: email,
+        recipientName: profileMeta.name,
+        recipientAvatarUrl: profileMeta.avatarUrl,
         expiresMinutes: 10,
         siteUrl,
       });
