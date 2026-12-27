@@ -1703,10 +1703,170 @@ export async function submitForgotPasswordConfirmOtp(): Promise<void> {
   });
 }
 
+let verifyEmailOtpBoxesBound = false;
+
+function getVerifyEmailOtpBoxes(): HTMLInputElement[] {
+  return Array.from(document.querySelectorAll<HTMLInputElement>('#verify-email-otp-boxes [data-verify-otp-idx]'));
+}
+
+function syncHiddenVerifyEmailOtp(): string {
+  const code = getVerifyEmailOtpBoxes()
+    .map((b) => (b.value || '').replace(/\D/g, '').slice(0, 1))
+    .join('');
+  const hidden = document.getElementById('verify-email-otp-code') as HTMLInputElement | null;
+  if (hidden) hidden.value = code;
+  return code;
+}
+
+function clearVerifyEmailOtpBoxes(): void {
+  getVerifyEmailOtpBoxes().forEach((b) => {
+    b.value = '';
+  });
+  const hidden = document.getElementById('verify-email-otp-code') as HTMLInputElement | null;
+  if (hidden) hidden.value = '';
+}
+
+function applyVerifyEmailOtpDigits(raw: string): void {
+  const boxes = getVerifyEmailOtpBoxes();
+  const digits = (raw || '').replace(/\D/g, '').slice(0, 6);
+  if (!digits || boxes.length === 0) return;
+  boxes.forEach((b, i) => {
+    b.value = digits[i] || '';
+  });
+  const focusIdx = Math.min(boxes.length - 1, digits.length);
+  boxes[focusIdx]?.focus();
+  const code = syncHiddenVerifyEmailOtp();
+  if (code.length === 6) {
+    void submitVerifyEmailOtp();
+  }
+}
+
+export async function pasteVerifyEmailOtp(): Promise<void> {
+  try {
+    const text = await navigator.clipboard?.readText?.();
+    const digits = (text || '').replace(/\D/g, '').slice(0, 6);
+    if (!digits) {
+      showToast('No 6-digit code found in clipboard.', 'info');
+      getVerifyEmailOtpBoxes()[0]?.focus();
+      return;
+    }
+    applyVerifyEmailOtpDigits(digits);
+  } catch {
+    showToast('Long-press the first box to paste your code.', 'info');
+    getVerifyEmailOtpBoxes()[0]?.focus();
+  }
+}
+
+function bindVerifyEmailOtpBoxes(): void {
+  if (verifyEmailOtpBoxesBound) return;
+  const boxes = getVerifyEmailOtpBoxes();
+  if (boxes.length === 0) return;
+  verifyEmailOtpBoxesBound = true;
+
+  boxes.forEach((box, idx) => {
+    box.addEventListener('input', () => {
+      const digits = (box.value || '').replace(/\D/g, '');
+      if (digits.length > 1) {
+        if (idx === 0 || digits.length >= 6) {
+          applyVerifyEmailOtpDigits(digits);
+          return;
+        }
+        digits
+          .slice(0, 6 - idx)
+          .split('')
+          .forEach((d, offset) => {
+            const target = boxes[idx + offset];
+            if (target) target.value = d;
+          });
+        boxes[Math.min(boxes.length - 1, idx + digits.length)]?.focus();
+      } else {
+        box.value = digits;
+        if (digits && idx < boxes.length - 1) boxes[idx + 1]?.focus();
+      }
+      const code = syncHiddenVerifyEmailOtp();
+      if (code.length === 6) {
+        void submitVerifyEmailOtp();
+      }
+    });
+
+    box.addEventListener('keydown', (e) => {
+      if (e.key === 'Backspace' && !box.value && idx > 0) {
+        boxes[idx - 1]?.focus();
+        boxes[idx - 1].value = '';
+        syncHiddenVerifyEmailOtp();
+      } else if (e.key === 'ArrowLeft' && idx > 0) {
+        boxes[idx - 1]?.focus();
+      } else if (e.key === 'ArrowRight' && idx < boxes.length - 1) {
+        boxes[idx + 1]?.focus();
+      }
+    });
+
+    box.addEventListener('paste', (e) => {
+      const pasted = (e.clipboardData?.getData('text') || '').replace(/\D/g, '').slice(0, 6);
+      if (!pasted) return;
+      e.preventDefault();
+      applyVerifyEmailOtpDigits(pasted);
+    });
+  });
+}
+
+function setVerifyEmailSheetView(
+  mode: 'sending' | 'ready' | 'error' | 'success',
+  email = '',
+  errorMsg = '',
+  meta?: { code?: string; mode?: 'account' | 'recovery-2fa' | 'recovery-chatlock' },
+): void {
+  document.getElementById('verify-email-sending-state')?.classList.toggle('hidden', mode !== 'sending');
+  document.getElementById('verify-email-send-failed')?.classList.toggle('hidden', mode !== 'error');
+  document.getElementById('verify-email-otp-area')?.classList.toggle('hidden', mode !== 'ready');
+  document.getElementById('verify-email-success-state')?.classList.toggle('hidden', mode !== 'success');
+
+  if (mode === 'sending') {
+    const targetEl = document.getElementById('verify-email-sending-target');
+    if (targetEl) {
+      targetEl.innerHTML = email
+        ? `Sending a 6-digit verification code to <strong data-i18n-skip class="text-[var(--sy-text)]">${escapeHtml(email)}</strong>...`
+        : 'Sending a 6-digit verification code to your email...';
+    }
+  } else if (mode === 'error') {
+    const titleEl = document.getElementById('verify-email-send-failed-title');
+    const msgEl = document.getElementById('verify-email-send-failed-msg');
+    const retryBtn = document.getElementById('btn-verify-email-retry') as HTMLButtonElement | null;
+    const isLimit = meta?.code === 'OTP_DAILY_LIMIT' || meta?.code === 'EMAIL_CHANGE_COOLDOWN';
+    if (titleEl) {
+      titleEl.textContent =
+        meta?.code === 'EMAIL_CHANGE_COOLDOWN'
+          ? 'Email change locked'
+          : meta?.code === 'OTP_DAILY_LIMIT'
+            ? 'Daily code limit reached'
+            : 'Could not send code';
+    }
+    if (msgEl) msgEl.textContent = errorMsg || 'Unable to send verification code.';
+    if (retryBtn) retryBtn.disabled = isLimit;
+  } else if (mode === 'ready') {
+    const statusEl = document.getElementById('verify-email-otp-status');
+    if (statusEl && email) {
+      statusEl.innerHTML = `We sent a 6-digit code to <strong data-i18n-skip class="text-[var(--sy-text)]">${escapeHtml(email)}</strong>.`;
+    }
+    bindVerifyEmailOtpBoxes();
+    setTimeout(() => getVerifyEmailOtpBoxes()[0]?.focus(), 80);
+  } else if (mode === 'success') {
+    const emailEl = document.getElementById('verify-email-success-email');
+    const subEl = document.getElementById('verify-email-success-sub');
+    if (emailEl) emailEl.textContent = email;
+    if (subEl) {
+      subEl.textContent =
+        meta?.mode === 'account'
+          ? 'Your email is now securely linked to your account. You can change it again after 72 hours.'
+          : 'Your recovery email has been verified successfully.';
+    }
+  }
+}
+
 async function sendVerifyOtpRequest(
   email: string,
   mode: 'account' | 'recovery-2fa' | 'recovery-chatlock' = 'account',
-): Promise<{ ok: boolean; error?: string }> {
+): Promise<{ ok: boolean; error?: string; code?: string; resetAt?: number; retryAfterSec?: number }> {
   const user = auth.currentUser;
   if (!user) return { ok: false, error: 'Please sign in first.' };
   const token = await user.getIdToken();
@@ -1726,16 +1886,23 @@ async function sendVerifyOtpRequest(
     },
     body: JSON.stringify(payload),
   });
-  const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    error?: string;
+    code?: string;
+    resetAt?: number;
+    retryAfterSec?: number;
+  };
   if (!res.ok || !data.ok) {
-    return { ok: false, error: data.error || 'Unable to send verification code.' };
+    return {
+      ok: false,
+      error: data.error || 'Unable to send verification code.',
+      code: data.code,
+      resetAt: data.resetAt,
+      retryAfterSec: data.retryAfterSec,
+    };
   }
   return { ok: true };
-}
-
-function setVerifyOtpStatusText(htmlText: string): void {
-  const statusEl = document.getElementById('verify-email-otp-status');
-  if (statusEl) statusEl.innerHTML = htmlText;
 }
 
 export async function openVerifyEmailOtpSheet(
@@ -1755,7 +1922,6 @@ export async function openVerifyEmailOtpSheet(
   pendingVerifyOnSuccess = onVerified || null;
 
   const titleEl = document.getElementById('verify-email-otp-title');
-  const codeInput = document.getElementById('verify-email-otp-code') as HTMLInputElement | null;
   if (titleEl) {
     titleEl.textContent =
       mode === 'recovery-2fa'
@@ -1764,33 +1930,28 @@ export async function openVerifyEmailOtpSheet(
           ? 'Verify Recovery Email'
           : 'Verify Email';
   }
-  if (codeInput) codeInput.value = '';
+  clearVerifyEmailOtpBoxes();
+  bindVerifyEmailOtpBoxes();
   setPasswordInlineError('verify-email-otp-error', null);
-  setVerifyOtpStatusText(
-    `Sending a 6-digit verification code to <strong data-i18n-skip class="text-[var(--sy-text)]">${escapeHtml(email)}</strong>...`,
-  );
-
-  // Open the bottom sheet immediately so the user sees the 6-digit code sending state right away
+  stopOtpResendTimer('btn-resend-verify-otp', 'Resend 6-digit code');
+  setVerifyEmailSheetView('sending', email);
   openBottomSheet('sheet-verify-email-otp');
-  setTimeout(() => codeInput?.focus(), 80);
 
   try {
     const result = await sendVerifyOtpRequest(email, mode);
     if (!result.ok) {
-      setVerifyOtpStatusText(
-        `Enter the 6-digit verification code for <strong data-i18n-skip class="text-[var(--sy-text)]">${escapeHtml(email)}</strong>.`,
-      );
-      setPasswordInlineError('verify-email-otp-error', result.error || 'Unable to send verification code.');
+      setVerifyEmailSheetView('error', email, result.error || 'Unable to send verification code.', {
+        code: result.code,
+        mode,
+      });
       return false;
     }
-    setVerifyOtpStatusText(
-      `A 6-digit verification code has been sent to <strong data-i18n-skip class="text-[var(--sy-text)]">${escapeHtml(email)}</strong>. Enter it below.`,
-    );
+    setVerifyEmailSheetView('ready', email, '', { mode });
     startOtpResendTimer('btn-resend-verify-otp', 60, 'Resend 6-digit code');
-    showToast('6-digit verification code sent! Check your inbox.', 'success');
+    showToast('6-digit verification code sent!', 'success');
     return true;
   } catch (err) {
-    setPasswordInlineError('verify-email-otp-error', formatFriendlyError(err, 'Unable to send verification code.'));
+    setVerifyEmailSheetView('error', email, formatFriendlyError(err, 'Unable to send verification code.'), { mode });
     return false;
   }
 }
@@ -1815,22 +1976,24 @@ export async function verifyRecoveryEmail(target: '2fa' | 'chatlock'): Promise<v
 export async function resendVerifyEmailOtp(): Promise<void> {
   if (!pendingVerifyEmail) return;
   setPasswordInlineError('verify-email-otp-error', null);
-  setVerifyOtpStatusText(
-    `Sending a new 6-digit verification code to <strong data-i18n-skip class="text-[var(--sy-text)]">${escapeHtml(pendingVerifyEmail)}</strong>...`,
-  );
+  clearVerifyEmailOtpBoxes();
+  setVerifyEmailSheetView('sending', pendingVerifyEmail);
   try {
     const res = await sendVerifyOtpRequest(pendingVerifyEmail, pendingVerifyMode);
     if (!res.ok) {
-      setPasswordInlineError('verify-email-otp-error', res.error || 'Unable to resend code.');
+      setVerifyEmailSheetView('error', pendingVerifyEmail, res.error || 'Unable to resend code.', {
+        code: res.code,
+        mode: pendingVerifyMode,
+      });
       return;
     }
-    setVerifyOtpStatusText(
-      `A new 6-digit verification code has been sent to <strong data-i18n-skip class="text-[var(--sy-text)]">${escapeHtml(pendingVerifyEmail)}</strong>.`,
-    );
+    setVerifyEmailSheetView('ready', pendingVerifyEmail, '', { mode: pendingVerifyMode });
     startOtpResendTimer('btn-resend-verify-otp', 60, 'Resend 6-digit code');
-    showToast('Verification code sent! Check your inbox.', 'success');
+    showToast('Verification code sent!', 'success');
   } catch (err) {
-    setPasswordInlineError('verify-email-otp-error', formatFriendlyError(err, 'Unable to resend code.'));
+    setVerifyEmailSheetView('error', pendingVerifyEmail, formatFriendlyError(err, 'Unable to resend code.'), {
+      mode: pendingVerifyMode,
+    });
   }
 }
 
@@ -1871,7 +2034,13 @@ export async function submitVerifyEmailOtp(): Promise<void> {
         },
         body: JSON.stringify(payload),
       });
-      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; email?: string; error?: string };
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        email?: string;
+        error?: string;
+        emailVerifiedAt?: number;
+        emailChangeAllowedAt?: number;
+      };
       if (!res.ok || !data.ok) {
         setPasswordInlineError('verify-email-otp-error', data.error || 'Incorrect verification code.');
         return;
@@ -1882,6 +2051,10 @@ export async function submitVerifyEmailOtp(): Promise<void> {
         appState.myData.email = verifiedEmail;
         appState.myData.verifiedEmail = verifiedEmail;
         appState.myData.emailVerified = true;
+        appState.myData.emailVerifiedAt = Number(data.emailVerifiedAt || Date.now());
+        appState.myData.emailChangeAllowedAt = Number(
+          data.emailChangeAllowedAt || appState.myData.emailVerifiedAt + 72 * 60 * 60 * 1000,
+        );
         await user.getIdToken(true).catch(() => {});
       }
       if (pendingVerifyMode === 'recovery-2fa') {
@@ -1899,13 +2072,8 @@ export async function submitVerifyEmailOtp(): Promise<void> {
       pendingVerifyEmail = '';
       pendingVerifyMode = 'account';
       pendingVerifyOnSuccess = null;
-      closeBottomSheet('sheet-verify-email-otp');
-      showToast(
-        modeWas === 'account'
-          ? 'Email verified and linked to your account!'
-          : 'Recovery email verified successfully!',
-        'success',
-      );
+      stopOtpResendTimer('btn-resend-verify-otp', 'Resend 6-digit code');
+      setVerifyEmailSheetView('success', verifiedEmail, '', { mode: modeWas });
       cb?.(verifiedEmail);
     } catch (err) {
       setPasswordInlineError('verify-email-otp-error', formatFriendlyError(err, 'Verification failed.'));
@@ -1941,12 +2109,15 @@ export async function removeVerifiedAccountEmail(): Promise<boolean> {
       appState.myData.email = '';
       appState.myData.emailVerified = false;
       appState.myData.verifiedEmail = '';
+      appState.myData.emailVerifiedAt = 0;
+      appState.myData.emailChangeAllowedAt = 0;
     }
     const input = document.getElementById('account-email-input') as HTMLInputElement | null;
     if (input) input.value = '';
     document.getElementById('btn-account-email-remove')?.classList.add('hidden');
     syncTelegramSettingsOverview();
     await user.getIdToken(true).catch(() => {});
+    closeBottomSheet('sheet-account-email-verify');
     showToast('Email removed and freed for reuse.', 'success');
     return true;
   } catch (err) {

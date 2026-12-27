@@ -18,6 +18,7 @@ import reportsHandler from './netlify/functions/reports.ts';
 import security2faHandler from './netlify/functions/security-2fa.ts';
 import securityAccountsHandler from './netlify/functions/security-accounts.ts';
 import securityChatlockHandler from './netlify/functions/security-chatlock.ts';
+import securityConvlockHandler from './netlify/functions/security-convlock.ts';
 import securitySessionHandler from './netlify/functions/security-session.ts';
 import sharePreviewHandler from './netlify/functions/share-preview.ts';
 
@@ -37,6 +38,7 @@ const FUNCTION_MAP: Record<string, WebFn> = {
   'auth-email-otp': authEmailOtpHandler,
   'delete-account': deleteAccountHandler,
   'security-chatlock': securityChatlockHandler,
+  'security-convlock': securityConvlockHandler,
   'security-2fa': security2faHandler,
   'security-accounts': securityAccountsHandler,
   'security-session': securitySessionHandler,

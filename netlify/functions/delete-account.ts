@@ -342,7 +342,7 @@ export default async function handler(req: Request): Promise<Response> {
       await rtdb.ref(`email_otp_pending/delete_${caller.uid}`).set(record);
 
       const userProfileSnap = await rtdb.ref(`users/${caller.uid}`).get().catch(() => null);
-      const userProfile = (userProfileSnap?.val() || {}) as { name?: string; username?: string; pfp?: string };
+      const userProfile = (userProfileSnap?.val() || {}) as { name?: string; username?: string; pfp?: string; isVerified?: boolean };
       const rawPfp = String(userProfile.pfp || '').trim();
       const tpl = buildSyphraOtpEmailTemplate({
         purpose: 'delete',
@@ -350,6 +350,7 @@ export default async function handler(req: Request): Promise<Response> {
         recipientEmail: verifiedEmail,
         recipientName: String(userProfile.name || userProfile.username || '').trim().slice(0, 80),
         recipientAvatarUrl: /^https:\/\//i.test(rawPfp) && rawPfp.length <= 512 ? rawPfp : '',
+        recipientVerified: Boolean(userProfile.isVerified),
         expiresMinutes: 10,
         siteUrl: getSiteOrigin(req),
       });

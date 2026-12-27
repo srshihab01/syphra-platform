@@ -3736,18 +3736,52 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
 
     // Clean reply jump propagation guard & Telegram-style Profile Insights + Archive tabs/controls
     const chatSrc = readFileSync('src/chat/chat.ts', 'utf8');
+    const chatThemesSrc = readFileSync('src/chat/chatThemes.ts', 'utf8');
+    const convLockFnSrc = readFileSync('netlify/functions/security-convlock.ts', 'utf8');
+    const convLockUiSrc = readFileSync('src/security/convLock.ts', 'utf8');
     expect(chatSrc).toContain('data-reply-jump="1"');
     expect(chatSrc).toContain('data-chat-media-bubble="1"');
-    expect(chatSrc).toContain('data-chat-media-download="1"');
+    expect(chatSrc).not.toContain('data-chat-media-download="1"');
+    expect(chatSrc).toContain('sy-media-sending-overlay');
+    expect(chatSrc).toContain('sy-chat-date-divider');
+    expect(chatSrc).toContain('renderMessageStatusIndicator');
+    expect(chatSrc).toContain('toggleArchiveChatConversation');
+    expect(chatThemesSrc).toContain('getScopedChatThemeKey');
+    expect(chatSrc).toContain('getScopedChatThemeKey(');
     expect(html).toContain('id="screen-profile-insights"');
     expect(html).toContain('id="sheet-insight-post-detail"');
     expect(html).toContain('data-insights-range="7d"');
     expect(html).toContain('data-archive-tab="posts"');
     expect(html).toContain('data-archive-tab="reels"');
-    expect(html).toContain('data-archive-tab="stories"');
+    expect(html).toContain('data-archive-tab="chats"');
+    expect(html).not.toContain('data-archive-tab="stories"');
     expect(html).toContain('id="pd-archive-btn"');
     expect(html).toContain('id="reel-opt-archive-btn"');
-    expect(html).toContain('archiveActiveOwnStory()');
+    expect(html).not.toContain('archiveActiveOwnStory()');
+
+    // Separate per-conversation lock system (max 3 conversations, min 6-char password, Settings -> Privacy)
+    expect(html).toContain('id="privacy-sub-convlock-status"');
+    expect(html).toContain('id="sheet-convlock-gate"');
+    expect(html).toContain('id="sheet-convlock-setup"');
+    expect(html).toContain('id="sheet-convlock-disable"');
+    expect(html).toContain('id="sheet-convlock-picker"');
+    expect(html).toContain('id="sheet-convlock-unlock"');
+    expect(convLockFnSrc).toContain('MAX_LOCKED_CONVERSATIONS = 3');
+    expect(convLockFnSrc).toContain("z.string().min(6, 'Conversation lock password must be at least 6 characters.')");
+    expect(convLockUiSrc).toContain('isConversationLockedAndNeedsUnlock');
+    const pickerStart = html.indexOf('id="sheet-convlock-picker"');
+    const pickerEnd = html.indexOf('id="sheet-convlock-unlock"');
+    expect(pickerStart).toBeGreaterThan(-1);
+    expect(pickerEnd).toBeGreaterThan(pickerStart);
+    const pickerHtml = html.slice(pickerStart, pickerEnd);
+    expect(pickerHtml).toContain('id="convlock-picker-search"');
+
+    // 0% blur on chat header & bottom input row
+    expect(cssSrc).toContain('#chat-input-row');
+    const inputRowIdx = html.indexOf('id="chat-input-row"');
+    expect(inputRowIdx).toBeGreaterThan(-1);
+    const inputRowTag = html.slice(Math.max(0, inputRowIdx - 40), inputRowIdx + 220);
+    expect(inputRowTag).not.toContain('backdrop-blur');
 
     // Share profile opens native share / fallback share sheet (never auto-copies)
     expect(html).toContain('id="sheet-share-profile"');

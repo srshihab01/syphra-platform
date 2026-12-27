@@ -33,6 +33,128 @@ const BLOCKED_EMAIL_DOMAINS = new Set([
 
 const OTP_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const OTP_MAX_ATTEMPTS = 5;
+const OTP_DAILY_MAX = 3;
+const OTP_DAILY_WINDOW_MS = 24 * 60 * 60 * 1000; // 24 hours
+const EMAIL_CHANGE_COOLDOWN_MS = 72 * 60 * 60 * 1000; // 72 hours
+
+function formatRemainingDuration(ms: number): string {
+  const totalMinutes = Math.max(1, Math.ceil(ms / 60_000));
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  if (hours > 0 && minutes > 0) return `${hours}h ${minutes}m`;
+  if (hours > 0) return `${hours}h`;
+  return `${minutes} min`;
+}
+
+async function consumeDailyOtpQuota(
+  rtdb: ReturnType<typeof getAdminRtdb>,
+  scopeKey: string,
+): Promise<
+  | { allowed: true; sentAt: number; remainingToday: number; resetAt: number }
+  | { allowed: false; retryAfterSec: number; resetAt: number; error: string }
+> {
+  const now = Date.now();
+  const safeKey = scopeKey.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
+  const quotaRef = rtdb.ref(`email_otp_quota/${safeKey}`);
+  const cutoff = now - OTP_DAILY_WINDOW_MS;
+
+  let blockedResetAt = 0;
+  let countAfter = 0;
+  let earliest = now;
+
+  const tx = await quotaRef.transaction((current) => {
+    const raw = (current && typeof current === 'object' ? (current as { sends?: unknown }).sends : []) as unknown;
+    const list = Array.isArray(raw)
+      ? raw.map((v) => Number(v)).filter((n) => Number.isFinite(n) && n > cutoff)
+      : [];
+    list.sort((a, b) => a - b);
+    if (list.length >= OTP_DAILY_MAX) {
+      blockedResetAt = list[0] + OTP_DAILY_WINDOW_MS;
+      return; // abort
+    }
+    const next = [...list, now];
+    countAfter = next.length;
+    earliest = next[0];
+    return { sends: next, updatedAt: now };
+  });
+
+  if (!tx.committed) {
+    const resetAt = blockedResetAt > now ? blockedResetAt : now + OTP_DAILY_WINDOW_MS;
+    const remainingMs = Math.max(60_000, resetAt - now);
+    const retryAfterSec = Math.ceil(remainingMs / 1000);
+    return {
+      allowed: false,
+      retryAfterSec,
+      resetAt,
+      error: `You have already requested 3 verification codes in the last 24 hours. Please try again in ${formatRemainingDuration(remainingMs)}.`,
+    };
+  }
+
+  return {
+    allowed: true,
+    sentAt: now,
+    remainingToday: Math.max(0, OTP_DAILY_MAX - countAfter),
+    resetAt: earliest + OTP_DAILY_WINDOW_MS,
+  };
+}
+
+async function rollbackDailyOtpQuota(
+  rtdb: ReturnType<typeof getAdminRtdb>,
+  scopeKey: string,
+  sentAt: number,
+): Promise<void> {
+  const safeKey = scopeKey.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
+  const quotaRef = rtdb.ref(`email_otp_quota/${safeKey}`);
+  await quotaRef
+    .transaction((current) => {
+      if (!current || typeof current !== 'object') return current;
+      const raw = (current as { sends?: unknown }).sends;
+      if (!Array.isArray(raw)) return current;
+      let removed = false;
+      const next = raw
+        .map((v) => Number(v))
+        .filter((n) => {
+          if (!removed && n === sentAt) {
+            removed = true;
+            return false;
+          }
+          return Number.isFinite(n);
+        });
+      return { sends: next, updatedAt: Date.now() };
+    })
+    .catch(() => {});
+}
+
+async function getEmailChangeLockState(
+  rtdb: ReturnType<typeof getAdminRtdb>,
+  uid: string,
+): Promise<{ locked: boolean; currentEmail: string; resetAt: number; retryAfterSec: number }> {
+  const snap = await rtdb.ref(`users/${uid}`).get();
+  const data = (snap.val() || {}) as {
+    email?: string;
+    verifiedEmail?: string;
+    emailVerified?: boolean;
+    emailVerifiedAt?: number;
+    emailChangeAllowedAt?: number;
+  };
+  const currentEmail = String(data.verifiedEmail || data.email || '').trim().toLowerCase();
+  const explicitAllowedAt = Number(data.emailChangeAllowedAt || 0);
+  const derivedAllowedAt =
+    data.emailVerified && Number(data.emailVerifiedAt || 0) > 0
+      ? Number(data.emailVerifiedAt) + EMAIL_CHANGE_COOLDOWN_MS
+      : 0;
+  const resetAt = Math.max(explicitAllowedAt, derivedAllowedAt);
+  const now = Date.now();
+  if (data.emailVerified && isStrictRealEmail(currentEmail) && resetAt > now) {
+    return {
+      locked: true,
+      currentEmail,
+      resetAt,
+      retryAfterSec: Math.ceil((resetAt - now) / 1000),
+    };
+  }
+  return { locked: false, currentEmail, resetAt: 0, retryAfterSec: 0 };
+}
 
 function isStrictRealEmail(raw: string): boolean {
   const clean = (raw || '').trim().toLowerCase();
@@ -87,16 +209,16 @@ function getSiteOrigin(req: Request): string {
 async function getRecipientProfileMeta(
   rtdb: ReturnType<typeof getAdminRtdb>,
   uid: string,
-): Promise<{ name: string; avatarUrl: string }> {
+): Promise<{ name: string; avatarUrl: string; isVerified: boolean }> {
   try {
     const snap = await rtdb.ref(`users/${uid}`).get();
-    const data = (snap.val() || {}) as { name?: string; username?: string; pfp?: string };
+    const data = (snap.val() || {}) as { name?: string; username?: string; pfp?: string; isVerified?: boolean };
     const name = String(data.name || data.username || '').trim().slice(0, 80);
     const rawPfp = String(data.pfp || '').trim();
     const avatarUrl = /^https:\/\//i.test(rawPfp) && rawPfp.length <= 512 ? rawPfp : '';
-    return { name, avatarUrl };
+    return { name, avatarUrl, isVerified: Boolean(data.isVerified) };
   } catch {
-    return { name: '', avatarUrl: '' };
+    return { name: '', avatarUrl: '', isVerified: false };
   }
 }
 
@@ -365,7 +487,6 @@ export default async function handler(req: Request): Promise<Response> {
       }
       await enforceRateLimit(`reset_otp_ip_${ip}`, 10, 15 * 60 * 1000);
       const emailHash = hashEmailKey(email);
-      await enforceRateLimit(`reset_otp_mail_${emailHash.slice(0, 24)}`, 5, 15 * 60 * 1000);
 
       const account = await findUidByRealEmail(email);
       if (!account) {
@@ -380,7 +501,19 @@ export default async function handler(req: Request): Promise<Response> {
         return jsonResponse(503, {
           ok: false,
           code: 'MAILER_UNCONFIGURED',
-          error: 'Email OTP service is not configured yet. Please add Brevo API key or Gmail SMTP credentials in Netlify.',
+          error: 'Email OTP service is not configured yet. Please check mail settings on the server.',
+        });
+      }
+
+      const quotaKey = `reset_${account.uid}`;
+      const quota = await consumeDailyOtpQuota(rtdb, quotaKey);
+      if (!quota.allowed) {
+        return jsonResponse(429, {
+          ok: false,
+          code: 'OTP_DAILY_LIMIT',
+          retryAfterSec: quota.retryAfterSec,
+          resetAt: quota.resetAt,
+          error: quota.error,
         });
       }
 
@@ -405,6 +538,7 @@ export default async function handler(req: Request): Promise<Response> {
         recipientEmail: email,
         recipientName: profileMeta.name,
         recipientAvatarUrl: profileMeta.avatarUrl,
+        recipientVerified: profileMeta.isVerified,
         expiresMinutes: 10,
         siteUrl,
       });
@@ -418,6 +552,7 @@ export default async function handler(req: Request): Promise<Response> {
         });
       } catch (mailErr) {
         await rtdb.ref(`email_otp_pending/reset_${emailHash}`).remove().catch(() => {});
+        await rollbackDailyOtpQuota(rtdb, quotaKey, quota.sentAt);
         const info = classifyMailError(mailErr);
         console.error('[auth-email-otp] reset mail send failed:', info.code, mailErr instanceof Error ? mailErr.message : mailErr);
         return jsonResponse(502, {
@@ -438,6 +573,8 @@ export default async function handler(req: Request): Promise<Response> {
         provider: mailResult.provider,
         usedBackup: mailResult.usedBackup,
         expiresInSec: 600,
+        remainingToday: quota.remainingToday,
+        resetAt: quota.resetAt,
       });
     }
 
@@ -570,8 +707,19 @@ export default async function handler(req: Request): Promise<Response> {
           error: 'Please enter a valid real email address (e.g. name@gmail.com).',
         });
       }
-      await enforceRateLimit(`verify_otp_uid_${caller.uid}`, 6, 15 * 60 * 1000);
       await enforceRateLimit(`verify_otp_ip_${ip}`, 12, 15 * 60 * 1000);
+
+      // 72h security lock after an email is verified: prevent changing to a different email
+      const lockState = await getEmailChangeLockState(rtdb, caller.uid);
+      if (lockState.locked && lockState.currentEmail !== email) {
+        return jsonResponse(429, {
+          ok: false,
+          code: 'EMAIL_CHANGE_COOLDOWN',
+          retryAfterSec: lockState.retryAfterSec,
+          resetAt: lockState.resetAt,
+          error: `Your email was recently verified. For account security, you can change it again in ${formatRemainingDuration(lockState.resetAt - Date.now())}.`,
+        });
+      }
 
       const emailHash = hashEmailKey(email);
       const existing = await rtdb.ref(`email_index/${emailHash}`).get();
@@ -601,7 +749,19 @@ export default async function handler(req: Request): Promise<Response> {
         return jsonResponse(503, {
           ok: false,
           code: 'MAILER_UNCONFIGURED',
-          error: 'Email OTP service is not configured yet. Please add Brevo API key or Gmail SMTP credentials in Netlify.',
+          error: 'Email OTP service is not configured yet. Please check mail settings on the server.',
+        });
+      }
+
+      const quotaKey = `verify_${caller.uid}`;
+      const quota = await consumeDailyOtpQuota(rtdb, quotaKey);
+      if (!quota.allowed) {
+        return jsonResponse(429, {
+          ok: false,
+          code: 'OTP_DAILY_LIMIT',
+          retryAfterSec: quota.retryAfterSec,
+          resetAt: quota.resetAt,
+          error: quota.error,
         });
       }
 
@@ -626,6 +786,7 @@ export default async function handler(req: Request): Promise<Response> {
         recipientEmail: email,
         recipientName: profileMeta.name,
         recipientAvatarUrl: profileMeta.avatarUrl,
+        recipientVerified: profileMeta.isVerified,
         expiresMinutes: 10,
         siteUrl,
       });
@@ -639,6 +800,7 @@ export default async function handler(req: Request): Promise<Response> {
         });
       } catch (mailErr) {
         await rtdb.ref(`email_otp_pending/verify_${caller.uid}`).remove().catch(() => {});
+        await rollbackDailyOtpQuota(rtdb, quotaKey, quota.sentAt);
         const info = classifyMailError(mailErr);
         console.error('[auth-email-otp] verify mail send failed:', info.code, mailErr instanceof Error ? mailErr.message : mailErr);
         return jsonResponse(502, {
@@ -654,6 +816,8 @@ export default async function handler(req: Request): Promise<Response> {
         provider: mailResult.provider,
         usedBackup: mailResult.usedBackup,
         expiresInSec: 600,
+        remainingToday: quota.remainingToday,
+        resetAt: quota.resetAt,
       });
     }
 
@@ -709,6 +873,18 @@ export default async function handler(req: Request): Promise<Response> {
         });
       }
 
+      const lockBeforeConfirm = await getEmailChangeLockState(rtdb, caller.uid);
+      if (lockBeforeConfirm.locked && lockBeforeConfirm.currentEmail !== email) {
+        await otpRef.remove().catch(() => {});
+        return jsonResponse(429, {
+          ok: false,
+          code: 'EMAIL_CHANGE_COOLDOWN',
+          retryAfterSec: lockBeforeConfirm.retryAfterSec,
+          resetAt: lockBeforeConfirm.resetAt,
+          error: `Your email was recently verified. For account security, you can change it again in ${formatRemainingDuration(lockBeforeConfirm.resetAt - Date.now())}.`,
+        });
+      }
+
       // Read old email so we release old email_index key immediately!
       const userRef = rtdb.ref(`users/${caller.uid}`);
       const userSnap = await userRef.get();
@@ -721,11 +897,15 @@ export default async function handler(req: Request): Promise<Response> {
         oldEmails.add(userData.email.trim().toLowerCase());
       }
 
+      const verifiedNow = Date.now();
+      const emailChangeAllowedAt = verifiedNow + EMAIL_CHANGE_COOLDOWN_MS;
       const updates: Record<string, unknown> = {
         [`users/${caller.uid}/email`]: email,
         [`users/${caller.uid}/verifiedEmail`]: email,
         [`users/${caller.uid}/emailVerified`]: true,
-        [`users/${caller.uid}/emailChangedAt`]: Date.now(),
+        [`users/${caller.uid}/emailChangedAt`]: verifiedNow,
+        [`users/${caller.uid}/emailVerifiedAt`]: verifiedNow,
+        [`users/${caller.uid}/emailChangeAllowedAt`]: emailChangeAllowedAt,
       };
       for (const oldEmail of oldEmails) {
         if (oldEmail !== email) {
@@ -744,17 +924,36 @@ export default async function handler(req: Request): Promise<Response> {
       }
 
       await logSecurityEvent(caller.uid, 'email_verified', `Verified and linked email ${email}`);
-      return jsonResponse(200, { ok: true, verified: true, email });
+      return jsonResponse(200, {
+        ok: true,
+        verified: true,
+        email,
+        emailVerifiedAt: verifiedNow,
+        emailChangeAllowedAt,
+      });
     }
 
     // Remove linked email -> IMMEDIATELY frees email_index so another account can claim it!
     if (body.action === 'remove_email') {
+      const lockState = await getEmailChangeLockState(rtdb, caller.uid);
+      if (lockState.locked) {
+        return jsonResponse(429, {
+          ok: false,
+          code: 'EMAIL_CHANGE_COOLDOWN',
+          retryAfterSec: lockState.retryAfterSec,
+          resetAt: lockState.resetAt,
+          error: `Your email was recently verified. For account security, you can remove or change it again in ${formatRemainingDuration(lockState.resetAt - Date.now())}.`,
+        });
+      }
+
       const userSnap = await rtdb.ref(`users/${caller.uid}`).get();
       const userData = (userSnap.val() || {}) as { email?: string; verifiedEmail?: string; phone?: string };
       const updates: Record<string, unknown> = {
         [`users/${caller.uid}/emailVerified`]: false,
         [`users/${caller.uid}/verifiedEmail`]: null,
         [`users/${caller.uid}/emailChangedAt`]: Date.now(),
+        [`users/${caller.uid}/emailVerifiedAt`]: null,
+        [`users/${caller.uid}/emailChangeAllowedAt`]: null,
       };
       const emailsToFree = new Set<string>();
       if (userData.verifiedEmail && isStrictRealEmail(userData.verifiedEmail)) {
@@ -795,14 +994,25 @@ export default async function handler(req: Request): Promise<Response> {
           error: 'Please enter a valid real email address (e.g. name@gmail.com).',
         });
       }
-      await enforceRateLimit(`rec_otp_uid_${caller.uid}_${body.target}`, 6, 15 * 60 * 1000);
       await enforceRateLimit(`rec_otp_ip_${ip}`, 12, 15 * 60 * 1000);
 
       if (!mailerStatus.configured) {
         return jsonResponse(503, {
           ok: false,
           code: 'MAILER_UNCONFIGURED',
-          error: 'Email OTP service is not configured yet. Please add Brevo API key or Gmail SMTP credentials in Netlify.',
+          error: 'Email OTP service is not configured yet. Please check mail settings on the server.',
+        });
+      }
+
+      const quotaKey = `recovery_${caller.uid}_${body.target}`;
+      const quota = await consumeDailyOtpQuota(rtdb, quotaKey);
+      if (!quota.allowed) {
+        return jsonResponse(429, {
+          ok: false,
+          code: 'OTP_DAILY_LIMIT',
+          retryAfterSec: quota.retryAfterSec,
+          resetAt: quota.resetAt,
+          error: quota.error,
         });
       }
 
@@ -828,6 +1038,7 @@ export default async function handler(req: Request): Promise<Response> {
         recipientEmail: email,
         recipientName: profileMeta.name,
         recipientAvatarUrl: profileMeta.avatarUrl,
+        recipientVerified: profileMeta.isVerified,
         expiresMinutes: 10,
         siteUrl,
       });
@@ -841,6 +1052,7 @@ export default async function handler(req: Request): Promise<Response> {
         });
       } catch (mailErr) {
         await rtdb.ref(`email_otp_pending/recovery_${caller.uid}_${body.target}`).remove().catch(() => {});
+        await rollbackDailyOtpQuota(rtdb, quotaKey, quota.sentAt);
         const info = classifyMailError(mailErr);
         console.error('[auth-email-otp] recovery mail send failed:', info.code, mailErr instanceof Error ? mailErr.message : mailErr);
         return jsonResponse(502, {
@@ -856,6 +1068,8 @@ export default async function handler(req: Request): Promise<Response> {
         provider: mailResult.provider,
         usedBackup: mailResult.usedBackup,
         expiresInSec: 600,
+        remainingToday: quota.remainingToday,
+        resetAt: quota.resetAt,
       });
     }
 

@@ -16,6 +16,7 @@ import { auth, rtdb } from '../firebase/client';
 import { syncDrawerProfileCard, syncNavActiveIndicator, switchTab } from '../navigation/navigation';
 import { initNotificationsListener } from '../notifications/notifications';
 import { registerActiveSession, verify2FAIfRequired } from '../security/security';
+import { resetConversationLockState } from '../security/convLock';
 import { syncTelegramSettingsOverview } from '../settings/settings';
 import { apiFetch } from '../services/api';
 import type { BroadcastChannelConfig, FeatureLimitsConfig, UserProfile } from '../types/models';
@@ -1534,6 +1535,7 @@ export async function logout(options?: { skipConfirm?: boolean } | Event): Promi
   appState.usersCache.clear();
   appState.isChatUnlocked = false;
   appState.chatLockToken = null;
+  resetConversationLockState();
   try {
     localStorage.removeItem(ME_DISPLAY_CACHE_KEY);
     clearAllAppCaches();

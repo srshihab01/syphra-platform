@@ -615,10 +615,18 @@ export function applyChatRoomThemeToContainer(savedValue: string | null | undefi
   }
 }
 
-export function renderChatThemeSheetGrid(activeChatId: string | null): void {
+export function getScopedChatThemeKey(activeChatId: string | null | undefined, uid?: string | null): string {
+  const safeChatId = (activeChatId || '').trim();
+  const safeUid = (uid || '').trim();
+  if (!safeChatId || !safeUid) return '';
+  return `syphra_chat_theme_${safeUid}_${safeChatId}`;
+}
+
+export function renderChatThemeSheetGrid(activeChatId: string | null, myUid?: string | null): void {
   const grid = document.getElementById('chat-theme-sheet-grid');
   if (!grid) return;
-  const saved = activeChatId ? localStorage.getItem(`syphra_chat_theme_${activeChatId}`) || '' : '';
+  const storageKey = getScopedChatThemeKey(activeChatId, myUid);
+  const saved = storageKey ? localStorage.getItem(storageKey) || '' : '';
   const selectedId = !saved ? 'default' : saved.startsWith('theme:') ? saved.slice(6) : 'upload_image';
 
   grid.innerHTML = CHAT_ROOM_THEMES.map((t) => {

@@ -29,7 +29,13 @@ import {
 import { attachAutoGrowTextarea, autoGrowTextarea } from '../utils/textarea';
 import { getBubbleThemeCornerSvg, getSavedChatBubbleThemeId } from './bubbleThemes';
 import { closeChatAttachSheet, closeChatEmojiDrawer, recordSessionGalleryItem } from './chatComposer';
-import { applyChatRoomThemeToContainer, renderChatThemeSheetGrid } from './chatThemes';
+import { applyChatRoomThemeToContainer, getScopedChatThemeKey, renderChatThemeSheetGrid } from './chatThemes';
+import {
+  isConversationLocked,
+  isConversationLockedAndNeedsUnlock,
+  promptUnlockConversation,
+  refreshConversationLockStatus,
+} from '../security/convLock';
 
 export interface ChatHooks {
   onOpenUserProfile?: (uid: string) => void;
@@ -400,6 +406,7 @@ interface ChatListMetaEntry {
   pinned: boolean;
   muted: boolean;
   unread: boolean;
+  archived: boolean;
 }
 
 const chatListMetaMap = new Map<string, ChatListMetaEntry>();
@@ -556,11 +563,11 @@ function writeChatsDisplayCache(
 function renderChatListSnapshot(
   listEl: HTMLElement,
   myUid: string,
-  raw: Record<string, Partial<ChatSummary> & { unread?: boolean; pinned?: boolean; muted?: boolean }>,
+  raw: Record<string, Partial<ChatSummary> & { unread?: boolean; pinned?: boolean; muted?: boolean; archived?: boolean }>,
   options?: { persistCache?: boolean },
 ): void {
   const items = Object.entries(raw)
-    .filter(([partnerId, val]) => isActiveChatRecord(partnerId, val))
+    .filter(([partnerId, val]) => isActiveChatRecord(partnerId, val) && val?.archived !== true)
     .sort((a, b) => {
       if (a[0] === 'nexgen_broadcast') return -1;
       if (b[0] === 'nexgen_broadcast') return 1;
@@ -610,7 +617,7 @@ function renderChatListSnapshot(
 
   const buildChatRowHtml = (
     partnerId: string,
-    item: Partial<ChatSummary> & { unread?: boolean; pinned?: boolean; muted?: boolean },
+    item: Partial<ChatSummary> & { unread?: boolean; pinned?: boolean; muted?: boolean; archived?: boolean },
     rawName: string,
     pfp: string,
   ): string => {
@@ -618,6 +625,8 @@ function renderChatListSnapshot(
     const isPinned = Boolean(item.pinned);
     const isMuted = Boolean(item.muted);
     const isUnread = Boolean(item.unread);
+    const isArchived = Boolean(item.archived);
+    const isLockedConv = isConversationLocked(partnerId);
 
     chatListMetaMap.set(partnerId, {
       partnerId,
@@ -626,12 +635,16 @@ function renderChatListSnapshot(
       pinned: isPinned,
       muted: isMuted,
       unread: isUnread,
+      archived: isArchived,
     });
 
     const isPartnerVerified = isBroadcast
       ? Boolean(appState.broadcastConfig.isVerified)
       : Boolean(appState.usersCache.get(partnerId)?.isVerified);
     const badge = isPartnerVerified ? getVerifiedBadgeMarkup(14) : '';
+    const lockBadge = isLockedConv
+      ? `<i data-conv-lock-badge class="fas fa-lock text-[10px] text-amber-400 shrink-0" aria-label="Locked"></i>`
+      : '';
     const pinIcon = isPinned
       ? `<i class="fas fa-thumbtack text-[10px] text-blue-500 rotate-45 shrink-0" aria-label="Pinned"></i>`
       : '';
@@ -649,6 +662,8 @@ function renderChatListSnapshot(
         data-chat-unread="${isUnread ? '1' : '0'}"
         data-chat-pinned="${isPinned ? '1' : '0'}"
         data-chat-muted="${isMuted ? '1' : '0'}"
+        data-chat-archived="${isArchived ? '1' : '0'}"
+        data-chat-conv-locked="${isLockedConv ? '1' : '0'}"
         onclick="openChat('${escapeHtml(partnerId)}', '${escapeHtml(rawName)}', '${escapeHtml(pfp)}')"
         class="sy-chat-list-row w-full px-4 py-3 flex items-center gap-3 hover:bg-[var(--sy-surface-muted)] text-left transition"
       >
@@ -656,10 +671,10 @@ function renderChatListSnapshot(
         <div class="flex-1 min-w-0">
           <div class="flex items-center justify-between gap-2">
             <span data-chat-row-title class="text-sm font-black inline-flex items-center min-w-0 max-w-full"><span class="truncate leading-tight">${escapeHtml(rawName)}</span>${badge}</span>
-            <span class="flex items-center gap-1.5 text-[10px] text-[var(--sy-text-muted)] shrink-0">${pinIcon}${muteIcon}${escapeHtml(timeLabel)}</span>
+            <span class="flex items-center gap-1.5 text-[10px] text-[var(--sy-text-muted)] shrink-0"><span data-conv-lock-slot class="inline-flex items-center">${lockBadge}</span>${pinIcon}${muteIcon}${escapeHtml(timeLabel)}</span>
           </div>
           <div class="flex items-center justify-between gap-2 mt-0.5">
-            <p class="text-xs ${isUnread ? 'font-bold text-[var(--sy-text)]' : 'text-[var(--sy-text-secondary)]'} truncate">${escapeHtml(item.lastMsg || '')}</p>
+            <p class="text-xs ${isUnread ? 'font-bold text-[var(--sy-text)]' : 'text-[var(--sy-text-secondary)]'} truncate">${isLockedConv ? 'Locked conversation' : escapeHtml(item.lastMsg || '')}</p>
             ${unreadDot}
           </div>
         </div>
@@ -748,6 +763,7 @@ export function loadChatList(): void {
   const listEl = document.getElementById('chats-list');
   if (!myUid || !listEl) return;
 
+  void refreshConversationLockStatus();
   bindChatListLongPress(listEl);
 
   const hasVisibleRows = Boolean(listEl.querySelector('.sy-chat-list-row'));
@@ -993,6 +1009,13 @@ export async function openChat(partnerUid: string, partnerName: string, partnerP
   const myUid = appState.myData?.uid;
   if (!myUid) return;
 
+  if (isConversationLockedAndNeedsUnlock(partnerUid)) {
+    promptUnlockConversation(partnerUid, partnerName, () => {
+      void openChat(partnerUid, partnerName, partnerPfp);
+    });
+    return;
+  }
+
   pauseAllFeedVideos();
   const sessionToken = ++activeChatSessionToken;
   appState.listeners.unregister('chat:messages');
@@ -1086,8 +1109,9 @@ export async function openChat(partnerUid: string, partnerName: string, partnerP
     }).catch(() => undefined);
   }
 
-  // Apply saved room theme (27 illustrated presets or custom image/color)
-  const savedBg = localStorage.getItem(`syphra_chat_theme_${appState.activeChatId}`);
+  // Apply saved room theme strictly scoped to THIS logged-in account (fixes cross-account theme leak)
+  const themeKey = getScopedChatThemeKey(appState.activeChatId, myUid);
+  const savedBg = themeKey ? localStorage.getItem(themeKey) : null;
   applyChatRoomThemeToContainer(savedBg);
 
   if (isBroadcast) {
@@ -1272,9 +1296,67 @@ export function closeChat(): void {
   appState.activeChatId = null;
   appState.currentChatWithId = null;
   lastLoadedChatEntries = [];
+  applyChatRoomThemeToContainer(null);
   const msgContainer = document.getElementById('messages-container');
   if (msgContainer) msgContainer.innerHTML = '';
   clearReplyPreview();
+}
+
+interface PendingChatMediaItem {
+  key: string;
+  chatId: string;
+  partnerId: string;
+  file: File;
+  kind: 'image' | 'video';
+  caption: string;
+  viewOnce: boolean;
+  localUrl: string;
+  time: number;
+  status: 'sending' | 'failed';
+}
+
+const pendingLocalMediaByChat = new Map<string, PendingChatMediaItem[]>();
+
+function getChatDayKey(ts: number): string {
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return '';
+  return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+}
+
+function formatChatDateDivider(ts: number): string {
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return '';
+  const now = new Date();
+  const todayKey = `${now.getFullYear()}-${now.getMonth()}-${now.getDate()}`;
+  const y = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  const yesterdayKey = `${y.getFullYear()}-${y.getMonth()}-${y.getDate()}`;
+  const msgKey = `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+  if (msgKey === todayKey) return 'Today';
+  if (msgKey === yesterdayKey) return 'Yesterday';
+  if (d.getFullYear() === now.getFullYear()) {
+    return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  }
+  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+function renderMessageStatusIndicator(
+  isMe: boolean,
+  status: ChatMessage['status'] | 'sending' | 'failed' | undefined,
+): string {
+  if (!isMe) return '';
+  if (status === 'sending') {
+    return `<span class="sy-msg-status" title="Sending" aria-label="Sending"><span class="sy-msg-status-sending"></span></span>`;
+  }
+  if (status === 'failed') {
+    return `<span class="sy-msg-status sy-msg-status-failed" title="Failed to send" aria-label="Failed">!</span>`;
+  }
+  if (status === 'seen') {
+    return `<span class="sy-msg-status" title="Read" aria-label="Read"><span class="sy-msg-status-seen"></span></span>`;
+  }
+  if (status === 'delivered') {
+    return `<span class="sy-msg-status" title="Delivered" aria-label="Delivered"><span class="sy-msg-status-delivered"><i></i><i></i></span></span>`;
+  }
+  return `<span class="sy-msg-status" title="Sent" aria-label="Sent"><span class="sy-msg-status-sent"></span></span>`;
 }
 
 function renderChatMessageEntries(
@@ -1282,7 +1364,26 @@ function renderChatMessageEntries(
   entries: Array<[string, ChatMessage]>,
   myUid: string,
 ): void {
-  if (entries.length === 0) {
+  const activeId = appState.activeChatId || '';
+  const pendingItems = activeId ? pendingLocalMediaByChat.get(activeId) || [] : [];
+  const mergedEntries: Array<[string, ChatMessage, PendingChatMediaItem?]> = entries.map(([k, m]) => [k, m]);
+  pendingItems.forEach((p) => {
+    mergedEntries.push([
+      p.key,
+      {
+        sender: myUid,
+        text: p.caption,
+        mediaUrl: p.localUrl,
+        mediaType: p.kind,
+        time: p.time,
+        status: p.status === 'failed' ? 'sent' : 'sent',
+        viewOnce: p.viewOnce,
+      },
+      p,
+    ]);
+  });
+
+  if (mergedEntries.length === 0) {
     container.innerHTML = `<p class="text-center text-xs text-[var(--sy-text-muted)] py-12 font-semibold">No messages yet. Say hello!</p>`;
     return;
   }
@@ -1292,12 +1393,140 @@ function renderChatMessageEntries(
       ? `<div class="text-center pb-2"><button type="button" onclick="loadOlderChatMessages()" class="px-3 py-1 rounded-full bg-[var(--sy-surface)] border border-[var(--sy-border)] text-[10px] font-bold text-blue-500">Load older messages</button></div>`
       : '';
 
+  let prevDayKey = '';
+  const chunks: string[] = [];
+  for (const [key, msg, pendingMeta] of mergedEntries) {
+    const dayKey = getChatDayKey(msg.time);
+    if (dayKey && dayKey !== prevDayKey) {
+      prevDayKey = dayKey;
+      const label = formatChatDateDivider(msg.time);
+      if (label) {
+        chunks.push(`<div class="sy-chat-date-divider"><span>${escapeHtml(label)}</span></div>`);
+      }
+    }
+    chunks.push(renderMessageBubble(key, msg, myUid, pendingMeta));
+  }
+
   stopAllVoiceNotePlayback();
-  container.innerHTML = loadOlderBtn + entries.map(([key, msg]) => renderMessageBubble(key, msg, myUid)).join('');
+  container.innerHTML = loadOlderBtn + chunks.join('');
   bindChatVoicePlayers(container);
   bindChatMessageLongPress(container);
   filterActiveChatMessages();
   container.scrollTop = container.scrollHeight;
+}
+
+async function runPendingChatMediaUpload(item: PendingChatMediaItem): Promise<void> {
+  const myData = appState.myData;
+  if (!myData || !rtdb) return;
+
+  const rerenderIfActive = () => {
+    const container = document.getElementById('messages-container');
+    if (container && appState.activeChatId === item.chatId && appState.myData?.uid) {
+      renderChatMessageEntries(container, lastLoadedChatEntries, appState.myData.uid);
+    }
+  };
+
+  try {
+    const res = await uploadMediaFile(item.file, item.kind, { folder: 'syphra/chat' });
+    recordSessionGalleryItem(res.url, item.kind, item.file.name);
+
+    const isGroup = item.partnerId.startsWith('-');
+    const isBroadcast = item.partnerId === 'nexgen_broadcast';
+    const msgPath = isBroadcast
+      ? 'chats/nexgen_broadcast/messages'
+      : isGroup
+        ? `group_messages/${item.partnerId}`
+        : `chats/${item.chatId}/messages`;
+
+    const selfDestruct = localStorage.getItem('syphra_secure_destruct') === 'true';
+    const nowTs = Date.now();
+    const payload: ChatMessage = {
+      sender: myData.uid,
+      text: item.caption,
+      mediaUrl: res.url,
+      mediaType: item.kind,
+      time: nowTs,
+      status: 'sent',
+      ...(selfDestruct ? { expiresAt: nowTs + 24 * 60 * 60 * 1000 } : {}),
+      ...(item.viewOnce ? { viewOnce: true, viewOnceOpened: false } : {}),
+    };
+
+    await push(ref(rtdb, msgPath), payload);
+
+    const previewSummary = item.viewOnce
+      ? item.kind === 'video'
+        ? '1 Video'
+        : '1 Photo'
+      : item.caption || (item.kind === 'video' ? 'Video' : 'Photo');
+
+    if (!isBroadcast && !isGroup) {
+      const pName = appState.currentChatWithId === item.partnerId ? appState.currentChatWithName : '';
+      const pPfp = appState.currentChatWithId === item.partnerId ? appState.currentChatWithPfp : '';
+      await Promise.all([
+        update(ref(rtdb, `user_chats/${myData.uid}/${item.partnerId}`), {
+          ...(pName ? { name: pName } : {}),
+          ...(pPfp ? { pfp: pPfp } : {}),
+          lastMsg: previewSummary,
+          time: nowTs,
+          unread: false,
+        }),
+        update(ref(rtdb, `user_chats/${item.partnerId}/${myData.uid}`), {
+          name: myData.name,
+          pfp: myData.pfp,
+          lastMsg: previewSummary,
+          time: nowTs,
+          unread: true,
+        }),
+      ]);
+    } else if (isGroup) {
+      const grpSnap = await get(ref(rtdb, `groups/${item.partnerId}`));
+      if (grpSnap.exists()) {
+        const grp = grpSnap.val() as GroupRecord;
+        const members = Object.keys(grp.members || {});
+        const isGroupAdmin = grp.owner === myData.uid || Boolean(grp.admins?.[myData.uid]);
+        const updates: Record<string, unknown> = {};
+        if (isGroupAdmin) {
+          updates[`groups/${item.partnerId}/lastMsg`] = previewSummary;
+          updates[`groups/${item.partnerId}/time`] = nowTs;
+        }
+        members.forEach((mUid) => {
+          updates[`user_chats/${mUid}/${item.partnerId}`] = {
+            name: grp.name,
+            pfp: grp.pfp,
+            lastMsg: previewSummary,
+            time: nowTs,
+            unread: mUid !== myData.uid,
+          };
+        });
+        if (Object.keys(updates).length > 0) {
+          await update(ref(rtdb), updates);
+        }
+      }
+    }
+
+    const list = pendingLocalMediaByChat.get(item.chatId) || [];
+    const nextList = list.filter((p) => p.key !== item.key);
+    if (nextList.length > 0) pendingLocalMediaByChat.set(item.chatId, nextList);
+    else pendingLocalMediaByChat.delete(item.chatId);
+    URL.revokeObjectURL(item.localUrl);
+    rerenderIfActive();
+  } catch (err) {
+    item.status = 'failed';
+    rerenderIfActive();
+    showToast(formatFriendlyError(err, 'Media upload failed. Tap bubble to retry.'), 'error');
+  }
+}
+
+export function retryPendingChatMedia(chatId: string, key: string): void {
+  const list = pendingLocalMediaByChat.get(chatId);
+  const item = list?.find((p) => p.key === key);
+  if (!item || !requireOnline()) return;
+  item.status = 'sending';
+  const container = document.getElementById('messages-container');
+  if (container && appState.activeChatId === chatId && appState.myData?.uid) {
+    renderChatMessageEntries(container, lastLoadedChatEntries, appState.myData.uid);
+  }
+  void runPendingChatMediaUpload(item);
 }
 
 export function loadMessages(expectedToken = activeChatSessionToken): void {
@@ -1327,6 +1556,23 @@ export function loadMessages(expectedToken = activeChatSessionToken): void {
     lastLoadedChatEntries = entries;
     writeCachedChatMessages(activeId, entries);
     renderChatMessageEntries(container, entries, myUid);
+
+    // Update 1:1 message delivery/read receipts automatically
+    if (!isGroup && activeId !== 'nexgen_broadcast' && rtdb) {
+      const readOn = isReadReceiptsEnabled();
+      const statusUpdates: Record<string, 'delivered' | 'seen'> = {};
+      for (const [key, m] of entries) {
+        if (!m || m.sender === myUid) continue;
+        if (readOn && m.status !== 'seen') {
+          statusUpdates[`chats/${activeId}/messages/${key}/status`] = 'seen';
+        } else if (!readOn && m.status === 'sent') {
+          statusUpdates[`chats/${activeId}/messages/${key}/status`] = 'delivered';
+        }
+      }
+      if (Object.keys(statusUpdates).length > 0) {
+        void update(ref(rtdb), statusUpdates).catch(() => undefined);
+      }
+    }
   };
 
   // Fire a parallel one-shot get() for fastest first paint alongside the real-time listener
@@ -1641,12 +1887,18 @@ function formatCallLogDuration(sec?: number): string {
   return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
 }
 
-function renderMessageBubble(key: string, msg: ChatMessage, myUid: string): string {
+function renderMessageBubble(
+  key: string,
+  msg: ChatMessage,
+  myUid: string,
+  pendingMeta?: PendingChatMediaItem,
+): string {
   const isMe = msg.sender === myUid;
   const bubbleClass = isMe ? 'chat-bubble-me sy-chat-bubble-out' : 'chat-bubble-them sy-chat-bubble-in';
   const alignClass = isMe ? 'items-end' : 'items-start';
-  const safeUrl = sanitizeUrl(msg.mediaUrl);
+  const safeUrl = pendingMeta?.localUrl || sanitizeUrl(msg.mediaUrl);
   const timeStr = new Date(msg.time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const statusIcon = renderMessageStatusIndicator(isMe, pendingMeta ? pendingMeta.status : msg.status);
 
   // Structured Call Log card (Missed call / Ended call duration + Call Back button)
   if (msg.type === 'call_log' && !msg.isDeleted) {
@@ -1917,19 +2169,29 @@ function renderMessageBubble(key: string, msg: ChatMessage, myUid: string): stri
     (msg.mediaType === 'image' || msg.mediaType === 'video');
 
   if (isCleanMedia) {
-    const ext = msg.mediaType === 'video' ? 'mp4' : 'jpg';
-    const mediaFileName = buildSafeDownloadName(
-      msg.fileName || `syphra-${msg.mediaType === 'video' ? 'video' : 'photo'}-${msg.time || Date.now()}`,
-      ext,
-    );
     const captionBlock = cleanText
-      ? `<div class="mt-1.5 px-3 py-1.5 rounded-xl bg-black/45 text-white text-[12.5px] leading-snug break-words whitespace-pre-wrap max-w-[248px]">${linkifyText(cleanText, { linkClass: 'underline underline-offset-2 text-blue-200 hover:text-white break-all' })}</div>`
+      ? `<div class="mt-1 px-3 py-1.5 rounded-xl bg-black/55 text-white text-[12.5px] leading-snug break-words whitespace-pre-wrap max-w-[248px]">${linkifyText(cleanText, { linkClass: 'underline underline-offset-2 text-blue-200 hover:text-white break-all' })}<span class="float-right ml-2 mt-1 text-[9.5px] leading-none font-semibold text-white/85 tabular-nums inline-flex items-center">${escapeHtml(timeStr)}${statusIcon}</span></div>`
       : '';
     const replyBlock = replyHtml
       ? `<div class="max-w-[248px] text-white">${replyHtml}</div>`
       : '';
     const forwardedBlock = forwardedHtml
       ? `<div class="text-white/90 px-1">${forwardedHtml}</div>`
+      : '';
+    const sendingOverlay = pendingMeta
+      ? pendingMeta.status === 'failed'
+        ? `<button type="button" onclick="event.stopPropagation(); retryPendingChatMedia('${escapeHtml(pendingMeta.chatId)}','${escapeHtml(pendingMeta.key)}')" class="sy-media-sending-overlay text-white">
+             <span class="w-10 h-10 rounded-full bg-rose-600/90 border border-white/25 flex items-center justify-center text-sm shadow-lg"><i class="fas fa-rotate-right"></i></span>
+             <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-black/60">Tap to retry</span>
+           </button>`
+        : `<div class="sy-media-sending-overlay pointer-events-none">
+             <div class="sy-media-sending-ring">
+               <span class="sy-media-sending-arc"></span>
+             </div>
+           </div>`
+      : '';
+    const overlayTimeBadge = !cleanText
+      ? `<span class="absolute bottom-2 right-2 z-10 pointer-events-none text-[10px] leading-none font-semibold text-white/95 bg-black/55 px-1.5 py-0.5 rounded-full tabular-nums inline-flex items-center shadow-sm">${escapeHtml(timeStr)}${statusIcon}</span>`
       : '';
     return `
       <div id="chat-msg-${escapeHtml(key)}" data-bubble-theme-row="1" class="flex flex-col ${alignClass} group sy-msg-enter shrink-0">
@@ -1938,29 +2200,17 @@ function renderMessageBubble(key: string, msg: ChatMessage, myUid: string): stri
           data-chat-media-bubble="1"
           data-chat-msg-key="${escapeHtml(key)}"
           data-chat-msg-sender="${escapeHtml(msg.sender)}"
-          onclick="openMessageReactionPanel('${escapeHtml(key)}', '${escapeHtml(msg.sender)}')"
-          ondblclick="quickHeartMessage('${escapeHtml(key)}')"
+          ${pendingMeta ? '' : `onclick="openMessageReactionPanel('${escapeHtml(key)}', '${escapeHtml(msg.sender)}')" ondblclick="quickHeartMessage('${escapeHtml(key)}')"`}
           class="relative max-w-[248px] flex flex-col ${isMe ? 'items-end' : 'items-start'} cursor-pointer isolate"
         >
           ${forwardedBlock}
           ${replyBlock}
-          ${mediaHtml}
-          ${captionBlock}
-          <div class="mt-1 px-0.5 flex items-center gap-2 ${isMe ? 'justify-end' : 'justify-start'} w-full">
-            <button
-              type="button"
-              data-chat-media-download="1"
-              onclick="event.stopPropagation(); downloadChatMedia('${escapeHtml(safeUrl)}','${escapeHtml(mediaFileName)}','${ext}')"
-              ondblclick="event.stopPropagation()"
-              onpointerdown="event.stopPropagation()"
-              aria-label="Download media"
-              title="Download"
-              class="w-6 h-6 rounded-full bg-black/45 hover:bg-black/65 border border-white/20 text-white flex items-center justify-center text-[10px] shadow-sm transition active:scale-90 shrink-0"
-            >
-              <i class="fas fa-download"></i>
-            </button>
-            <span class="text-[10px] leading-none font-semibold text-white/90 bg-black/45 px-2 py-1 rounded-full tabular-nums shadow-sm">${escapeHtml(timeStr)}</span>
+          <div class="relative rounded-2xl overflow-hidden max-w-[248px]">
+            ${mediaHtml}
+            ${sendingOverlay}
+            ${overlayTimeBadge}
           </div>
+          ${captionBlock}
         </div>
         ${reactionsBadge}
       </div>`;
@@ -1989,7 +2239,7 @@ function renderMessageBubble(key: string, msg: ChatMessage, myUid: string): stri
         ${richCardHtml}
         ${mediaHtml}
         ${textHtml}
-        <p class="text-[9.5px] leading-none clear-both ${isBorderlessSticker ? 'text-white/90 bg-black/45 inline-block px-1.5 py-0.5 rounded-full mt-1 self-end' : 'opacity-70 mt-1.5 text-right'}">${escapeHtml(timeStr)}</p>
+        <p class="text-[9.5px] leading-none clear-both flex items-center justify-end ${isBorderlessSticker ? 'text-white/90 bg-black/45 px-1.5 py-0.5 rounded-full mt-1 self-end' : 'opacity-75 mt-1.5 text-right'}"><span>${escapeHtml(timeStr)}</span>${statusIcon}</p>
       </div>
       ${reactionsBadge}
     </div>`;
@@ -2578,15 +2828,17 @@ export async function toggleBlockUser(): Promise<void> {
 
 export function openChatThemeModal(): void {
   document.getElementById('chat-dropdown-menu')?.classList.add('hidden');
-  renderChatThemeSheetGrid(appState.activeChatId);
+  renderChatThemeSheetGrid(appState.activeChatId, appState.myData?.uid);
   openBottomSheet('sheet-chat-theme');
 }
 
 export function setChatTheme(colorOrUrl: string): void {
-  if (!appState.activeChatId) return;
-  localStorage.setItem(`syphra_chat_theme_${appState.activeChatId}`, colorOrUrl);
+  const myUid = appState.myData?.uid;
+  const themeKey = getScopedChatThemeKey(appState.activeChatId, myUid);
+  if (!appState.activeChatId || !themeKey) return;
+  localStorage.setItem(themeKey, colorOrUrl);
   applyChatRoomThemeToContainer(colorOrUrl);
-  renderChatThemeSheetGrid(appState.activeChatId);
+  renderChatThemeSheetGrid(appState.activeChatId, myUid);
   closeBottomSheet('sheet-chat-theme');
   showToast('Chat theme updated', 'success');
 }
@@ -3043,32 +3295,45 @@ export function setupChatInputAndMediaHandlers(): void {
     });
 
     if (submitBtn) {
-      submitBtn.onclick = async () => {
+      submitBtn.onclick = () => {
         if (!pendingChatMediaFile || !requireOnline()) return;
-        await runLockedAction('chat:upload-media', async () => {
-          if (!pendingChatMediaFile) return;
-          const overlay = document.getElementById('upload-progress-overlay');
-          overlay?.classList.remove('hidden');
-          try {
-            const kind = pendingChatMediaFile.type.startsWith('video/') ? 'video' : 'image';
-            const res = await uploadMediaFile(pendingChatMediaFile, kind, { folder: 'syphra/chat' });
-            recordSessionGalleryItem(res.url, kind, pendingChatMediaFile.name);
-            await sendMessage({
-              url: res.url,
-              type: kind,
-              caption: capInput?.value.trim() || '',
-              viewOnce: pendingChatViewOnce,
-            });
-            pendingChatMediaFile = null;
-            pendingChatViewOnce = false;
-            syncViewOnceToggleUi();
-            closeBottomSheet('sheet-captured-preview');
-          } catch (err) {
-            showToast(formatFriendlyError(err, 'Media upload failed. Please try again.'), 'error');
-          } finally {
-            overlay?.classList.add('hidden');
-          }
-        });
+        const activeId = appState.activeChatId;
+        const partnerId = appState.currentChatWithId;
+        const myUid = appState.myData?.uid;
+        if (!activeId || !partnerId || !myUid) return;
+
+        const fileToSend = pendingChatMediaFile;
+        const kind: 'image' | 'video' = fileToSend.type.startsWith('video/') ? 'video' : 'image';
+        const captionText = capInput?.value.trim() || '';
+        const viewOnceFlag = pendingChatViewOnce;
+
+        pendingChatMediaFile = null;
+        pendingChatViewOnce = false;
+        syncViewOnceToggleUi();
+        closeBottomSheet('sheet-captured-preview');
+
+        const localUrl = URL.createObjectURL(fileToSend);
+        const pendingItem: PendingChatMediaItem = {
+          key: `pending_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          chatId: activeId,
+          partnerId,
+          file: fileToSend,
+          kind,
+          caption: captionText,
+          viewOnce: viewOnceFlag,
+          localUrl,
+          time: Date.now(),
+          status: 'sending',
+        };
+        const list = pendingLocalMediaByChat.get(activeId) || [];
+        list.push(pendingItem);
+        pendingLocalMediaByChat.set(activeId, list);
+        const msgContainer = document.getElementById('messages-container');
+        if (msgContainer && appState.activeChatId === activeId) {
+          renderChatMessageEntries(msgContainer, lastLoadedChatEntries, myUid);
+        }
+
+        void runPendingChatMediaUpload(pendingItem);
       };
     }
 
@@ -3343,12 +3608,23 @@ export function openChatConversationOptions(partnerId: string): void {
   const rows: string[] = [];
 
   if (!isBroadcast) {
+    const isArchived = Boolean(
+      chatListMetaMap.get(partnerId)?.archived ?? rowEl?.dataset.chatArchived === '1',
+    );
     rows.push(
       rowBtn(
         `<i class="fas fa-thumbtack ${isPinned ? 'text-slate-400' : 'text-blue-500'} text-sm"></i>`,
         isPinned ? 'Unpin Chat' : 'Pin Chat',
         isPinned ? 'Remove from top of Chats list' : 'Keep this conversation pinned at the top',
         'togglePinChatConversation()',
+      ),
+    );
+    rows.push(
+      rowBtn(
+        `<i class="fas ${isArchived ? 'fa-box-open text-emerald-500' : 'fa-box-archive text-indigo-500'} text-sm"></i>`,
+        isArchived ? 'Unarchive Conversation' : 'Archive Conversation',
+        isArchived ? 'Move back to your main Chats list' : 'Move this chat or group to Archive',
+        'toggleArchiveChatConversation()',
       ),
     );
   }
@@ -3477,6 +3753,29 @@ export async function togglePinChatConversation(): Promise<void> {
   } catch (err) {
     console.warn('[RTDB denied] togglePinChatConversation:', err);
     showToast('Unable to update chat right now.', 'error');
+  }
+}
+
+export async function toggleArchiveChatConversation(): Promise<void> {
+  const myUid = appState.myData?.uid;
+  const partnerId = activeConvOptionPartnerId;
+  closeBottomSheet('sheet-chat-conv-options');
+  if (!myUid || !partnerId || partnerId === 'nexgen_broadcast' || !requireOnline()) return;
+
+  const currentArchived = Boolean(
+    chatListMetaMap.get(partnerId)?.archived ??
+      document.querySelector<HTMLElement>(`.sy-chat-list-row[data-chat-partner-id="${partnerId}"]`)?.dataset
+        .chatArchived === '1',
+  );
+  try {
+    await update(ref(rtdb, `user_chats/${myUid}/${partnerId}`), {
+      archived: currentArchived ? null : true,
+      archivedAt: currentArchived ? null : Date.now(),
+    });
+    showToast(currentArchived ? 'Conversation unarchived' : 'Conversation archived', 'success');
+  } catch (err) {
+    console.warn('[RTDB denied] toggleArchiveChatConversation:', err);
+    showToast('Unable to update archive status right now.', 'error');
   }
 }
 

@@ -107,6 +107,8 @@ import {
   toggleLocalChatsSearch,
   toggleMuteChatConversation,
   togglePendingChatViewOnce,
+  retryPendingChatMedia,
+  toggleArchiveChatConversation,
   togglePinChatConversation,
   toggleUnreadChatConversation,
   toggleUnreadChatsFilter,
@@ -263,12 +265,15 @@ import {
   openMyFollowsModal,
   openMyUserProfile,
   openReportFromProfile,
+  pasteAccountEmailOtp,
   profileStartChat,
   resendAccountEmailOtp,
   saveAccountSingleField,
   saveCroppedAvatarPhoto,
   saveCroppedCoverPhoto,
   saveEditedInfo,
+  handleProfileAvatarTap,
+  handleProfileCoverTap,
   setupCoverUploadHandler,
   setupPfpUploadHandler,
   shareMyProfileLink,
@@ -292,7 +297,9 @@ import {
   openAboutAccountSheet,
   openBlockedAccountsFromMenu,
   openFollowPrivacySheet,
+  openArchivedChatFromArchive,
   openProfileArchiveSheet,
+  unarchiveChatFromArchive,
   openProfileInsightsSheet,
   openProfileQrSheet,
   openSelfProfileMenu,
@@ -353,6 +360,7 @@ import {
   openResetPasscodeSheet,
   openSecurityCenter,
   openVerifyEmailOtpSheet,
+  pasteVerifyEmailOtp,
   refreshChatLockStatus,
   removeVerifiedAccountEmail,
   requireChatUnlock,
@@ -381,6 +389,19 @@ import {
   verifyChatLockAccountGate,
   verifyRecoveryEmail,
 } from '../security/security';
+import {
+  cancelUnlockConversation,
+  disableConvLockFromSheet,
+  filterConvLockPicker,
+  openConversationLockFlow,
+  openConvLockPickerSheet,
+  openDisableConvLockConfirmSheet,
+  submitConvLockPassword,
+  submitUnlockConversation,
+  switchConvLockToChangePassword,
+  toggleConversationLockItem,
+  verifyConvLockAccountGate,
+} from '../security/convLock';
 import {
   clearLocalAppCache,
   closeSettingsSubPage,
@@ -700,6 +721,8 @@ function exposeWindowBridge(): void {
     downloadChatMedia,
     downloadActivePreviewMedia,
     togglePendingChatViewOnce,
+    retryPendingChatMedia,
+    toggleArchiveChatConversation,
     openViewOnceChatMedia,
     openAppMediaModal,
     closeAppMediaModal,
@@ -759,6 +782,7 @@ function exposeWindowBridge(): void {
     submitAccountEmailStep1,
     submitAccountEmailVerifyOtp,
     resendAccountEmailOtp,
+    pasteAccountEmailOtp,
     openMyFollowsModal,
     openBlueTickRequestModal,
     submitBlueTickRequest,
@@ -768,6 +792,8 @@ function exposeWindowBridge(): void {
     closeAvatarCropModal,
     onAvatarCropZoomChange,
     saveCroppedAvatarPhoto,
+    handleProfileAvatarTap,
+    handleProfileCoverTap,
     openSelfProfileMenu,
     closeSelfProfileMenu,
     openUserProfileMenu,
@@ -781,6 +807,8 @@ function exposeWindowBridge(): void {
     copyQrProfileLink,
     downloadProfileQrPng,
     openProfileArchiveSheet,
+    openArchivedChatFromArchive,
+    unarchiveChatFromArchive,
     switchArchiveTab,
     restoreArchivedPost,
     restoreArchivedItem,
@@ -841,6 +869,17 @@ function exposeWindowBridge(): void {
     disableChatLock,
     submitChatUnlockVerify,
     cancelChatUnlockVerify,
+    openConversationLockFlow,
+    verifyConvLockAccountGate,
+    switchConvLockToChangePassword,
+    submitConvLockPassword,
+    openDisableConvLockConfirmSheet,
+    disableConvLockFromSheet,
+    openConvLockPickerSheet,
+    filterConvLockPicker,
+    toggleConversationLockItem,
+    submitUnlockConversation,
+    cancelUnlockConversation,
     openPrivacySecurityModal,
     updatePasswordAction,
     saveSecureSettings,
@@ -864,6 +903,7 @@ function exposeWindowBridge(): void {
     openVerifyEmailOtpSheet,
     verifyRecoveryEmail,
     resendVerifyEmailOtp,
+    pasteVerifyEmailOtp,
     submitVerifyEmailOtp,
     removeVerifiedAccountEmail,
     openLanguageSettingsPage,
@@ -968,6 +1008,30 @@ function installGlobalLongPressGuard(): void {
       }
       ev.preventDefault();
       ev.stopPropagation();
+    },
+    { capture: true },
+  );
+
+  // Clean whitespace when pasting into email or phone inputs across the entire app
+  document.addEventListener(
+    'paste',
+    (ev) => {
+      const target = ev.target as HTMLInputElement | null;
+      if (!target || target.tagName !== 'INPUT') return;
+      const type = (target.type || '').toLowerCase();
+      if (type !== 'email' && type !== 'tel' && target.id !== 'auth-email' && target.id !== 'account-email-input') {
+        return;
+      }
+      const raw = ev.clipboardData?.getData('text');
+      if (!raw) return;
+      const cleaned = type === 'email' ? raw.replace(/\s+/g, '') : raw.trim();
+      if (cleaned !== raw) {
+        ev.preventDefault();
+        const start = target.selectionStart ?? target.value.length;
+        const end = target.selectionEnd ?? target.value.length;
+        target.value = `${target.value.slice(0, start)}${cleaned}${target.value.slice(end)}`;
+        target.dispatchEvent(new Event('input', { bubbles: true }));
+      }
     },
     { capture: true },
   );

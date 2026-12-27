@@ -10,7 +10,7 @@ import { syncDrawerProfileCard, switchTab } from '../navigation/navigation';
 import { syncGroupAvatarEverywhere } from '../groups/groups';
 import { pushAppNotification } from '../notifications/notifications';
 import { openReportPage } from '../pages/subpages';
-import { openFullscreenVideoPreview, openPhotoGalleryPreview } from '../chat/chat';
+import { openAppMediaModal, openFullscreenVideoPreview, openPhotoGalleryPreview } from '../chat/chat';
 import {
   appendFeedCards,
   canAutoplayInContext,
@@ -27,11 +27,10 @@ import {
   type EnrichedFeedPost,
 } from '../posts/posts';
 import { deriveVideoThumbnailUrl, openReelFromHomeShelf } from '../reels/reels';
-import { openVerifyEmailOtpSheet } from '../security/security';
 import { auth } from '../firebase/client';
 import { startOtpResendTimer, stopOtpResendTimer } from '../utils/otpTimer';
 import { syncTelegramSettingsOverview } from '../settings/settings';
-import { hydrateProfileStoryRing } from '../stories/stories';
+import { hydrateProfileStoryRing, openStoryByTarget } from '../stories/stories';
 import { applyStoryRingToElement } from '../stories/storyRing';
 import type { PostRecord, ProfileVisibility, UserProfile } from '../types/models';
 import {
@@ -1291,6 +1290,58 @@ function clearAccountEmailOtpBoxes(): void {
   if (hidden) hidden.value = '';
 }
 
+function formatEmailCooldownDuration(ms: number): string {
+  const totalMinutes = Math.max(1, Math.ceil(ms / 60_000));
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  if (hours > 0 && minutes > 0) return `${hours}h ${minutes}m`;
+  if (hours > 0) return `${hours}h`;
+  return `${minutes} min`;
+}
+
+function getLocalEmailChangeLockMs(user: {
+  emailVerified?: boolean;
+  emailVerifiedAt?: number;
+  emailChangeAllowedAt?: number;
+}): number {
+  if (!user.emailVerified) return 0;
+  const explicit = Number(user.emailChangeAllowedAt || 0);
+  const derived = Number(user.emailVerifiedAt || 0) > 0 ? Number(user.emailVerifiedAt) + 72 * 60 * 60 * 1000 : 0;
+  const unlockAt = Math.max(explicit, derived);
+  return unlockAt > Date.now() ? unlockAt : 0;
+}
+
+function applyAccountOtpDigits(raw: string): void {
+  const boxes = getAccountEmailOtpBoxes();
+  const digits = (raw || '').replace(/\D/g, '').slice(0, 6);
+  if (!digits || boxes.length === 0) return;
+  boxes.forEach((b, i) => {
+    b.value = digits[i] || '';
+  });
+  const focusIdx = Math.min(boxes.length - 1, digits.length);
+  boxes[focusIdx]?.focus();
+  const code = syncHiddenAccountEmailOtp();
+  if (code.length === 6) {
+    void submitAccountEmailVerifyOtp();
+  }
+}
+
+export async function pasteAccountEmailOtp(): Promise<void> {
+  try {
+    const text = await navigator.clipboard?.readText?.();
+    const digits = (text || '').replace(/\D/g, '').slice(0, 6);
+    if (!digits) {
+      showToast('No 6-digit code found in clipboard.', 'info');
+      getAccountEmailOtpBoxes()[0]?.focus();
+      return;
+    }
+    applyAccountOtpDigits(digits);
+  } catch {
+    showToast('Long-press the first box to paste your code.', 'info');
+    getAccountEmailOtpBoxes()[0]?.focus();
+  }
+}
+
 function bindAccountEmailOtpBoxes(): void {
   if (accountEmailOtpBoxesBound) return;
   const boxes = getAccountEmailOtpBoxes();
@@ -1301,6 +1352,10 @@ function bindAccountEmailOtpBoxes(): void {
     box.addEventListener('input', () => {
       const digits = (box.value || '').replace(/\D/g, '');
       if (digits.length > 1) {
+        if (idx === 0 || digits.length >= 6) {
+          applyAccountOtpDigits(digits);
+          return;
+        }
         digits
           .slice(0, 6 - idx)
           .split('')
@@ -1338,23 +1393,21 @@ function bindAccountEmailOtpBoxes(): void {
       const pasted = (e.clipboardData?.getData('text') || '').replace(/\D/g, '').slice(0, 6);
       if (!pasted) return;
       e.preventDefault();
-      boxes.forEach((b, i) => {
-        b.value = pasted[i] || '';
-      });
-      const focusIdx = Math.min(boxes.length - 1, pasted.length);
-      boxes[focusIdx]?.focus();
-      const code = syncHiddenAccountEmailOtp();
-      if (code.length === 6) {
-        void submitAccountEmailVerifyOtp();
-      }
+      applyAccountOtpDigits(pasted);
     });
   });
 }
 
-function setAccountEmailStep2View(mode: 'sending' | 'ready' | 'error', email = '', errorMsg = ''): void {
+function setAccountEmailStep2View(
+  mode: 'sending' | 'ready' | 'error' | 'success',
+  email = '',
+  errorMsg = '',
+  errorMeta?: { code?: string },
+): void {
   document.getElementById('account-email-sending-state')?.classList.toggle('hidden', mode !== 'sending');
   document.getElementById('account-email-send-failed')?.classList.toggle('hidden', mode !== 'error');
   document.getElementById('account-email-otp-area')?.classList.toggle('hidden', mode !== 'ready');
+  document.getElementById('account-email-success-state')?.classList.toggle('hidden', mode !== 'success');
 
   if (mode === 'sending') {
     const targetEl = document.getElementById('account-email-sending-target');
@@ -1364,15 +1417,30 @@ function setAccountEmailStep2View(mode: 'sending' | 'ready' | 'error', email = '
         : 'Sending a 6-digit verification code to your email...';
     }
   } else if (mode === 'error') {
+    const titleEl = document.getElementById('account-email-send-failed-title');
     const msgEl = document.getElementById('account-email-send-failed-msg');
+    const retryBtn = document.getElementById('btn-account-email-retry') as HTMLButtonElement | null;
+    const isLimit = errorMeta?.code === 'OTP_DAILY_LIMIT' || errorMeta?.code === 'EMAIL_CHANGE_COOLDOWN';
+    if (titleEl) {
+      titleEl.textContent =
+        errorMeta?.code === 'EMAIL_CHANGE_COOLDOWN'
+          ? 'Email change locked'
+          : errorMeta?.code === 'OTP_DAILY_LIMIT'
+            ? 'Daily code limit reached'
+            : 'Could not send code';
+    }
     if (msgEl) msgEl.textContent = errorMsg || 'Unable to send verification code.';
+    if (retryBtn) retryBtn.disabled = isLimit;
   } else if (mode === 'ready') {
     const statusEl = document.getElementById('account-email-step2-status');
     if (statusEl && email) {
-      statusEl.innerHTML = `Enter the 6-digit code sent to <strong data-i18n-skip class="text-[var(--sy-text)]">${escapeHtml(email)}</strong>.`;
+      statusEl.innerHTML = `We sent a 6-digit code to <strong data-i18n-skip class="text-[var(--sy-text)]">${escapeHtml(email)}</strong>.`;
     }
     bindAccountEmailOtpBoxes();
     setTimeout(() => getAccountEmailOtpBoxes()[0]?.focus(), 80);
+  } else if (mode === 'success') {
+    const emailEl = document.getElementById('account-email-success-email');
+    if (emailEl) emailEl.textContent = email;
   }
 }
 
@@ -1393,20 +1461,43 @@ export function openAccountEmailSheet(): void {
   if (!user) return;
   const current = getPublicEmail(user.email);
   const input = document.getElementById('account-email-input') as HTMLInputElement | null;
+  const nextBtn = document.getElementById('btn-account-email-next') as HTMLButtonElement | null;
+  const removeBtn = document.getElementById('btn-account-email-remove') as HTMLButtonElement | null;
+  const banner = document.getElementById('account-email-cooldown-banner');
+  const bannerText = document.getElementById('account-email-cooldown-text');
+
   if (input) input.value = current;
   clearAccountEmailOtpBoxes();
   bindAccountEmailOtpBoxes();
-  document.getElementById('btn-account-email-remove')?.classList.toggle('hidden', !current);
   document.getElementById('account-email-step1-error')?.classList.add('hidden');
   document.getElementById('account-email-step2-error')?.classList.add('hidden');
   stopOtpResendTimer('btn-resend-account-email-otp', 'Resend 6-digit code');
+
+  const lockUntil = getLocalEmailChangeLockMs(user);
+  const isLocked = lockUntil > Date.now();
+  if (banner && bannerText) {
+    banner.classList.toggle('hidden', !isLocked);
+    if (isLocked) {
+      bannerText.textContent = `Your email is verified and locked for security. You can change or remove it in ${formatEmailCooldownDuration(lockUntil - Date.now())}.`;
+    }
+  }
+  if (input) input.disabled = isLocked;
+  if (nextBtn) nextBtn.disabled = isLocked;
+  if (removeBtn) {
+    removeBtn.classList.toggle('hidden', !current || isLocked);
+  }
+
   pendingAccountEmailInput = current;
   setAccountEmailSheetStep(1);
   openBottomSheet('sheet-account-email-verify');
-  setTimeout(() => input?.focus(), 60);
+  if (!isLocked) {
+    setTimeout(() => input?.focus(), 60);
+  }
 }
 
-async function sendAccountEmailOtpRequest(email: string): Promise<{ ok: boolean; error?: string }> {
+async function sendAccountEmailOtpRequest(
+  email: string,
+): Promise<{ ok: boolean; error?: string; code?: string; resetAt?: number; retryAfterSec?: number }> {
   const currentUser = auth?.currentUser;
   if (!currentUser) return { ok: false, error: 'Please sign in again.' };
   const token = await currentUser.getIdToken();
@@ -1418,9 +1509,21 @@ async function sendAccountEmailOtpRequest(email: string): Promise<{ ok: boolean;
     },
     body: JSON.stringify({ action: 'send_verify_otp', email }),
   });
-  const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    error?: string;
+    code?: string;
+    resetAt?: number;
+    retryAfterSec?: number;
+  };
   if (!res.ok || !data.ok) {
-    return { ok: false, error: data.error || 'Unable to send verification code.' };
+    return {
+      ok: false,
+      error: data.error || 'Unable to send verification code.',
+      code: data.code,
+      resetAt: data.resetAt,
+      retryAfterSec: data.retryAfterSec,
+    };
   }
   return { ok: true };
 }
@@ -1445,6 +1548,12 @@ export async function submitAccountEmailStep1(): Promise<void> {
   };
   showErr(null);
 
+  const lockUntil = getLocalEmailChangeLockMs(user);
+  if (lockUntil > Date.now() && email !== getPublicEmail(user.email).toLowerCase()) {
+    showErr(`Email change is locked. Try again in ${formatEmailCooldownDuration(lockUntil - Date.now())}.`);
+    return;
+  }
+
   if (!email || !isValidEmailAddress(email)) {
     showErr('Please enter a valid real email address (e.g. name@gmail.com).');
     return;
@@ -1461,18 +1570,20 @@ export async function submitAccountEmailStep1(): Promise<void> {
 
       const sent = await sendAccountEmailOtpRequest(email);
       if (!sent.ok) {
-        setAccountEmailStep2View('error', email, sent.error || 'Unable to send verification code.');
+        setAccountEmailStep2View('error', email, sent.error || 'Unable to send verification code.', {
+          code: sent.code,
+        });
         return;
       }
 
       setAccountEmailStep2View('ready', email);
       startOtpResendTimer('btn-resend-account-email-otp', 60, 'Resend 6-digit code');
-      showToast('6-digit verification code sent! Check your inbox.', 'success');
+      showToast('6-digit verification code sent!', 'success');
     } catch (err) {
       showErr(formatFriendlyError(err, 'Unable to update email right now.'));
       setAccountEmailSheetStep(1);
     } finally {
-      if (nextBtn) nextBtn.disabled = false;
+      if (nextBtn) nextBtn.disabled = getLocalEmailChangeLockMs(user) > Date.now();
     }
   });
 }
@@ -1488,7 +1599,9 @@ export async function resendAccountEmailOtp(): Promise<void> {
   setAccountEmailStep2View('sending', pendingAccountEmailInput);
   const sent = await sendAccountEmailOtpRequest(pendingAccountEmailInput);
   if (!sent.ok) {
-    setAccountEmailStep2View('error', pendingAccountEmailInput, sent.error || 'Unable to resend verification code.');
+    setAccountEmailStep2View('error', pendingAccountEmailInput, sent.error || 'Unable to resend verification code.', {
+      code: sent.code,
+    });
     return;
   }
   setAccountEmailStep2View('ready', pendingAccountEmailInput);
@@ -1538,7 +1651,13 @@ export async function submitAccountEmailVerifyOtp(): Promise<void> {
           code,
         }),
       });
-      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string; email?: string };
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        email?: string;
+        emailVerifiedAt?: number;
+        emailChangeAllowedAt?: number;
+      };
       if (!res.ok || !data.ok) {
         showErr(data.error || 'Incorrect verification code.');
         return;
@@ -1547,12 +1666,13 @@ export async function submitAccountEmailVerifyOtp(): Promise<void> {
       user.email = verified;
       user.verifiedEmail = verified;
       user.emailVerified = true;
+      user.emailVerifiedAt = Number(data.emailVerifiedAt || Date.now());
+      user.emailChangeAllowedAt = Number(data.emailChangeAllowedAt || user.emailVerifiedAt + 72 * 60 * 60 * 1000);
       writeMeCache(user);
       stopOtpResendTimer('btn-resend-account-email-otp', 'Resend 6-digit code');
       loadMyProfile();
       syncTelegramSettingsOverview();
-      closeBottomSheet('sheet-account-email-verify');
-      showToast('Account email verified!', 'success');
+      setAccountEmailStep2View('success', verified);
     } catch (err) {
       showErr(formatFriendlyError(err, 'Unable to verify code right now.'));
     } finally {
@@ -1563,20 +1683,34 @@ export async function submitAccountEmailVerifyOtp(): Promise<void> {
 
 export function verifyMyAccountEmail(): void {
   const user = appState.myData;
-  if (!user) return;
+  if (!user || !requireOnline()) return;
   const email = getPublicEmail(user.email);
   if (!email) {
     showToast('Add an email address first.', 'warning');
     return;
   }
-  void openVerifyEmailOtpSheet(email, (verifiedEmail) => {
-    user.email = verifiedEmail;
-    user.verifiedEmail = verifiedEmail;
-    user.emailVerified = true;
-    writeMeCache(user);
-    loadMyProfile();
-    syncTelegramSettingsOverview();
-  });
+  pendingAccountEmailInput = email.trim().toLowerCase();
+  clearAccountEmailOtpBoxes();
+  bindAccountEmailOtpBoxes();
+  document.getElementById('account-email-step1-error')?.classList.add('hidden');
+  document.getElementById('account-email-step2-error')?.classList.add('hidden');
+  stopOtpResendTimer('btn-resend-account-email-otp', 'Resend 6-digit code');
+  setAccountEmailSheetStep(2);
+  setAccountEmailStep2View('sending', pendingAccountEmailInput);
+  openBottomSheet('sheet-account-email-verify');
+
+  void (async () => {
+    const sent = await sendAccountEmailOtpRequest(pendingAccountEmailInput);
+    if (!sent.ok) {
+      setAccountEmailStep2View('error', pendingAccountEmailInput, sent.error || 'Unable to send verification code.', {
+        code: sent.code,
+      });
+      return;
+    }
+    setAccountEmailStep2View('ready', pendingAccountEmailInput);
+    startOtpResendTimer('btn-resend-account-email-otp', 60, 'Resend 6-digit code');
+    showToast('6-digit verification code sent!', 'success');
+  })();
 }
 
 export async function openMyFollowsModal(mode: 'following' | 'followers', targetUid?: string): Promise<void> {
@@ -1865,7 +1999,6 @@ export async function saveCroppedAvatarPhoto(): Promise<void> {
     const saveBtn = document.getElementById('btn-avatar-crop-save') as HTMLButtonElement | null;
     const overlay = document.getElementById('upload-progress-overlay');
     if (saveBtn) saveBtn.disabled = true;
-    overlay?.classList.remove('hidden');
 
     try {
       const frameSize = getAvatarCropFrameSize();
@@ -1892,93 +2025,124 @@ export async function saveCroppedAvatarPhoto(): Promise<void> {
           const allowed = await profileHooks.verifyGroupAdmin(groupId);
           if (!allowed) throw new Error('Group admin permissions required.');
         }
-        const uploaded = await uploadMediaFile(croppedBlob, 'image', {
-          folder: 'syphra/groups',
-          skipImageResize: true,
-        });
-        await syncGroupAvatarEverywhere(groupId, uploaded.url);
-        const sampledFrames = await sampledFramesPromise;
         closeAvatarCropModal();
-        showToast('Group avatar updated!', 'success');
-        void pushAppNotification({
-          recipientUid: user.uid,
-          type: 'system',
-          title: 'Group Photo Updated',
-          body: 'Your cropped group photo has been saved.',
-          targetId: groupId,
-        });
-        void scheduleThreePassSafetyCheck({
-          kind: 'group',
-          uid: user.uid,
-          itemId: groupId,
-          mediaType: 'image',
-          mediaUrl: uploaded.url,
-          sampledFrames,
-        });
+        showToast('Uploading group photo in background...', 'info');
+        void (async () => {
+          try {
+            const uploaded = await uploadMediaFile(croppedBlob, 'image', {
+              folder: 'syphra/groups',
+              skipImageResize: true,
+            });
+            await syncGroupAvatarEverywhere(groupId, uploaded.url);
+            const sampledFrames = await sampledFramesPromise;
+            showToast('Group avatar updated!', 'success');
+            void pushAppNotification({
+              recipientUid: user.uid,
+              type: 'system',
+              title: 'Group Photo Updated',
+              body: 'Your cropped group photo has been saved.',
+              targetId: groupId,
+            });
+            void scheduleThreePassSafetyCheck({
+              kind: 'group',
+              uid: user.uid,
+              itemId: groupId,
+              mediaType: 'image',
+              mediaUrl: uploaded.url,
+              sampledFrames,
+            });
+          } catch (err) {
+            showToast(formatFriendlyError(err, 'Failed to save group photo.'), 'error');
+          }
+        })();
       } else {
-        const uploaded = await uploadMediaFile(croppedBlob, 'image', {
-          folder: 'syphra/avatars',
-          skipImageResize: true,
-        });
-        await update(ref(rtdb, `users/${user.uid}`), { pfp: uploaded.url });
-        user.pfp = uploaded.url;
-        writeMeCache(user);
-
-        let createdStoryKey = '';
-        if (postToStory) {
-          const storyRef = push(ref(rtdb, `stories/${user.uid}`));
-          createdStoryKey = storyRef.key || '';
-          await set(storyRef, {
-            url: uploaded.url,
-            type: 'image',
-            musicUrl: '',
-            caption: 'Updated profile photo',
-            durationSec: 15,
-            time: Date.now(),
-          });
-        }
-
-        const sampledFrames = await sampledFramesPromise;
-        closeAvatarCropModal();
-        loadMyProfile();
-        syncDrawerProfileCard();
-        syncTelegramSettingsOverview();
-        void syncAuthorIdentityToOwnPosts(user);
+        // Optimistic instant local preview & close crop sheet — upload runs cleanly in background
+        const prevPfp = user.pfp || '';
+        const localPreviewUrl = URL.createObjectURL(croppedBlob);
+        user.pfp = localPreviewUrl;
+        const profImg = document.getElementById('prof-img') as HTMLImageElement | null;
+        if (profImg) profImg.src = localPreviewUrl;
         const homeSmall = document.getElementById('home-small-pfp') as HTMLImageElement | null;
-        if (homeSmall) homeSmall.src = uploaded.url;
+        if (homeSmall) homeSmall.src = localPreviewUrl;
         const navImg = document.getElementById('nav-profile-img') as HTMLImageElement | null;
-        if (navImg) navImg.src = uploaded.url;
-        if (postToStory) {
-          void profileHooks.onStoryPosted?.();
-        }
-        showToast(postToStory ? 'Profile photo updated & shared to Story!' : 'Profile photo updated!', 'success');
-        void pushAppNotification({
-          recipientUid: user.uid,
-          type: 'system',
-          title: 'Profile Photo Updated',
-          body: postToStory ? 'Your new photo was saved and shared to Story.' : 'Your cropped profile photo has been saved.',
-          targetId: user.uid,
-        });
-        void scheduleThreePassSafetyCheck({
-          kind: 'profile',
-          uid: user.uid,
-          itemId: user.uid,
-          mediaType: 'image',
-          mediaUrl: uploaded.url,
-          sampledFrames,
-          onFlagged: async () => {
-            if (createdStoryKey) {
-              await remove(ref(rtdb, `stories/${user.uid}/${createdStoryKey}`)).catch(() => undefined);
-              void profileHooks.onStoryPosted?.();
+        if (navImg) navImg.src = localPreviewUrl;
+
+        closeAvatarCropModal();
+        showToast('Updating profile photo...', 'info');
+
+        void (async () => {
+          try {
+            const uploaded = await uploadMediaFile(croppedBlob, 'image', {
+              folder: 'syphra/avatars',
+              skipImageResize: true,
+            });
+            await update(ref(rtdb, `users/${user.uid}`), { pfp: uploaded.url });
+            user.pfp = uploaded.url;
+            writeMeCache(user);
+
+            let createdStoryKey = '';
+            if (postToStory) {
+              const storyRef = push(ref(rtdb, `stories/${user.uid}`));
+              createdStoryKey = storyRef.key || '';
+              await set(storyRef, {
+                url: uploaded.url,
+                type: 'image',
+                musicUrl: '',
+                caption: 'Updated profile photo',
+                durationSec: 15,
+                time: Date.now(),
+              });
             }
+
+            const sampledFrames = await sampledFramesPromise;
             loadMyProfile();
             syncDrawerProfileCard();
             syncTelegramSettingsOverview();
-          },
-        });
+            void syncAuthorIdentityToOwnPosts(user);
+            if (homeSmall) homeSmall.src = uploaded.url;
+            if (navImg) navImg.src = uploaded.url;
+            if (postToStory) {
+              void profileHooks.onStoryPosted?.();
+            }
+            showToast(postToStory ? 'Profile photo updated & shared to Story!' : 'Profile photo updated!', 'success');
+            void pushAppNotification({
+              recipientUid: user.uid,
+              type: 'system',
+              title: 'Profile Photo Updated',
+              body: postToStory ? 'Your new photo was saved and shared to Story.' : 'Your cropped profile photo has been saved.',
+              targetId: user.uid,
+            });
+            void scheduleThreePassSafetyCheck({
+              kind: 'profile',
+              uid: user.uid,
+              itemId: user.uid,
+              mediaType: 'image',
+              mediaUrl: uploaded.url,
+              sampledFrames,
+              onFlagged: async () => {
+                if (createdStoryKey) {
+                  await remove(ref(rtdb, `stories/${user.uid}/${createdStoryKey}`)).catch(() => undefined);
+                  void profileHooks.onStoryPosted?.();
+                }
+                loadMyProfile();
+                syncDrawerProfileCard();
+                syncTelegramSettingsOverview();
+              },
+            });
+          } catch (err) {
+            user.pfp = prevPfp;
+            loadMyProfile();
+            syncDrawerProfileCard();
+            if (homeSmall && prevPfp) homeSmall.src = prevPfp;
+            if (navImg && prevPfp) navImg.src = prevPfp;
+            showToast(formatFriendlyError(err, 'Failed to save profile photo.'), 'error');
+          } finally {
+            URL.revokeObjectURL(localPreviewUrl);
+          }
+        })();
       }
     } catch (err) {
-      showToast(formatFriendlyError(err, 'Failed to save cropped photo.'), 'error');
+      showToast(formatFriendlyError(err, 'Failed to prepare cropped photo.'), 'error');
     } finally {
       if (saveBtn) saveBtn.disabled = false;
       overlay?.classList.add('hidden');
@@ -2186,7 +2350,6 @@ export async function saveCroppedCoverPhoto(): Promise<void> {
     const saveBtn = document.getElementById('btn-cover-crop-save') as HTMLButtonElement | null;
     const overlay = document.getElementById('upload-progress-overlay');
     if (saveBtn) saveBtn.disabled = true;
-    overlay?.classList.remove('hidden');
 
     try {
       const { frameW, frameH } = getCoverCropFrameMetrics();
@@ -2206,37 +2369,79 @@ export async function saveCroppedCoverPhoto(): Promise<void> {
         fixedCoverBlob = await prepareFixedCoverImageBlob(session.file);
       }
 
-      const sampledFramesPromise = extractModerationFrames(fixedCoverBlob, 'image').catch(() => [] as string[]);
-      const uploaded = await uploadMediaFile(fixedCoverBlob, 'image', {
-        folder: 'syphra/covers',
-        skipImageResize: true,
-      });
-      await update(ref(rtdb, `users/${user.uid}`), { coverPhoto: uploaded.url });
-      user.coverPhoto = uploaded.url;
-      writeMeCache(user);
-      const sampledFrames = await sampledFramesPromise;
+      const prevCover = user.coverPhoto || '';
+      const localCoverUrl = URL.createObjectURL(fixedCoverBlob);
+      user.coverPhoto = localCoverUrl;
+      applyCoverPhotoLayout('prof', localCoverUrl);
       closeCoverCropModal();
-      loadMyProfile();
-      showToast('Cover photo updated!', 'success');
-      void scheduleThreePassSafetyCheck({
-        kind: 'cover',
-        uid: user.uid,
-        itemId: user.uid,
-        mediaType: 'image',
-        mediaUrl: uploaded.url,
-        sampledFrames,
-        onFlagged: () => {
-          if (appState.myData) appState.myData.coverPhoto = '';
+      showToast('Updating cover photo...', 'info');
+
+      const sampledFramesPromise = extractModerationFrames(fixedCoverBlob, 'image').catch(() => [] as string[]);
+      void (async () => {
+        try {
+          const uploaded = await uploadMediaFile(fixedCoverBlob, 'image', {
+            folder: 'syphra/covers',
+            skipImageResize: true,
+          });
+          await update(ref(rtdb, `users/${user.uid}`), { coverPhoto: uploaded.url });
+          user.coverPhoto = uploaded.url;
+          writeMeCache(user);
+          const sampledFrames = await sampledFramesPromise;
           loadMyProfile();
-        },
-      });
+          showToast('Cover photo updated!', 'success');
+          void scheduleThreePassSafetyCheck({
+            kind: 'cover',
+            uid: user.uid,
+            itemId: user.uid,
+            mediaType: 'image',
+            mediaUrl: uploaded.url,
+            sampledFrames,
+            onFlagged: () => {
+              if (appState.myData) appState.myData.coverPhoto = '';
+              loadMyProfile();
+            },
+          });
+        } catch (err) {
+          user.coverPhoto = prevCover;
+          applyCoverPhotoLayout('prof', prevCover);
+          showToast(formatFriendlyError(err, 'Failed to upload cover photo.'), 'error');
+        } finally {
+          URL.revokeObjectURL(localCoverUrl);
+        }
+      })();
     } catch (err) {
-      showToast(formatFriendlyError(err, 'Failed to upload cover photo.'), 'error');
+      showToast(formatFriendlyError(err, 'Failed to prepare cover photo.'), 'error');
     } finally {
       if (saveBtn) saveBtn.disabled = false;
       overlay?.classList.add('hidden');
     }
   });
+}
+
+export function handleProfileAvatarTap(target: 'self' | 'other'): void {
+  const prefix = target === 'self' ? 'prof' : 'up';
+  const ring = document.getElementById(`${prefix}-img-ring`);
+  const img = document.getElementById(`${prefix}-img`) as HTMLImageElement | null;
+  const uid = ring?.dataset.storyRingUid || '';
+  const state = ring?.dataset.storyRingState || 'none';
+  if (uid && state && state !== 'none') {
+    void openStoryByTarget(uid);
+    return;
+  }
+  const src = img?.getAttribute('src') || img?.src || '';
+  if (src && !src.startsWith('data:image/svg+xml')) {
+    openAppMediaModal('image', src, { title: 'Profile Photo' });
+  }
+}
+
+export function handleProfileCoverTap(target: 'self' | 'other'): void {
+  const prefix = target === 'self' ? 'prof' : 'up';
+  const img = document.getElementById(`${prefix}-cover-img`) as HTMLImageElement | null;
+  if (!img || img.classList.contains('hidden')) return;
+  const src = img.getAttribute('src') || img.src || '';
+  if (src && !src.startsWith('data:image/svg+xml')) {
+    openAppMediaModal('image', src, { title: 'Cover Photo' });
+  }
 }
 
 export function setupCoverUploadHandler(): void {

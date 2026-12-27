@@ -35,6 +35,12 @@
         "verifiedEmail": {
           ".write": "false"
         },
+        "emailVerifiedAt": {
+          ".write": "false"
+        },
+        "emailChangeAllowedAt": {
+          ".write": "false"
+        },
         "name": {
           ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 120"
         },
@@ -65,6 +71,11 @@
     },
 
     "email_otp_pending": {
+      ".read": "false",
+      ".write": "false"
+    },
+
+    "email_otp_quota": {
       ".read": "false",
       ".write": "false"
     },
@@ -360,7 +371,20 @@
         },
         "chatLockRecoveryEmailVerified": {
           ".write": "auth != null && auth.uid == $uid && newData.val() === false"
+        },
+        "convLockEnabled": {
+          ".write": "false"
+        },
+        "convLockHash": {
+          ".write": "false"
         }
+      }
+    },
+
+    "conv_lock_meta": {
+      "$uid": {
+        ".read": "auth != null && auth.uid == $uid",
+        ".write": "false"
       }
     }
   }

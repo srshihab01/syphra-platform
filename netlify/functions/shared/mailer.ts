@@ -1,9 +1,4 @@
 import nodemailer from 'nodemailer';
-import {
-  SYPHRA_LOGO_CID,
-  SYPHRA_LOGO_FILENAME,
-  SYPHRA_LOGO_PNG_BASE64,
-} from './brandLogoData.ts';
 
 export interface SyphraMailOptions {
   to: string;
@@ -192,7 +187,6 @@ async function sendViaSmtpWithPort(
       pass: cfg.pass,
     },
   });
-  const usesInlineLogo = opts.html.includes(`cid:${SYPHRA_LOGO_CID}`);
   const info = await transporter.sendMail({
     from: `"${cfg.fromName.replace(/"/g, '')}" <${cfg.fromEmail}>`,
     replyTo: cfg.fromEmail,
@@ -203,19 +197,6 @@ async function sendViaSmtpWithPort(
     headers: {
       'Auto-Submitted': 'auto-generated',
     },
-    ...(usesInlineLogo
-      ? {
-          attachments: [
-            {
-              filename: SYPHRA_LOGO_FILENAME,
-              content: Buffer.from(SYPHRA_LOGO_PNG_BASE64, 'base64'),
-              cid: SYPHRA_LOGO_CID,
-              contentType: 'image/png',
-              contentDisposition: 'inline',
-            },
-          ],
-        }
-      : {}),
   });
   console.info('[Syphra Mailer] SMTP accepted email', {
     host: cfg.host,
@@ -284,6 +265,7 @@ export function buildSyphraOtpEmailTemplate(params: {
   recipientEmail: string;
   recipientName?: string;
   recipientAvatarUrl?: string;
+  recipientVerified?: boolean;
   expiresMinutes: number;
   siteUrl?: string;
 }): { subject: string; html: string; text: string } {
@@ -314,6 +296,10 @@ export function buildSyphraOtpEmailTemplate(params: {
   const avatarInitial = escapeEmailHtml(
     Array.from(initialSource.trim())[0]?.toUpperCase() || 'S',
   );
+
+  // Email-client-safe blue verified tick badge (renders identically in Gmail, Apple Mail, and Outlook with zero images)
+  const blueTickHtml = `<span style="display:inline-block;width:16px;height:16px;line-height:16px;border-radius:50%;background-color:#1877f2;color:#ffffff;font-size:10px;font-weight:700;text-align:center;vertical-align:middle;margin-left:5px;" aria-label="Verified">&#10003;</span>`;
+  const userVerifiedTickHtml = params.recipientVerified ? blueTickHtml : '';
 
   const heading = isDelete
     ? 'Confirm account deletion'
@@ -356,6 +342,7 @@ export function buildSyphraOtpEmailTemplate(params: {
     : `<div style="width:44px;height:44px;line-height:44px;border-radius:50%;background-color:#1877f2;color:#ffffff;font-size:18px;font-weight:700;text-align:center;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">${avatarInitial}</div>`;
 
   const text = [
+    'Syphra',
     heading,
     '',
     `Hi ${displayName || 'there'},`,
@@ -391,7 +378,7 @@ export function buildSyphraOtpEmailTemplate(params: {
       .sy-mail-body, .sy-mail-wrap { background-color: #121212 !important; color: #e4e6eb !important; }
       .sy-mail-card { background-color: #18191a !important; }
       .sy-mail-divider { border-top-color: #3a3b3c !important; }
-      .sy-mail-title, .sy-mail-text, .sy-mail-code, .sy-mail-name { color: #e4e6eb !important; }
+      .sy-mail-brand, .sy-mail-title, .sy-mail-text, .sy-mail-code, .sy-mail-name { color: #e4e6eb !important; }
       .sy-mail-muted { color: #b0b3b8 !important; }
       .sy-mail-acct { background-color: #18191a !important; border-color: #3a3b3c !important; }
       .sy-mail-footer { color: #8a8d91 !important; }
@@ -404,10 +391,10 @@ export function buildSyphraOtpEmailTemplate(params: {
     <tr>
       <td align="center" style="padding:24px 16px 28px;">
         <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" class="sy-mail-card" style="max-width:520px;background-color:#ffffff;text-align:left;">
-          <!-- Header: Crisp Inline CID Syphra Logo (zero external host) -->
+          <!-- Header: Text-only Syphra brand with verified blue tick (zero logo image) -->
           <tr>
             <td style="padding:4px 0 18px;">
-              <img src="cid:${SYPHRA_LOGO_CID}" alt="Syphra" width="40" height="40" style="display:block;width:40px;height:40px;border-radius:50%;border:0;">
+              <span class="sy-mail-brand" style="font-size:22px;font-weight:800;letter-spacing:-0.02em;color:#1877f2;vertical-align:middle;">Syphra</span>${blueTickHtml}
             </td>
           </tr>
           <tr>
@@ -425,14 +412,14 @@ export function buildSyphraOtpEmailTemplate(params: {
               <!-- Single continuous 6-digit string enables Gmail native Copy code pill & top card -->
               <p class="sy-mail-code" style="margin:0 0 24px;font-size:28px;font-weight:700;line-height:1.25;letter-spacing:6px;color:#1c1e21;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;-webkit-user-select:all;user-select:all;">${safeCode}</p>
 
-              <!-- Account Identity Card -->
+              <!-- Account Identity Card: User photo + name (+ blue tick only when verified) -->
               <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" class="sy-mail-acct" style="margin:0 0 22px;border:1px solid #dadde1;border-radius:10px;background-color:#ffffff;">
                 <tr>
                   <td width="60" valign="middle" style="padding:14px 0 14px 16px;width:60px;">
                     ${accountAvatarHtml}
                   </td>
                   <td valign="middle" style="padding:14px 16px 14px 10px;">
-                    <div class="sy-mail-name" style="font-size:15px;font-weight:600;line-height:1.3;color:#1c1e21;">${safeCardName}</div>
+                    <div class="sy-mail-name" style="font-size:15px;font-weight:600;line-height:1.3;color:#1c1e21;">${safeCardName}${userVerifiedTickHtml}</div>
                   </td>
                 </tr>
               </table>

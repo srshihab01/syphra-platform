@@ -9,7 +9,6 @@ import {
   query,
   updateDoc,
   where,
-  writeBatch,
 } from 'firebase/firestore';
 import { appState, BRAND_FALLBACK_ICON } from '../app/state';
 import { showToast } from '../components/toast';
@@ -860,22 +859,30 @@ export async function markAllNotificationsRead(): Promise<void> {
   }
 
   if (hasUnreadRemote && firestore) {
-    try {
-      const q = query(
-        collection(firestore, 'notifications'),
-        where('recipientUid', '==', uid),
-        where('read', '==', false),
-        limit(40),
+    const unreadRemoteIds = remoteNotifications
+      .filter((n) => !n.read && n.id && !n.id.startsWith('local_') && !n.id.startsWith(RTDB_NOTIF_PREFIX))
+      .map((n) => n.id);
+    remoteNotifications = remoteNotifications.map((n) => ({ ...n, read: true }));
+    syncNotificationsUI();
+
+    if (unreadRemoteIds.length > 0) {
+      const results = await Promise.allSettled(
+        unreadRemoteIds.map((notifId) => updateDoc(doc(firestore, 'notifications', notifId), { read: true })),
       );
-      const snap = await getDocs(q);
-      const batch = writeBatch(firestore);
-      snap.docs.forEach((d) => batch.update(d.ref, { read: true }));
-      await batch.commit();
-    } catch (err) {
-      if (!hasUnreadLocal && !hasUnreadRtdb) {
-        showToast('Unable to update notifications right now', 'error');
-        console.error(err);
-        return;
+      const anyRejected = results.some((r) => r.status === 'rejected');
+      if (anyRejected) {
+        try {
+          const fallbackQ = query(
+            collection(firestore, 'notifications'),
+            where('recipientUid', '==', uid),
+            where('read', '==', false),
+            limit(40),
+          );
+          const snap = await getDocs(fallbackQ);
+          await Promise.allSettled(snap.docs.map((d) => updateDoc(d.ref, { read: true })));
+        } catch (err) {
+          console.warn('Unable to sync some Firestore notification reads:', err);
+        }
       }
     }
   }

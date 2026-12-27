@@ -359,7 +359,7 @@ export function renderAppShellHtml(): string {
       <section id="tab-profile" class="tab-content sy-preserved-page hidden h-full overflow-y-auto pb-28 bg-[#000000] text-white">
         <!-- Cover Banner (expands to h-40 when cover exists, collapses cleanly to h-14 when absent) -->
         <div id="prof-cover-wrap" class="relative w-full h-14 overflow-hidden">
-          <img id="prof-cover-img" src="" alt="Cover photo" loading="eager" decoding="sync" class="w-full h-full object-cover hidden">
+          <img id="prof-cover-img" src="" alt="Cover photo" loading="eager" decoding="sync" onclick="handleProfileCoverTap('self')" class="w-full h-full object-cover hidden cursor-pointer">
           <div id="prof-cover-blur" class="hidden absolute inset-x-0 bottom-0 h-20 sy-cover-blur-fade pointer-events-none"></div>
           <div id="prof-cover-grad" class="hidden absolute inset-0 sy-cover-grad-fade pointer-events-none"></div>
           <button id="prof-cover-edit-btn" type="button" onclick="promptStoragePermission('cover')" aria-label="Edit cover photo" class="absolute top-3 left-3 w-9 h-9 rounded-full bg-[var(--sy-surface)]/85 hover:bg-[var(--sy-surface)] backdrop-blur-md border border-[var(--sy-border)] text-[var(--sy-text)] flex items-center justify-center shadow-sm active:scale-95 transition z-20">
@@ -405,7 +405,7 @@ export function renderAppShellHtml(): string {
             </div>
 
             <div class="relative shrink-0">
-              <div id="prof-img-ring" data-story-ring-uid="" data-story-ring-variant="profile" class="w-24 h-24 rounded-full p-0 bg-transparent shadow-2xl relative" onclick="if(this.dataset.storyRingUid && this.dataset.storyRingState && this.dataset.storyRingState !== 'none'){openStoryByTarget(this.dataset.storyRingUid)}">
+              <div id="prof-img-ring" data-story-ring-uid="" data-story-ring-variant="profile" class="w-24 h-24 rounded-full p-0 bg-transparent shadow-2xl relative cursor-pointer" onclick="handleProfileAvatarTap('self')">
                 <img id="prof-img" src="" alt="" class="w-full h-full rounded-full object-cover bg-zinc-950 border border-zinc-800">
               </div>
               <button type="button" onclick="event.stopPropagation(); promptStoragePermission('pfp')" aria-label="Change profile photo" class="absolute -bottom-0.5 -right-0.5 w-8 h-8 bg-blue-500 text-white hover:bg-blue-400 rounded-full flex items-center justify-center shadow-lg active:scale-95 transition z-10 border-2 border-[#000000]">
@@ -1316,6 +1316,17 @@ export function renderAppShellHtml(): string {
           <i class="fas fa-chevron-right text-xs text-[var(--sy-text-muted)]"></i>
         </button>
 
+        <button type="button" onclick="openPrivacyActions('convlock')" class="w-full min-h-[56px] px-4 py-3 flex items-center justify-between text-left hover:bg-[var(--sy-surface-muted)] transition">
+          <div>
+            <p class="text-sm font-bold">Conversation Lock</p>
+            <p class="text-[11px] text-[var(--sy-text-muted)]">Lock up to 3 specific chats or groups separately</p>
+          </div>
+          <div class="flex items-center gap-2">
+            <span id="privacy-sub-convlock-status" class="text-xs font-semibold text-blue-500">Off</span>
+            <i class="fas fa-chevron-right text-xs text-[var(--sy-text-muted)]"></i>
+          </div>
+        </button>
+
         <button type="button" onclick="openPrivacyActions('2fa')" class="w-full min-h-[56px] px-4 py-3 flex items-center justify-between text-left hover:bg-[var(--sy-surface-muted)] transition">
           <div>
             <p class="text-sm font-bold">Two-Step Verification (2FA)</p>
@@ -1823,7 +1834,7 @@ export function renderAppShellHtml(): string {
           <button type="button" onclick="clearReplyPreview()" class="text-[var(--sy-text-muted)] hover:text-red-500 p-1"><i class="fas fa-times"></i></button>
         </div>
 
-        <div id="chat-input-row" class="px-2.5 py-2 pb-safe bg-[var(--sy-surface)]/95 backdrop-blur-md border-t border-[var(--sy-border)] flex gap-2 items-end relative font-semibold shrink-0">
+        <div id="chat-input-row" class="px-2.5 py-2 pb-safe bg-[var(--sy-surface)] border-t border-[var(--sy-border)] flex gap-2 items-end relative font-semibold shrink-0">
           <div id="voice-recording-overlay" class="absolute inset-y-0 left-3 right-14 bg-[var(--sy-surface)] rounded-full flex items-center justify-between px-4 hidden z-20 border border-[var(--sy-border)]">
             <div class="flex items-center gap-2 text-red-500 font-semibold text-xs">
               <span class="w-2.5 h-2.5 bg-red-600 rounded-full animate-ping"></span>
@@ -1878,7 +1889,7 @@ export function renderAppShellHtml(): string {
   <!-- TIKTOK-STYLE USER PROFILE MODAL WITH CONDITIONAL BLURRED COVER PHOTO -->
   <div id="modal-user-profile" class="sy-preserved-page fixed inset-0 z-[80] bg-[#000000] hidden flex flex-col overflow-y-auto text-white">
     <div id="up-cover-wrap" class="relative w-full h-14 overflow-hidden shrink-0">
-      <img id="up-cover-img" src="" alt="Cover photo" loading="eager" decoding="sync" class="w-full h-full object-cover hidden">
+      <img id="up-cover-img" src="" alt="Cover photo" loading="eager" decoding="sync" onclick="handleProfileCoverTap('other')" class="w-full h-full object-cover hidden cursor-pointer">
       <div id="up-cover-blur" class="hidden absolute inset-x-0 bottom-0 h-20 sy-cover-blur-fade pointer-events-none"></div>
       <div id="up-cover-grad" class="hidden absolute inset-0 sy-cover-grad-fade pointer-events-none"></div>
       <div class="absolute top-3 left-3 flex items-center z-20">
@@ -1917,7 +1928,7 @@ export function renderAppShellHtml(): string {
           </div>
         </div>
         <div class="relative shrink-0">
-          <div id="up-img-ring" data-story-ring-uid="" data-story-ring-variant="profile" class="w-24 h-24 rounded-full p-0 bg-transparent shadow-2xl relative" onclick="if(this.dataset.storyRingUid && this.dataset.storyRingState && this.dataset.storyRingState !== 'none'){openStoryByTarget(this.dataset.storyRingUid)}">
+          <div id="up-img-ring" data-story-ring-uid="" data-story-ring-variant="profile" class="w-24 h-24 rounded-full p-0 bg-transparent shadow-2xl relative cursor-pointer" onclick="handleProfileAvatarTap('other')">
             <img id="up-img" src="" alt="" class="w-full h-full rounded-full object-cover bg-zinc-950 border border-zinc-800">
           </div>
         </div>
@@ -2040,9 +2051,6 @@ export function renderAppShellHtml(): string {
         </button>
         <button type="button" onclick="addAnotherStoryFromViewer()" aria-label="Add story" class="w-11 h-11 rounded-2xl bg-blue-600 hover:bg-blue-500 text-white flex items-center justify-center text-sm shadow-lg active:scale-95 transition shrink-0">
           <i class="fas fa-plus"></i>
-        </button>
-        <button type="button" onclick="archiveActiveOwnStory()" aria-label="Archive active story" title="Archive story" class="w-11 h-11 rounded-2xl bg-white/15 hover:bg-white/25 border border-white/20 text-white flex items-center justify-center text-sm shadow-lg active:scale-95 transition shrink-0">
-          <i class="fas fa-box-archive"></i>
         </button>
         <button type="button" onclick="deleteActiveOwnStory()" aria-label="Delete active story" class="w-11 h-11 rounded-2xl bg-red-600/85 hover:bg-red-600 text-white flex items-center justify-center text-sm shadow-lg active:scale-95 transition shrink-0">
           <i class="fas fa-trash-alt"></i>
@@ -2797,20 +2805,24 @@ export function renderAppShellHtml(): string {
           <p class="text-[11.5px] text-[var(--sy-text-secondary)]">Used for login password reset and account deletion verification. Separate from your 2FA recovery email.</p>
         </div>
         <div>
+          <div id="account-email-cooldown-banner" class="hidden mb-2.5 p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/25 flex items-start gap-2 text-[11px] font-semibold text-amber-600 dark:text-amber-400">
+            <i class="fas fa-lock text-xs mt-0.5 shrink-0"></i>
+            <span id="account-email-cooldown-text">Your email was recently verified.</span>
+          </div>
           <div class="flex items-center justify-between mb-1">
             <label class="text-[11px] font-bold text-[var(--sy-text-muted)]">Email Address</label>
-            <button id="btn-account-email-remove" type="button" onclick="removeVerifiedAccountEmail().then(() => closeBottomSheet('sheet-account-email-verify'))" class="hidden text-[11px] font-bold text-rose-500 hover:underline">Remove</button>
+            <button id="btn-account-email-remove" type="button" onclick="removeVerifiedAccountEmail()" class="hidden text-[11px] font-bold text-rose-500 hover:underline">Remove</button>
           </div>
           <input id="account-email-input" type="email" autocomplete="email" placeholder="name@gmail.com" class="w-full p-3.5 rounded-xl bg-[var(--sy-bg)] border border-[var(--sy-border)] focus:border-blue-500 outline-none text-sm font-semibold">
           <p id="account-email-step1-error" class="hidden text-[11px] font-semibold text-rose-500 mt-1.5"></p>
         </div>
         <div class="flex gap-2 font-bold text-xs">
-          <button id="btn-account-email-next" type="button" onclick="submitAccountEmailStep1()" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white py-3 rounded-xl">Next</button>
+          <button id="btn-account-email-next" type="button" onclick="submitAccountEmailStep1()" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white py-3 rounded-xl disabled:opacity-50">Next</button>
           <button type="button" onclick="closeBottomSheet('sheet-account-email-verify')" class="flex-1 bg-[var(--sy-surface-muted)] py-3 rounded-xl">Cancel</button>
         </div>
       </div>
 
-      <!-- Step 2: Animated Sending -> 6-Digit Verification OTP -->
+      <!-- Step 2: Animated Sending -> 6-Digit Verification OTP -> Success -->
       <div id="account-email-step-2" class="hidden space-y-4">
         <!-- Animated sending state (shown until server confirms OTP sent) -->
         <div id="account-email-sending-state" class="py-4 text-center space-y-3">
@@ -2834,14 +2846,14 @@ export function renderAppShellHtml(): string {
         <!-- Send error state with Retry CTA -->
         <div id="account-email-send-failed" class="hidden py-3 text-center space-y-3">
           <div class="w-11 h-11 mx-auto rounded-2xl bg-rose-500/12 text-rose-500 flex items-center justify-center text-lg">
-            <i class="fas fa-triangle-exclamation"></i>
+            <i class="fas fa-clock"></i>
           </div>
-          <div class="space-y-1">
-            <h3 class="font-black text-[15px]">Could not send code</h3>
-            <p id="account-email-send-failed-msg" class="text-[11px] text-rose-500 font-semibold">Unable to send verification code.</p>
+          <div class="space-y-1 px-2">
+            <h3 id="account-email-send-failed-title" class="font-black text-[15px]">Could not send code</h3>
+            <p id="account-email-send-failed-msg" class="text-[11px] leading-relaxed text-rose-500 font-semibold">Unable to send verification code.</p>
           </div>
           <div class="flex gap-2 font-bold text-xs pt-1">
-            <button type="button" onclick="resendAccountEmailOtp()" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white py-2.5 rounded-xl">Retry</button>
+            <button id="btn-account-email-retry" type="button" onclick="resendAccountEmailOtp()" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white py-2.5 rounded-xl disabled:opacity-50">Retry</button>
             <button type="button" onclick="backToAccountEmailStep1()" class="flex-1 bg-[var(--sy-surface-muted)] py-2.5 rounded-xl">Back</button>
           </div>
         </div>
@@ -2851,23 +2863,42 @@ export function renderAppShellHtml(): string {
           <div class="text-center space-y-1">
             <div class="w-11 h-11 mx-auto rounded-2xl bg-emerald-500/12 text-emerald-500 flex items-center justify-center text-lg"><i class="fas fa-envelope-circle-check"></i></div>
             <h3 class="font-black text-[15px]">Enter Verification Code</h3>
-            <p id="account-email-step2-status" class="text-[11px] leading-relaxed text-[var(--sy-text-secondary)]">Enter the 6-digit code sent to your email.</p>
+            <p id="account-email-step2-status" class="text-[11px] leading-relaxed text-[var(--sy-text-secondary)]">We sent a 6-digit code to your email.</p>
           </div>
           <input id="account-email-otp-input" type="hidden" value="">
           <div id="account-email-otp-boxes" class="flex items-center justify-center gap-1.5 py-1" aria-label="6-digit verification code">
-            <input type="text" inputmode="numeric" maxlength="1" autocomplete="one-time-code" data-account-otp-idx="0" class="sy-otp-digit-box" aria-label="Digit 1">
-            <input type="text" inputmode="numeric" maxlength="1" data-account-otp-idx="1" class="sy-otp-digit-box" aria-label="Digit 2">
-            <input type="text" inputmode="numeric" maxlength="1" data-account-otp-idx="2" class="sy-otp-digit-box" aria-label="Digit 3">
-            <input type="text" inputmode="numeric" maxlength="1" data-account-otp-idx="3" class="sy-otp-digit-box" aria-label="Digit 4">
-            <input type="text" inputmode="numeric" maxlength="1" data-account-otp-idx="4" class="sy-otp-digit-box" aria-label="Digit 5">
-            <input type="text" inputmode="numeric" maxlength="1" data-account-otp-idx="5" class="sy-otp-digit-box" aria-label="Digit 6">
+            <input type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" data-account-otp-idx="0" class="sy-otp-digit-box" aria-label="Digit 1">
+            <input type="text" inputmode="numeric" maxlength="6" data-account-otp-idx="1" class="sy-otp-digit-box" aria-label="Digit 2">
+            <input type="text" inputmode="numeric" maxlength="6" data-account-otp-idx="2" class="sy-otp-digit-box" aria-label="Digit 3">
+            <input type="text" inputmode="numeric" maxlength="6" data-account-otp-idx="3" class="sy-otp-digit-box" aria-label="Digit 4">
+            <input type="text" inputmode="numeric" maxlength="6" data-account-otp-idx="4" class="sy-otp-digit-box" aria-label="Digit 5">
+            <input type="text" inputmode="numeric" maxlength="6" data-account-otp-idx="5" class="sy-otp-digit-box" aria-label="Digit 6">
           </div>
+          <div class="flex items-center justify-center">
+            <button type="button" onclick="pasteAccountEmailOtp()" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--sy-surface-muted)] hover:opacity-85 text-[11px] font-bold text-[var(--sy-text-secondary)] transition">
+              <i class="fas fa-paste text-[10px]"></i> Paste code
+            </button>
+          </div>
+          <p class="text-[10.5px] text-center text-[var(--sy-text-muted)]">Didn't get it? Wait a moment or check Spam/Junk.</p>
           <p id="account-email-step2-error" class="hidden text-[11px] font-semibold text-rose-500 text-center"></p>
           <div class="flex gap-2 font-bold text-xs pt-0.5">
             <button id="btn-account-email-confirm" type="button" onclick="submitAccountEmailVerifyOtp()" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white py-2.5 rounded-xl">Verify</button>
             <button type="button" onclick="backToAccountEmailStep1()" class="flex-1 bg-[var(--sy-surface-muted)] py-2.5 rounded-xl">Back</button>
           </div>
           <button id="btn-resend-account-email-otp" type="button" onclick="resendAccountEmailOtp()" class="w-full text-center text-[11px] font-bold text-blue-500 hover:underline py-1">Resend 6-digit code</button>
+        </div>
+
+        <!-- Animated Success State inside the bottom sheet -->
+        <div id="account-email-success-state" class="hidden py-4 text-center space-y-3 sy-otp-fade-in">
+          <div class="sy-otp-success-badge mx-auto">
+            <i class="fas fa-check text-2xl"></i>
+          </div>
+          <div class="space-y-1 px-2">
+            <h3 class="font-black text-[16px]">Email Verified</h3>
+            <p id="account-email-success-email" data-i18n-skip class="text-[12px] font-bold text-[var(--sy-text)] break-all"></p>
+            <p class="text-[11px] leading-relaxed text-[var(--sy-text-secondary)]">Your email is now securely linked to your account. You can change it again after 72 hours.</p>
+          </div>
+          <button type="button" onclick="closeBottomSheet('sheet-account-email-verify')" class="w-full bg-emerald-600 hover:bg-emerald-700 text-white py-2.5 rounded-xl font-bold text-xs transition">Done</button>
         </div>
       </div>
     </div>
@@ -3435,22 +3466,87 @@ export function renderAppShellHtml(): string {
     </div>
   </div>
 
-  <!-- VERIFY EMAIL OTP SHEET (Mandatory 6-digit code when adding/changing email) -->
+  <!-- VERIFY EMAIL OTP SHEET (Unified animated 6-digit code for recovery & verification) -->
   <div id="sheet-verify-email-otp" data-bottom-sheet class="fixed inset-0 z-[540] bg-black/75 hidden flex items-end justify-center">
     <div class="sy-sheet-panel w-full max-w-sm bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe space-y-3.5">
       <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab"></div>
-      <div class="text-center space-y-1">
-        <div class="w-12 h-12 mx-auto rounded-2xl bg-blue-500/12 text-blue-500 flex items-center justify-center text-xl"><i class="fas fa-envelope-open-text"></i></div>
-        <h3 id="verify-email-otp-title" class="font-black text-base">Verify Email</h3>
-        <p id="verify-email-otp-status" class="text-[11.5px] text-[var(--sy-text-secondary)]">Sending a 6-digit verification code to <strong id="verify-email-otp-target" data-i18n-skip class="text-[var(--sy-text)]"></strong>...</p>
+
+      <!-- Animated sending state -->
+      <div id="verify-email-sending-state" class="py-4 text-center space-y-3">
+        <div class="sy-otp-loader-wrap mx-auto">
+          <span class="sy-otp-loader-ring"></span>
+          <span class="sy-otp-loader-ring-inner"></span>
+          <span class="sy-otp-loader-core">
+            <i class="fas fa-envelope text-lg text-white"></i>
+          </span>
+        </div>
+        <div class="space-y-1 px-2">
+          <h3 id="verify-email-sending-title" class="font-black text-[15px] tracking-tight">Sending verification code</h3>
+          <p id="verify-email-sending-target" class="text-[11px] leading-relaxed text-[var(--sy-text-secondary)]">Preparing a 6-digit code for your email.</p>
+        </div>
+        <div class="sy-otp-progress-track mx-auto">
+          <span class="sy-otp-progress-bar"></span>
+        </div>
+        <p class="text-[10.5px] font-semibold text-[var(--sy-text-muted)]">This usually takes 2–5 seconds...</p>
       </div>
-      <input id="verify-email-otp-code" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="000000" class="w-full p-3.5 text-center tracking-[0.4em] font-mono bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-xl outline-none focus:border-blue-500 text-lg font-black">
-      <p id="verify-email-otp-error" class="hidden text-[11px] font-semibold text-rose-500 pl-1"></p>
-      <div class="flex gap-2 font-bold">
-        <button id="btn-verify-email-otp-confirm" type="button" onclick="submitVerifyEmailOtp()" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white py-3 rounded-xl text-xs">Confirm</button>
-        <button type="button" onclick="closeBottomSheet('sheet-verify-email-otp')" class="flex-1 bg-[var(--sy-surface-muted)] py-3 rounded-xl text-xs">Cancel</button>
+
+      <!-- Error / Limit reached state -->
+      <div id="verify-email-send-failed" class="hidden py-3 text-center space-y-3">
+        <div class="w-11 h-11 mx-auto rounded-2xl bg-rose-500/12 text-rose-500 flex items-center justify-center text-lg">
+          <i class="fas fa-clock"></i>
+        </div>
+        <div class="space-y-1 px-2">
+          <h3 id="verify-email-send-failed-title" class="font-black text-[15px]">Could not send code</h3>
+          <p id="verify-email-send-failed-msg" class="text-[11px] leading-relaxed text-rose-500 font-semibold">Unable to send verification code.</p>
+        </div>
+        <div class="flex gap-2 font-bold text-xs pt-1">
+          <button id="btn-verify-email-retry" type="button" onclick="resendVerifyEmailOtp()" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white py-2.5 rounded-xl disabled:opacity-50">Retry</button>
+          <button type="button" onclick="closeBottomSheet('sheet-verify-email-otp')" class="flex-1 bg-[var(--sy-surface-muted)] py-2.5 rounded-xl">Close</button>
+        </div>
       </div>
-      <button id="btn-resend-verify-otp" type="button" onclick="resendVerifyEmailOtp()" class="w-full text-center text-[11px] font-bold text-blue-500 hover:underline py-1">Resend 6-digit code</button>
+
+      <!-- Ready OTP input view -->
+      <div id="verify-email-otp-area" class="hidden space-y-3 sy-otp-fade-in">
+        <div class="text-center space-y-1">
+          <div class="w-11 h-11 mx-auto rounded-2xl bg-emerald-500/12 text-emerald-500 flex items-center justify-center text-lg"><i class="fas fa-envelope-circle-check"></i></div>
+          <h3 id="verify-email-otp-title" class="font-black text-[15px]">Verify Email</h3>
+          <p id="verify-email-otp-status" class="text-[11px] leading-relaxed text-[var(--sy-text-secondary)]">We sent a 6-digit code to <strong id="verify-email-otp-target" data-i18n-skip class="text-[var(--sy-text)]"></strong>.</p>
+        </div>
+        <input id="verify-email-otp-code" type="hidden" value="">
+        <div id="verify-email-otp-boxes" class="flex items-center justify-center gap-1.5 py-1" aria-label="6-digit verification code">
+          <input type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" data-verify-otp-idx="0" class="sy-otp-digit-box" aria-label="Digit 1">
+          <input type="text" inputmode="numeric" maxlength="6" data-verify-otp-idx="1" class="sy-otp-digit-box" aria-label="Digit 2">
+          <input type="text" inputmode="numeric" maxlength="6" data-verify-otp-idx="2" class="sy-otp-digit-box" aria-label="Digit 3">
+          <input type="text" inputmode="numeric" maxlength="6" data-verify-otp-idx="3" class="sy-otp-digit-box" aria-label="Digit 4">
+          <input type="text" inputmode="numeric" maxlength="6" data-verify-otp-idx="4" class="sy-otp-digit-box" aria-label="Digit 5">
+          <input type="text" inputmode="numeric" maxlength="6" data-verify-otp-idx="5" class="sy-otp-digit-box" aria-label="Digit 6">
+        </div>
+        <div class="flex items-center justify-center">
+          <button type="button" onclick="pasteVerifyEmailOtp()" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--sy-surface-muted)] hover:opacity-85 text-[11px] font-bold text-[var(--sy-text-secondary)] transition">
+            <i class="fas fa-paste text-[10px]"></i> Paste code
+          </button>
+        </div>
+        <p class="text-[10.5px] text-center text-[var(--sy-text-muted)]">Didn't get it? Wait a moment or check Spam/Junk.</p>
+        <p id="verify-email-otp-error" class="hidden text-[11px] font-semibold text-rose-500 text-center"></p>
+        <div class="flex gap-2 font-bold">
+          <button id="btn-verify-email-otp-confirm" type="button" onclick="submitVerifyEmailOtp()" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white py-2.5 rounded-xl text-xs">Confirm</button>
+          <button type="button" onclick="closeBottomSheet('sheet-verify-email-otp')" class="flex-1 bg-[var(--sy-surface-muted)] py-2.5 rounded-xl text-xs">Cancel</button>
+        </div>
+        <button id="btn-resend-verify-otp" type="button" onclick="resendVerifyEmailOtp()" class="w-full text-center text-[11px] font-bold text-blue-500 hover:underline py-1">Resend 6-digit code</button>
+      </div>
+
+      <!-- Animated Success State -->
+      <div id="verify-email-success-state" class="hidden py-4 text-center space-y-3 sy-otp-fade-in">
+        <div class="sy-otp-success-badge mx-auto">
+          <i class="fas fa-check text-2xl"></i>
+        </div>
+        <div class="space-y-1 px-2">
+          <h3 class="font-black text-[16px]">Email Verified</h3>
+          <p id="verify-email-success-email" data-i18n-skip class="text-[12px] font-bold text-[var(--sy-text)] break-all"></p>
+          <p id="verify-email-success-sub" class="text-[11px] leading-relaxed text-[var(--sy-text-secondary)]">Your email has been verified successfully.</p>
+        </div>
+        <button type="button" onclick="closeBottomSheet('sheet-verify-email-otp')" class="w-full bg-emerald-600 hover:bg-emerald-700 text-white py-2.5 rounded-xl font-bold text-xs transition">Done</button>
+      </div>
     </div>
   </div>
 
@@ -4364,14 +4460,14 @@ export function renderAppShellHtml(): string {
         </button>
       </div>
       <div class="grid grid-cols-3 gap-1.5 shrink-0">
-        <button type="button" data-archive-tab="posts" onclick="switchArchiveTab('posts')" class="py-2 rounded-xl text-[11.5px] font-extrabold border border-[var(--sy-border)] bg-blue-600 text-white transition flex items-center justify-center gap-1.5">
+        <button type="button" data-archive-tab="chats" onclick="switchArchiveTab('chats')" class="py-2 rounded-xl text-[11.5px] font-extrabold border border-[var(--sy-border)] bg-blue-600 text-white transition flex items-center justify-center gap-1.5">
+          <span>Chats</span><span id="archive-count-chats" class="text-[10px] opacity-80">0</span>
+        </button>
+        <button type="button" data-archive-tab="posts" onclick="switchArchiveTab('posts')" class="py-2 rounded-xl text-[11.5px] font-extrabold border border-[var(--sy-border)] bg-[var(--sy-bg)] text-[var(--sy-text-secondary)] transition flex items-center justify-center gap-1.5">
           <span>Posts</span><span id="archive-count-posts" class="text-[10px] opacity-80">0</span>
         </button>
         <button type="button" data-archive-tab="reels" onclick="switchArchiveTab('reels')" class="py-2 rounded-xl text-[11.5px] font-extrabold border border-[var(--sy-border)] bg-[var(--sy-bg)] text-[var(--sy-text-secondary)] transition flex items-center justify-center gap-1.5">
           <span>Reels</span><span id="archive-count-reels" class="text-[10px] opacity-80">0</span>
-        </button>
-        <button type="button" data-archive-tab="stories" onclick="switchArchiveTab('stories')" class="py-2 rounded-xl text-[11.5px] font-extrabold border border-[var(--sy-border)] bg-[var(--sy-bg)] text-[var(--sy-text-secondary)] transition flex items-center justify-center gap-1.5">
-          <span>Stories</span><span id="archive-count-stories" class="text-[10px] opacity-80">0</span>
         </button>
       </div>
       <div id="profile-archive-list" class="flex-1 overflow-y-auto space-y-2.5 min-h-[180px] pr-1"></div>
@@ -4511,6 +4607,137 @@ export function renderAppShellHtml(): string {
       <button type="button" onclick="copyShareSheetLink()" class="w-full py-3 rounded-xl bg-[var(--sy-surface-muted)] hover:opacity-90 text-xs font-extrabold flex items-center justify-center gap-2 transition">
         <i class="far fa-copy"></i> Copy Link Manually
       </button>
+    </div>
+  </div>
+
+  <!-- CONVERSATION LOCK — STEP 1: ACCOUNT PASSWORD GATE -->
+  <div id="sheet-convlock-gate" data-bottom-sheet class="fixed inset-0 z-[260] bg-black/75 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-md bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe space-y-4">
+      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab"></div>
+      <div class="text-center space-y-1">
+        <div class="w-12 h-12 mx-auto rounded-2xl bg-blue-500/15 text-blue-500 flex items-center justify-center text-lg">
+          <i class="fas fa-user-lock"></i>
+        </div>
+        <h3 class="text-base font-black name-font">Verify Account Password</h3>
+        <p class="text-[11.5px] text-[var(--sy-text-secondary)]">Confirm your Syphra password to manage Conversation Lock.</p>
+      </div>
+      <div class="relative">
+        <input id="convlock-gate-pass" type="password" autocomplete="current-password" placeholder="Account Password" onkeydown="if(event.key==='Enter')verifyConvLockAccountGate()" class="w-full p-3.5 pr-11 bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-xl outline-none focus:border-blue-500 text-sm font-semibold">
+        <button type="button" data-toggle-pass="convlock-gate-pass" onclick="togglePasswordVisibility('convlock-gate-pass', this)" aria-label="Show password" aria-pressed="false" class="absolute right-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] transition">
+          <i class="far fa-eye text-xs"></i>
+        </button>
+      </div>
+      <p id="convlock-gate-error" class="hidden text-[11px] font-semibold text-rose-500 text-center"></p>
+      <div class="space-y-2">
+        <button type="button" onclick="verifyConvLockAccountGate()" class="w-full py-3.5 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-extrabold active:scale-[0.98] transition">Continue</button>
+        <button type="button" onclick="closeBottomSheet('sheet-convlock-gate')" class="w-full py-2.5 rounded-xl bg-[var(--sy-surface-muted)] text-xs font-bold">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- CONVERSATION LOCK — STEP 2: SETUP / MANAGE LOCK PASSWORD (min 6 chars, no limits) -->
+  <div id="sheet-convlock-setup" data-bottom-sheet class="fixed inset-0 z-[262] bg-black/75 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-md bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe space-y-4">
+      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab"></div>
+      <div class="text-center space-y-1">
+        <div class="w-12 h-12 mx-auto rounded-2xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center text-lg">
+          <i class="fas fa-lock"></i>
+        </div>
+        <h3 id="convlock-setup-title" class="text-base font-black name-font">Set Conversation Lock</h3>
+        <p id="convlock-setup-sub" class="text-[11.5px] text-[var(--sy-text-secondary)]">Minimum 6 characters. Any letters, numbers, or symbols allowed.</p>
+      </div>
+
+      <div id="convlock-manage-view" class="hidden space-y-2.5">
+        <button type="button" onclick="openConvLockPickerSheet()" class="w-full py-3.5 px-4 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-extrabold flex items-center justify-between active:scale-[0.98] transition">
+          <span class="flex items-center gap-2"><i class="fas fa-comments"></i> Select Locked Chats</span>
+          <span id="convlock-manage-count" class="text-xs px-2 py-0.5 rounded-full bg-white/20">0/3</span>
+        </button>
+        <button type="button" onclick="switchConvLockToChangePassword()" class="w-full py-3 rounded-2xl bg-[var(--sy-bg)] border border-[var(--sy-border)] text-xs font-extrabold hover:bg-[var(--sy-surface-muted)] transition">
+          <i class="fas fa-key mr-1.5 text-blue-500"></i> Change Lock Password
+        </button>
+        <button type="button" onclick="openDisableConvLockConfirmSheet()" class="w-full py-3 rounded-2xl bg-red-500/10 border border-red-500/25 text-xs font-extrabold text-red-500 hover:bg-red-500/20 transition">
+          <i class="fas fa-unlock mr-1.5"></i> Turn Off Conversation Lock
+        </button>
+      </div>
+
+      <div id="convlock-form-view" class="space-y-3">
+        <div class="relative">
+          <input id="convlock-setup-pass" type="password" autocomplete="new-password" placeholder="Lock password (6+ characters)" class="w-full p-3.5 pr-11 bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-xl outline-none focus:border-blue-500 text-sm font-semibold">
+          <button type="button" data-toggle-pass="convlock-setup-pass" onclick="togglePasswordVisibility('convlock-setup-pass', this)" aria-label="Show password" aria-pressed="false" class="absolute right-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] transition">
+            <i class="far fa-eye text-xs"></i>
+          </button>
+        </div>
+        <div class="relative">
+          <input id="convlock-setup-conf" type="password" autocomplete="new-password" placeholder="Confirm lock password" onkeydown="if(event.key==='Enter')submitConvLockPassword()" class="w-full p-3.5 pr-11 bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-xl outline-none focus:border-blue-500 text-sm font-semibold">
+          <button type="button" data-toggle-pass="convlock-setup-conf" onclick="togglePasswordVisibility('convlock-setup-conf', this)" aria-label="Show password" aria-pressed="false" class="absolute right-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] transition">
+            <i class="far fa-eye text-xs"></i>
+          </button>
+        </div>
+        <p id="convlock-setup-error" class="hidden text-[11px] font-semibold text-rose-500 text-center"></p>
+        <button id="btn-convlock-save" type="button" onclick="submitConvLockPassword()" class="w-full py-3.5 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-extrabold active:scale-[0.98] transition">Confirm &amp; Choose Chats</button>
+      </div>
+
+      <button type="button" onclick="closeBottomSheet('sheet-convlock-setup')" class="w-full py-2.5 rounded-xl bg-[var(--sy-surface-muted)] text-xs font-bold">Close</button>
+    </div>
+  </div>
+
+  <!-- CONVERSATION LOCK — DISABLE CONFIRM SHEET -->
+  <div id="sheet-convlock-disable" data-bottom-sheet class="fixed inset-0 z-[266] bg-black/75 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-md bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe space-y-3.5">
+      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab"></div>
+      <div class="text-center space-y-1">
+        <h3 class="text-base font-black name-font">Turn Off Conversation Lock</h3>
+        <p class="text-[11.5px] text-[var(--sy-text-secondary)]">Enter your Conversation Lock password to unlock all chats.</p>
+      </div>
+      <div class="relative">
+        <input id="convlock-disable-pass" type="password" autocomplete="current-password" placeholder="Conversation Lock password" onkeydown="if(event.key==='Enter')disableConvLockFromSheet()" class="w-full p-3.5 pr-11 bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-xl outline-none focus:border-red-500 text-sm font-semibold">
+        <button type="button" data-toggle-pass="convlock-disable-pass" onclick="togglePasswordVisibility('convlock-disable-pass', this)" aria-label="Show password" aria-pressed="false" class="absolute right-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] transition">
+          <i class="far fa-eye text-xs"></i>
+        </button>
+      </div>
+      <p id="convlock-disable-error" class="hidden text-[11px] font-semibold text-rose-500 text-center"></p>
+      <div class="space-y-2">
+        <button type="button" onclick="disableConvLockFromSheet()" class="w-full py-3.5 rounded-2xl bg-red-600 hover:bg-red-700 text-white text-sm font-extrabold active:scale-[0.98] transition">Turn Off</button>
+        <button type="button" onclick="closeBottomSheet('sheet-convlock-disable')" class="w-full py-2.5 rounded-xl bg-[var(--sy-surface-muted)] text-xs font-bold">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- CONVERSATION LOCK — STEP 3: PICKER SHEET (STICKY SEARCH BAR ONLY AT TOP, MAX 3) -->
+  <div id="sheet-convlock-picker" data-bottom-sheet class="fixed inset-0 z-[264] bg-black/75 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-md bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] pb-safe max-h-[82vh] flex flex-col overflow-hidden">
+      <div class="sticky top-0 z-10 bg-[var(--sy-surface)] px-4 pt-3 pb-3 border-b border-[var(--sy-border)] shrink-0">
+        <div class="relative">
+          <input id="convlock-picker-search" type="search" inputmode="search" placeholder="Search conversations..." oninput="filterConvLockPicker()" class="w-full py-2.5 pl-9 pr-3.5 bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-2xl outline-none focus:border-blue-500 text-sm font-semibold">
+          <i class="fas fa-search absolute left-3 top-1/2 -translate-y-1/2 text-[var(--sy-text-muted)] text-xs"></i>
+        </div>
+      </div>
+      <div id="convlock-picker-list" class="flex-1 overflow-y-auto px-4 py-3 space-y-2 min-h-[220px]"></div>
+    </div>
+  </div>
+
+  <!-- CONVERSATION LOCK — UNLOCK PROMPT WHEN OPENING A LOCKED CHAT -->
+  <div id="sheet-convlock-unlock" data-bottom-sheet class="fixed inset-0 z-[270] bg-black/75 hidden flex items-end justify-center">
+    <div class="sy-sheet-panel w-full max-w-md bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe space-y-4">
+      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab"></div>
+      <div class="text-center space-y-1">
+        <div class="w-12 h-12 mx-auto rounded-2xl bg-amber-500/15 text-amber-400 flex items-center justify-center text-lg">
+          <i class="fas fa-lock"></i>
+        </div>
+        <h3 id="convlock-unlock-name" class="text-base font-black name-font truncate">Locked Conversation</h3>
+        <p class="text-[11.5px] text-[var(--sy-text-secondary)]">Enter your Conversation Lock password to open.</p>
+      </div>
+      <div class="relative">
+        <input id="convlock-unlock-pass" type="password" autocomplete="current-password" placeholder="Enter lock password" onkeydown="if(event.key==='Enter')submitUnlockConversation()" class="w-full p-3.5 pr-11 bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-xl outline-none focus:border-blue-500 text-sm font-semibold">
+        <button type="button" data-toggle-pass="convlock-unlock-pass" onclick="togglePasswordVisibility('convlock-unlock-pass', this)" aria-label="Show password" aria-pressed="false" class="absolute right-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] transition">
+          <i class="far fa-eye text-xs"></i>
+        </button>
+      </div>
+      <p id="convlock-unlock-error" class="hidden text-[11px] font-semibold text-rose-500 text-center"></p>
+      <div class="space-y-2">
+        <button type="button" onclick="submitUnlockConversation()" class="w-full py-3.5 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-extrabold active:scale-[0.98] transition">Unlock &amp; Open</button>
+        <button type="button" onclick="cancelUnlockConversation()" class="w-full py-2.5 rounded-xl bg-[var(--sy-surface-muted)] text-xs font-bold">Cancel</button>
+      </div>
     </div>
   </div>
 `;

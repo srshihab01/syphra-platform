@@ -285,13 +285,13 @@ export function downloadProfileQrPng(): void {
   }
 }
 
-export type ArchiveTab = 'posts' | 'reels' | 'stories';
-let activeArchiveTab: ArchiveTab = 'posts';
+export type ArchiveTab = 'posts' | 'reels' | 'chats';
+let activeArchiveTab: ArchiveTab = 'chats';
 let archiveCache: {
   posts: Array<[string, Partial<PostRecord>]>;
   reels: Array<[string, Partial<PostRecord>]>;
-  stories: Array<[string, Partial<StoryRecord>]>;
-} = { posts: [], reels: [], stories: [] };
+  chats: Array<[string, Partial<{ name: string; pfp: string; lastMsg: string; time: number; archived: boolean; archivedAt: number }>]>;
+} = { posts: [], reels: [], chats: [] };
 
 function syncArchiveTabUi(): void {
   document.querySelectorAll<HTMLButtonElement>('[data-archive-tab]').forEach((btn) => {
@@ -304,11 +304,11 @@ function syncArchiveTabUi(): void {
     btn.setAttribute('aria-pressed', active ? 'true' : 'false');
   });
   const countMap: Record<ArchiveTab, number> = {
+    chats: archiveCache.chats.length,
     posts: archiveCache.posts.length,
     reels: archiveCache.reels.length,
-    stories: archiveCache.stories.length,
   };
-  (['posts', 'reels', 'stories'] as ArchiveTab[]).forEach((t) => {
+  (['chats', 'posts', 'reels'] as ArchiveTab[]).forEach((t) => {
     const badge = document.getElementById(`archive-count-${t}`);
     if (badge) badge.textContent = String(countMap[t]);
   });
@@ -322,6 +322,11 @@ function renderActiveArchiveTab(): void {
   const entries = archiveCache[activeArchiveTab];
   if (entries.length === 0) {
     const labelMap: Record<ArchiveTab, { title: string; sub: string; icon: string }> = {
+      chats: {
+        title: 'No archived chats',
+        sub: 'Long press any chat or group in your Chats list and tap Archive.',
+        icon: 'fa-comments',
+      },
       posts: {
         title: 'No archived posts',
         sub: 'Tap the 3-dot menu on any of your posts and choose Archive Post.',
@@ -331,11 +336,6 @@ function renderActiveArchiveTab(): void {
         title: 'No archived reels',
         sub: 'Open the options menu on any of your reels and choose Archive reel.',
         icon: 'fa-clapperboard',
-      },
-      stories: {
-        title: 'No archived stories',
-        sub: 'While viewing your own story, tap the Archive button to save it here.',
-        icon: 'fa-clock-rotate-left',
       },
     };
     const meta = labelMap[activeArchiveTab];
@@ -350,11 +350,43 @@ function renderActiveArchiveTab(): void {
     return;
   }
 
+  if (activeArchiveTab === 'chats') {
+    listEl.innerHTML = archiveCache.chats
+      .map(([partnerId, item]) => {
+        const isGroup = partnerId.startsWith('-');
+        const name = (item.name || (isGroup ? 'Group' : 'Chat')).trim();
+        const pfp = sanitizeUrl(item.pfp || '', buildAvatarFallback(name));
+        const subtitle = (item.lastMsg || '').trim() || (isGroup ? 'Group conversation' : 'Direct chat');
+        const ts = Number(item.archivedAt || item.time || 0);
+        const dateStr = ts ? new Date(ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '';
+        return `
+          <div class="p-3 rounded-2xl border border-[var(--sy-border)] bg-[var(--sy-bg)] flex items-center gap-3">
+            <button
+              type="button"
+              data-partner-id="${escapeHtml(partnerId)}"
+              data-partner-name="${escapeHtml(name)}"
+              data-partner-pfp="${escapeHtml(pfp)}"
+              onclick="openArchivedChatFromArchive(this.dataset.partnerId || '', this.dataset.partnerName || '', this.dataset.partnerPfp || '')"
+              class="flex items-center gap-3 min-w-0 flex-1 text-left active:opacity-80 transition"
+            >
+              <img src="${escapeHtml(pfp)}" alt="" class="w-11 h-11 rounded-full object-cover shrink-0 border border-[var(--sy-border)]">
+              <div class="flex-1 min-w-0">
+                <p class="text-xs font-extrabold truncate">${escapeHtml(name)}</p>
+                <p class="text-[10.5px] text-[var(--sy-text-muted)] truncate">${escapeHtml(subtitle)}${dateStr ? ` • ${escapeHtml(dateStr)}` : ''}</p>
+              </div>
+            </button>
+            <button type="button" onclick="event.stopPropagation(); unarchiveChatFromArchive('${escapeHtml(partnerId)}')" class="px-2.5 py-1.5 rounded-full bg-blue-600/15 text-blue-500 text-[10.5px] font-bold hover:bg-blue-600/25 transition shrink-0">Unarchive</button>
+          </div>`;
+      })
+      .join('');
+    return;
+  }
+
   listEl.innerHTML = entries
     .map(([itemId, item]) => {
       const p = item as Partial<PostRecord & StoryRecord>;
       const thumb = sanitizeUrl(p.thumbnail || p.mediaUrls?.[0] || p.url || '');
-      const kind = activeArchiveTab === 'stories' ? 'story' : activeArchiveTab === 'reels' ? 'reel' : 'post';
+      const kind = activeArchiveTab === 'reels' ? 'reel' : 'post';
       const caption = (p.caption || '').trim() || `Archived ${kind}`;
       const ts = Number(p.archivedAt || p.time || 0);
       const dateStr = ts ? new Date(ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : '';
@@ -363,7 +395,7 @@ function renderActiveArchiveTab(): void {
           ${
             thumb
               ? `<img src="${escapeHtml(thumb)}" alt="" class="w-12 h-12 rounded-xl object-cover shrink-0 border border-[var(--sy-border)]">`
-              : `<div class="w-12 h-12 rounded-xl bg-[var(--sy-surface-muted)] flex items-center justify-center text-[var(--sy-text-muted)] shrink-0"><i class="fas ${kind === 'reel' ? 'fa-clapperboard' : kind === 'story' ? 'fa-circle-play' : 'fa-file-lines'}"></i></div>`
+              : `<div class="w-12 h-12 rounded-xl bg-[var(--sy-surface-muted)] flex items-center justify-center text-[var(--sy-text-muted)] shrink-0"><i class="fas ${kind === 'reel' ? 'fa-clapperboard' : 'fa-file-lines'}"></i></div>`
           }
           <div class="flex-1 min-w-0">
             <p class="text-xs font-bold truncate">${escapeHtml(caption)}</p>
@@ -394,24 +426,26 @@ export async function openProfileArchiveSheet(initialTab?: ArchiveTab): Promise<
   openBottomSheet('sheet-profile-archive');
 
   try {
-    const [postsSnap, storiesSnap] = await Promise.all([
+    const [postsSnap, chatsSnap] = await Promise.all([
       get(ref(rtdb, `posts/${myUid}`)).catch(() => null),
-      get(ref(rtdb, `stories/${myUid}`)).catch(() => null),
+      get(ref(rtdb, `user_chats/${myUid}`)).catch(() => null),
     ]);
     const rawPosts = postsSnap?.exists() ? (postsSnap.val() as Record<string, Partial<PostRecord>>) : {};
     const archivedPostEntries = Object.entries(rawPosts)
       .filter(([, p]) => p && p.archived === true)
       .sort((a, b) => Number(b[1].archivedAt || b[1].time || 0) - Number(a[1].archivedAt || a[1].time || 0));
 
-    const rawStories = storiesSnap?.exists() ? (storiesSnap.val() as Record<string, Partial<StoryRecord>>) : {};
-    const archivedStoryEntries = Object.entries(rawStories)
-      .filter(([, s]) => s && s.archived === true)
+    const rawChats = chatsSnap?.exists()
+      ? (chatsSnap.val() as Record<string, Partial<{ name: string; pfp: string; lastMsg: string; time: number; archived: boolean; archivedAt: number }>>)
+      : {};
+    const archivedChatEntries = Object.entries(rawChats)
+      .filter(([id, c]) => id !== 'nexgen_broadcast' && c && c.archived === true)
       .sort((a, b) => Number(b[1].archivedAt || b[1].time || 0) - Number(a[1].archivedAt || a[1].time || 0));
 
     archiveCache = {
+      chats: archivedChatEntries,
       posts: archivedPostEntries.filter(([, p]) => !p.isReel && p.type !== 'reel'),
       reels: archivedPostEntries.filter(([, p]) => Boolean(p.isReel || p.type === 'reel')),
-      stories: archivedStoryEntries,
     };
     renderActiveArchiveTab();
   } catch {
@@ -419,39 +453,54 @@ export async function openProfileArchiveSheet(initialTab?: ArchiveTab): Promise<
   }
 }
 
+export function openArchivedChatFromArchive(partnerId: string, name: string, pfp: string): void {
+  closeBottomSheet('sheet-profile-archive');
+  const win = window as unknown as { openChat?: (id: string, name: string, pfp: string) => Promise<void> };
+  if (typeof win.openChat === 'function') {
+    void win.openChat(partnerId, name, pfp);
+  }
+}
+
+export async function unarchiveChatFromArchive(partnerId: string): Promise<void> {
+  if (!requireOnline()) return;
+  const myUid = appState.myData?.uid;
+  if (!myUid || !partnerId || !rtdb) return;
+  try {
+    await update(ref(rtdb, `user_chats/${myUid}/${partnerId}`), {
+      archived: null,
+      archivedAt: null,
+    });
+    showToast('Conversation unarchived', 'success');
+    await openProfileArchiveSheet('chats');
+  } catch {
+    showToast('Unable to unarchive conversation right now.', 'error');
+  }
+}
+
 export async function restoreArchivedPost(postId: string): Promise<void> {
   await restoreArchivedItem(postId, 'post');
 }
 
-export async function restoreArchivedItem(itemId: string, kind: 'post' | 'reel' | 'story'): Promise<void> {
+export async function restoreArchivedItem(itemId: string, kind: 'post' | 'reel'): Promise<void> {
   if (!requireOnline()) return;
   const myUid = appState.myData?.uid;
   if (!myUid || !itemId || !rtdb) return;
   try {
-    if (kind === 'story') {
-      await update(ref(rtdb, `stories/${myUid}/${itemId}`), {
-        archived: null,
-        archivedAt: null,
-        time: Date.now(),
-      });
-      showToast('Story restored for 24 hours!', 'success');
-    } else {
-      await update(ref(rtdb, `posts/${myUid}/${itemId}`), {
-        archived: null,
-        archivedAt: null,
-      });
-      invalidateFeedCache();
-      showToast(kind === 'reel' ? 'Reel restored to your profile!' : 'Post restored to your profile!', 'success');
-      loadMyProfile();
-      void loadHomeFeed(true);
-    }
+    await update(ref(rtdb, `posts/${myUid}/${itemId}`), {
+      archived: null,
+      archivedAt: null,
+    });
+    invalidateFeedCache();
+    showToast(kind === 'reel' ? 'Reel restored to your profile!' : 'Post restored to your profile!', 'success');
+    loadMyProfile();
+    void loadHomeFeed(true);
     await openProfileArchiveSheet(activeArchiveTab);
   } catch {
     showToast('Unable to restore item right now.', 'error');
   }
 }
 
-export async function deleteArchivedItem(itemId: string, kind: 'post' | 'reel' | 'story'): Promise<void> {
+export async function deleteArchivedItem(itemId: string, kind: 'post' | 'reel'): Promise<void> {
   const myUid = appState.myData?.uid;
   if (!myUid || !itemId || !rtdb) return;
   const confirmed = await openConfirmSheet({
@@ -462,16 +511,12 @@ export async function deleteArchivedItem(itemId: string, kind: 'post' | 'reel' |
   });
   if (!confirmed || !requireOnline()) return;
   try {
-    if (kind === 'story') {
-      await remove(ref(rtdb, `stories/${myUid}/${itemId}`));
-    } else {
-      await Promise.all([
-        remove(ref(rtdb, `posts/${myUid}/${itemId}`)),
-        remove(ref(rtdb, `post_reactions/${myUid}_${itemId}`)),
-        remove(ref(rtdb, `post_comments/${myUid}_${itemId}`)),
-      ]);
-      invalidateFeedCache();
-    }
+    await Promise.all([
+      remove(ref(rtdb, `posts/${myUid}/${itemId}`)),
+      remove(ref(rtdb, `post_reactions/${myUid}_${itemId}`)),
+      remove(ref(rtdb, `post_comments/${myUid}_${itemId}`)),
+    ]);
+    invalidateFeedCache();
     showToast(`Archived ${kind} deleted`, 'info');
     await openProfileArchiveSheet(activeArchiveTab);
   } catch {

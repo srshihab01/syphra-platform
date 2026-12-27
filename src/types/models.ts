@@ -50,6 +50,8 @@ export interface UserProfile {
   twoFactorEnabled?: boolean;
   emailVerified?: boolean;
   verifiedEmail?: string;
+  emailVerifiedAt?: number;
+  emailChangeAllowedAt?: number;
   /** Legacy plaintext field migrated lazily on server sign-in; never created by new code */
   two_factor_pass?: string | null;
 }
@@ -167,6 +169,8 @@ export interface ChatSummary {
   pinned?: boolean;
   muted?: boolean;
   unread?: boolean;
+  archived?: boolean;
+  archivedAt?: number;
 }
 
 export type RichChatMediaType =

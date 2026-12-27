@@ -24,6 +24,7 @@ import {
   openPrivacySecurityModal,
   openSecurityCenter,
 } from '../security/security';
+import { openConversationLockFlow, syncConvLockPrivacyPill } from '../security/convLock';
 import { applyAppTheme, getElementCenter, getSavedTheme } from '../styles/theme';
 import { syncBubbleThemeSettingsLabel } from '../chat/bubbleThemes';
 import { syncSavedAccountsBadge } from '../auth/accounts';
@@ -580,9 +581,11 @@ export function openReportFromSettings(): void {
   openReportPage();
 }
 
-export function openPrivacyActions(action: 'chatlock' | '2fa' | 'password' | 'devices'): void {
+export function openPrivacyActions(action: 'chatlock' | 'convlock' | '2fa' | 'password' | 'devices'): void {
   if (action === 'chatlock') {
     openChatLockSetup();
+  } else if (action === 'convlock') {
+    openConversationLockFlow();
   } else if (action === '2fa') {
     void open2FASetupModal();
   } else if (action === 'password') {
@@ -645,6 +648,7 @@ export function syncSecurityHealthCheckup(): void {
   paintRow('sec-check-email', emailVerified, 'Verified', 'Not Verified');
   paintRow('sec-check-2fa', twoFaOn, 'Active', 'Off');
   paintRow('sec-check-chatlock', chatLockOn, 'Active', 'Off');
+  syncConvLockPrivacyPill();
 }
 
 export function openBlockedUsersFromPrivacy(): void {

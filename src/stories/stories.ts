@@ -1153,42 +1153,7 @@ export async function deleteActiveOwnStory(): Promise<void> {
 }
 
 export async function archiveActiveOwnStory(): Promise<void> {
-  const myUid = appState.myData?.uid;
-  const ownerUid = appState.activeStoryUserId;
-  const storyId = appState.activeStoryId;
-  if (!myUid || !ownerUid || !storyId || myUid !== ownerUid || !rtdb) return;
-
-  pauseStoryPlayback();
-  if (!requireOnline()) {
-    resumeStoryPlayback();
-    return;
-  }
-
-  try {
-    await update(ref(rtdb, `stories/${myUid}/${storyId}`), {
-      archived: true,
-      archivedAt: Date.now(),
-    });
-    invalidateStoriesCache();
-    showToast('Story moved to Archive!', 'success');
-    await loadStoriesBar(true);
-
-    const myChainIdx = appState.allUsersStoriesChain.findIndex((c) => c.uid === myUid);
-    if (myChainIdx < 0) {
-      closeStoryView();
-      return;
-    }
-    appState.currentUserChainIndex = myChainIdx;
-    appState.currentStorySubIndex = Math.min(
-      appState.currentStorySubIndex,
-      Math.max(0, appState.allUsersStoriesChain[myChainIdx].stories.length - 1),
-    );
-    playActiveStoryChainIndex();
-  } catch (err) {
-    console.warn('[RTDB denied] archiveActiveOwnStory:', err);
-    showToast('Unable to archive story right now.', 'error');
-    resumeStoryPlayback();
-  }
+  showToast('Only chats and groups can be archived.', 'info');
 }
 
 export function openStoryChainAt(chainIdx: number, subIdx = 0): void {

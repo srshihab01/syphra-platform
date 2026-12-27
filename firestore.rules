@@ -112,8 +112,8 @@ service cloud.firestore {
       allow get: if isSignedIn() && isValidId(notifId) && (existing().recipientUid == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (existing().recipientUid == request.auth.uid || isAdmin());
       allow create, delete: if false;
-      allow update: if isSignedIn() && isValidId(notifId) && isValidNotification(incoming()) && (
-        isAdmin() || (
+      allow update: if isSignedIn() && isValidId(notifId) && (
+        (isAdmin() && isValidNotification(incoming())) || (
           existing().recipientUid == request.auth.uid
           && existing().read == false
           && incoming().diff(existing()).affectedKeys().hasOnly(['read'])
