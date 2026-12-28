@@ -1,5 +1,6 @@
 import { t } from '../i18n/i18n';
 import type { ToastType } from '../types/models';
+import { triggerHaptic } from '../utils/haptics';
 
 export interface ToastOptions {
   type?: ToastType;
@@ -268,6 +269,9 @@ class ToastManager {
 export const toastManager = new ToastManager();
 
 export function showToast(message: string, type: ToastType = 'info', options?: ToastOptions): void {
+  if (type === 'error' || type === 'warning' || type === 'success') {
+    triggerHaptic(type);
+  }
   toastManager.show(message, type, options);
 }
 

@@ -1579,7 +1579,7 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
     const drawerSecBtn = document.querySelector('[data-drawer-nav="security"]');
     expect(drawerSecBtn).not.toBeNull();
     expect(document.getElementById('drawer-social-links-grid')).not.toBeNull();
-    expect(document.getElementById('drawer-social-section')?.classList.contains('hidden')).toBe(true);
+    expect(document.getElementById('drawer-social-section')?.classList.contains('hidden')).toBe(false);
 
     openDrawer();
     expect(appState.isDrawerOpen).toBe(true);
@@ -3775,8 +3775,16 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
     expect(html).toContain('id="chat-file-input" accept="image/*,video/*" multiple');
     expect(html).toContain('id="create-post-layout-picker"');
     expect(html).toContain('id="drawer-telegram-section"');
+    expect(html).toContain('id="drawer-telegram-btn"');
+    expect(html).not.toContain('id="drawer-telegram-channels-grid"');
     expect(html).toContain('Follow Us');
+    expect(html).not.toContain('id="security-health-score"');
+    expect(html).not.toContain('Security Checkup');
     expect(chatSrc).toContain('isDefaultMediaPlaceholder');
+    expect(chatSrc).toContain('pinChatToBottom');
+    expect(readFileSync('src/posts/posts.ts', 'utf8')).toContain('data-feed-video-spinner');
+    expect(readFileSync('src/posts/posts.ts', 'utf8')).toContain('snapPhotoLayout');
+    expect(readFileSync('src/stories/stories.ts', 'utf8')).toContain('revealStoryCaption');
     expect(readFileSync('src/pages/subpages.ts', 'utf8')).toContain('fas fa-headset');
     expect(readFileSync('netlify/functions/app-config.ts', 'utf8')).toContain('WHATSAPP_URL');
     expect(readFileSync('netlify/functions/app-config.ts', 'utf8')).toContain('INSTAGRAM_URL');
@@ -3786,6 +3794,7 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
     expect(pickerEnd).toBeGreaterThan(pickerStart);
     const pickerHtml = html.slice(pickerStart, pickerEnd);
     expect(pickerHtml).toContain('id="convlock-picker-search"');
+    expect(pickerHtml).toContain('data-sheet-handle');
 
     // 0% blur on chat header & bottom input row
     expect(cssSrc).toContain('#chat-input-row');
@@ -3855,5 +3864,82 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
 
     // Profile story ring hydrates directly from RTDB for non-chat-list users
     expect(profileSrc).toContain('hydrateProfileStoryRing');
+  });
+
+  it('triggers Appilix JS bridge vibration and falls back cleanly to navigator.vibrate across story swipes and UI actions', async () => {
+    const { triggerHaptic, triggerHapticDuration, triggerHapticPattern, setHapticsEnabled } = await import(
+      '../src/utils/haptics'
+    );
+    const { readFileSync } = await import('node:fs');
+
+    const sent: string[] = [];
+    const origAppilix = window.appilix;
+    const origVibrate = navigator.vibrate;
+
+    try {
+      // 1. Appilix native bridge path
+      window.appilix = {
+        postMessage: (msg: string) => {
+          sent.push(msg);
+        },
+      };
+      setHapticsEnabled(true);
+      expect(triggerHapticDuration(18)).toBe(true);
+      expect(JSON.parse(sent[sent.length - 1])).toEqual({
+        type: 'vibrate',
+        props: { duration: 18 },
+      });
+      expect(triggerHapticPattern([0, 20, 40, 20])).toBe(true);
+      expect(JSON.parse(sent[sent.length - 1])).toEqual({
+        type: 'vibrate',
+        props: { pattern: [0, 20, 40, 20] },
+      });
+      expect(triggerHaptic('success')).toBe(true);
+      expect(JSON.parse(sent[sent.length - 1]).type).toBe('vibrate');
+
+      // 2. Fallback to navigator.vibrate when Appilix bridge is absent
+      delete window.appilix;
+      const webCalls: Array<number | number[]> = [];
+      Object.defineProperty(navigator, 'vibrate', {
+        configurable: true,
+        writable: true,
+        value: (arg: number | number[]) => {
+          webCalls.push(arg);
+          return true;
+        },
+      });
+      expect(triggerHapticDuration(15)).toBe(true);
+      expect(webCalls[webCalls.length - 1]).toBe(15);
+      expect(triggerHapticPattern([0, 18, 45, 24])).toBe(true);
+      expect(webCalls[webCalls.length - 1]).toEqual([18, 45, 24]);
+
+      // 3. Respects disabled flag
+      setHapticsEnabled(false);
+      expect(triggerHapticDuration(15)).toBe(false);
+      setHapticsEnabled(true);
+    } finally {
+      window.appilix = origAppilix;
+      Object.defineProperty(navigator, 'vibrate', {
+        configurable: true,
+        writable: true,
+        value: origVibrate,
+      });
+    }
+
+    // 4. Story swipe-up / swipe-down and core modules wired to central triggerHaptic
+    const storiesSrc = readFileSync('src/stories/stories.ts', 'utf8');
+    const chatSrc = readFileSync('src/chat/chat.ts', 'utf8');
+    const postsSrc = readFileSync('src/posts/posts.ts', 'utf8');
+    const reelsSrc = readFileSync('src/reels/reels.ts', 'utf8');
+    const navSrc = readFileSync('src/navigation/navigation.ts', 'utf8');
+
+    expect(storiesSrc).toContain("triggerHaptic('selection')");
+    expect(storiesSrc).toContain("triggerHaptic('medium')");
+    expect(storiesSrc).toContain('viewerSwipeTracking');
+    expect(chatSrc).not.toContain('navigator.vibrate');
+    expect(storiesSrc).not.toContain('navigator.vibrate');
+    expect(postsSrc).toContain('triggerHaptic(');
+    expect(reelsSrc).toContain('triggerHaptic(');
+    expect(navSrc).toContain("triggerHaptic('selection')");
   });
 });

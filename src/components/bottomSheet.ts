@@ -1,4 +1,5 @@
 import { applyTranslationsToDom } from '../i18n/i18n';
+import { triggerHaptic } from '../utils/haptics';
 
 const sheetStack: string[] = [];
 const closeCallbacks = new Map<string, () => void>();
@@ -34,6 +35,7 @@ export function openBottomSheet(id: string): void {
   modal.classList.remove('hidden');
   modal.setAttribute('aria-hidden', 'false');
   applyTranslationsToDom(modal);
+  triggerHaptic('light');
 
   // Immediately pause feed/reel videos when any bottom sheet covers the screen
   document.querySelectorAll<HTMLVideoElement>('video').forEach((vid) => {

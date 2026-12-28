@@ -360,7 +360,7 @@ export function renderAppShellHtml(): string {
         <!-- Cover Banner (expands to h-40 when cover exists, collapses cleanly to h-14 when absent) -->
         <div id="prof-cover-wrap" class="relative w-full h-14 overflow-hidden">
           <img id="prof-cover-img" src="" alt="Cover photo" loading="eager" decoding="sync" onclick="handleProfileCoverTap('self')" class="w-full h-full object-cover hidden cursor-pointer">
-          <div id="prof-cover-blur" class="hidden absolute inset-x-0 bottom-0 h-20 sy-cover-blur-fade pointer-events-none"></div>
+          <div id="prof-cover-blur" class="hidden absolute inset-x-0 bottom-0 h-16 sy-cover-blur-fade pointer-events-none"></div>
           <div id="prof-cover-grad" class="hidden absolute inset-0 sy-cover-grad-fade pointer-events-none"></div>
           <button id="prof-cover-edit-btn" type="button" onclick="promptStoragePermission('cover')" aria-label="Edit cover photo" class="absolute top-3 left-3 w-9 h-9 rounded-full bg-[var(--sy-surface)]/85 hover:bg-[var(--sy-surface)] backdrop-blur-md border border-[var(--sy-border)] text-[var(--sy-text)] flex items-center justify-center shadow-sm active:scale-95 transition z-20">
             <i class="fas fa-pen text-xs"></i>
@@ -859,14 +859,15 @@ export function renderAppShellHtml(): string {
 
         <div id="drawer-telegram-section" class="space-y-1.5 pt-1 border-t border-[var(--sy-border)]/70">
           <p class="px-2 pt-1.5 text-[9.5px] font-black uppercase tracking-widest text-[var(--sy-text-muted)]">Official Telegram</p>
-          <div id="drawer-telegram-channels-grid" class="px-2 grid grid-cols-3 gap-2">
-            <a href="https://t.me/synva_bot" target="_blank" rel="noopener noreferrer" aria-label="Telegram Support" title="Telegram Support" class="sy-social-btn flex items-center justify-center h-9 rounded-xl border border-[var(--sy-border)] bg-[var(--sy-surface-muted)] hover:scale-[1.03] active:scale-95 transition" style="color:#229ED9"><i class="fab fa-telegram-plane text-[15px]"></i></a>
-            <a href="https://t.me/synva_bot" target="_blank" rel="noopener noreferrer" aria-label="Telegram Help Center" title="Telegram Help Center" class="sy-social-btn flex items-center justify-center h-9 rounded-xl border border-[var(--sy-border)] bg-[var(--sy-surface-muted)] hover:scale-[1.03] active:scale-95 transition" style="color:#2563eb"><i class="fas fa-headset text-[14px]"></i></a>
-            <a href="https://t.me/synva_bot" target="_blank" rel="noopener noreferrer" aria-label="Telegram Community" title="Telegram Community" class="sy-social-btn flex items-center justify-center h-9 rounded-xl border border-[var(--sy-border)] bg-[var(--sy-surface-muted)] hover:scale-[1.03] active:scale-95 transition" style="color:#10b981"><i class="fas fa-users text-[13px]"></i></a>
+          <div class="px-2">
+            <a id="drawer-telegram-btn" href="https://t.me/synva_bot" target="_blank" rel="noopener noreferrer" aria-label="Official Telegram" class="sy-social-btn w-full flex items-center justify-center gap-2 h-9 rounded-xl border border-[var(--sy-border)] bg-[var(--sy-surface-muted)] text-[12px] font-bold text-[var(--sy-text)] hover:scale-[1.01] active:scale-95 transition">
+              <i class="fab fa-telegram-plane text-[15px]" style="color:#229ED9"></i>
+              <span>Telegram</span>
+            </a>
           </div>
         </div>
 
-        <div id="drawer-social-section" class="hidden space-y-1.5 pt-0.5">
+        <div id="drawer-social-section" class="space-y-1.5 pt-0.5">
           <p class="px-2 text-[9.5px] font-black uppercase tracking-widest text-[var(--sy-text-muted)]">Follow Us</p>
           <div id="drawer-social-links-grid" class="px-2 grid grid-cols-3 gap-2">${renderSocialIcons()}</div>
         </div>
@@ -1291,31 +1292,6 @@ export function renderAppShellHtml(): string {
       <h1 class="text-base font-black name-font">Privacy and Security</h1>
     </header>
     <div class="flex-1 overflow-y-auto pb-12 max-w-xl w-full mx-auto">
-      <!-- Security Health Checkup -->
-      <div class="mt-3 mx-3 rounded-2xl border border-[var(--sy-border)] bg-[var(--sy-surface)] p-4 space-y-3">
-        <div class="flex items-center justify-between gap-2">
-          <div>
-            <p class="text-xs font-extrabold uppercase tracking-wider text-blue-500">Security Checkup</p>
-            <p class="text-[11px] text-[var(--sy-text-muted)] mt-0.5">Live account protection summary</p>
-          </div>
-          <span id="security-health-score" class="text-[11px] font-extrabold px-2.5 py-1 rounded-full bg-amber-500/15 text-amber-500 shrink-0">0/3 Protected</span>
-        </div>
-        <div class="grid grid-cols-3 gap-2 text-center">
-          <div class="rounded-xl bg-[var(--sy-surface-muted)] px-2 py-2.5">
-            <p class="text-[10px] font-semibold text-[var(--sy-text-muted)]">Email</p>
-            <p id="sec-check-email" class="text-[11px] font-bold text-amber-500 mt-0.5">Not Verified</p>
-          </div>
-          <div class="rounded-xl bg-[var(--sy-surface-muted)] px-2 py-2.5">
-            <p class="text-[10px] font-semibold text-[var(--sy-text-muted)]">2FA</p>
-            <p id="sec-check-2fa" class="text-[11px] font-bold text-amber-500 mt-0.5">Off</p>
-          </div>
-          <div class="rounded-xl bg-[var(--sy-surface-muted)] px-2 py-2.5">
-            <p class="text-[10px] font-semibold text-[var(--sy-text-muted)]">Chat Lock</p>
-            <p id="sec-check-chatlock" class="text-[11px] font-bold text-amber-500 mt-0.5">Off</p>
-          </div>
-        </div>
-      </div>
-
       <div class="mt-3 bg-[var(--sy-surface)] border-y border-[var(--sy-border)] divide-y divide-[var(--sy-border)]">
         <button type="button" onclick="openPrivacyActions('chatlock')" class="w-full min-h-[56px] px-4 py-3 flex items-center justify-between text-left hover:bg-[var(--sy-surface-muted)] transition">
           <div>
@@ -1899,7 +1875,7 @@ export function renderAppShellHtml(): string {
   <div id="modal-user-profile" class="sy-preserved-page fixed inset-0 z-[80] bg-[#000000] hidden flex flex-col overflow-y-auto text-white">
     <div id="up-cover-wrap" class="relative w-full h-14 overflow-hidden shrink-0">
       <img id="up-cover-img" src="" alt="Cover photo" loading="eager" decoding="sync" onclick="handleProfileCoverTap('other')" class="w-full h-full object-cover hidden cursor-pointer">
-      <div id="up-cover-blur" class="hidden absolute inset-x-0 bottom-0 h-20 sy-cover-blur-fade pointer-events-none"></div>
+      <div id="up-cover-blur" class="hidden absolute inset-x-0 bottom-0 h-16 sy-cover-blur-fade pointer-events-none"></div>
       <div id="up-cover-grad" class="hidden absolute inset-0 sy-cover-grad-fade pointer-events-none"></div>
       <div class="absolute top-3 left-3 flex items-center z-20">
         <button id="up-btn-back" type="button" onclick="closeUserProfileModal()" aria-label="Back" class="w-9 h-9 rounded-full bg-[var(--sy-surface)]/85 hover:bg-[var(--sy-surface)] backdrop-blur-md border border-[var(--sy-border)] text-[var(--sy-text)] flex items-center justify-center shadow-sm active:scale-95 transition">
@@ -2039,7 +2015,7 @@ export function renderAppShellHtml(): string {
     <div id="story-reaction-burst-layer" class="pointer-events-none fixed inset-0 z-[150] overflow-hidden"></div>
 
     <div class="px-4 pb-6 pt-12 z-20 relative bg-gradient-to-t from-black/85 via-black/45 to-transparent text-white space-y-3">
-      <p id="story-viewer-caption" class="text-xs text-center text-white/95 break-words font-semibold max-w-md mx-auto drop-shadow"></p>
+      <p id="story-viewer-caption" class="text-xs text-center text-white/95 break-words font-semibold max-w-md mx-auto drop-shadow transition-opacity duration-200"></p>
 
       <!-- Professional Owner Story Controls Bar (Replaces legacy list modal) -->
       <div id="story-owner-controls-bar" class="hidden max-w-md mx-auto w-full flex items-center justify-between gap-2 font-sans">
@@ -4731,7 +4707,8 @@ export function renderAppShellHtml(): string {
   <!-- CONVERSATION LOCK — STEP 3: PICKER SHEET (STICKY SEARCH BAR ONLY AT TOP, MAX 3) -->
   <div id="sheet-convlock-picker" data-bottom-sheet class="fixed inset-0 z-[264] bg-black/75 hidden flex items-end justify-center">
     <div class="sy-sheet-panel w-full max-w-md bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] pb-safe max-h-[82vh] flex flex-col overflow-hidden">
-      <div class="sticky top-0 z-10 bg-[var(--sy-surface)] px-4 pt-3 pb-3 border-b border-[var(--sy-border)] shrink-0">
+      <div class="sticky top-0 z-10 bg-[var(--sy-surface)] px-4 pt-2.5 pb-3 border-b border-[var(--sy-border)] shrink-0">
+        <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto mb-3 cursor-grab"></div>
         <div class="relative">
           <input id="convlock-picker-search" type="search" inputmode="search" placeholder="Search conversations..." oninput="filterConvLockPicker()" class="w-full py-2.5 pl-9 pr-3.5 bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-2xl outline-none focus:border-blue-500 text-sm font-semibold">
           <i class="fas fa-search absolute left-3 top-1/2 -translate-y-1/2 text-[var(--sy-text-muted)] text-xs"></i>

@@ -1,4 +1,5 @@
 import type { ThemeMode } from '../types/models';
+import { triggerHaptic } from '../utils/haptics';
 
 const THEME_STORAGE_KEY = 'syphra_theme';
 
@@ -141,6 +142,7 @@ export function applyAppTheme(mode: ThemeMode = getSavedTheme(), options: ApplyT
 }
 
 export function toggleAppTheme(origin?: ThemeTransitionOrigin): ThemeMode {
+  triggerHaptic('selection');
   const next: ThemeMode = getSavedTheme() === 'dark' ? 'light' : 'dark';
   return applyAppTheme(next, { animate: true, origin });
 }

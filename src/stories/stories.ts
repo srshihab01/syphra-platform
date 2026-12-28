@@ -23,6 +23,7 @@ import type {
   StoryTextOverlay,
   UserProfile,
 } from '../types/models';
+import { triggerHaptic } from '../utils/haptics';
 import { sanitizeCacheableImageUrl } from '../utils/appCache';
 import { openSafeFilePicker, readMediaDurationSec, uploadMediaFile } from '../utils/media';
 import { requireOnline, runLockedAction } from '../utils/network';
@@ -639,6 +640,7 @@ export function setupChatsStorySwipeGesture(): void {
   let tracking = false;
   let draggingDirection: 'down' | 'up' | null = null;
   let wasAtTop = false;
+  let thresholdTicked = false;
 
   const resetInline = () => {
     expanded.style.transition = '';
@@ -678,6 +680,7 @@ export function setupChatsStorySwipeGesture(): void {
     startY = clientY;
     tracking = true;
     draggingDirection = null;
+    thresholdTicked = false;
   };
 
   const move = (clientX: number, clientY: number, ev?: Event) => {
@@ -705,10 +708,18 @@ export function setupChatsStorySwipeGesture(): void {
       }
       chatsList.scrollTop = 0;
       applyDragProgress(dy / STORY_SWIPE_TRAVEL_PX);
+      if (!thresholdTicked && shouldCommitStorySwipe('down', dy)) {
+        thresholdTicked = true;
+        triggerHaptic('selection');
+      }
     } else if (draggingDirection === 'up' && dy < 0) {
       if (ev?.cancelable) ev.preventDefault();
       chatsList.scrollTop = 0;
       applyDragProgress(1 - Math.abs(dy) / STORY_SWIPE_TRAVEL_PX);
+      if (!thresholdTicked && shouldCommitStorySwipe('up', Math.abs(dy))) {
+        thresholdTicked = true;
+        triggerHaptic('selection');
+      }
     }
   };
 
@@ -722,8 +733,10 @@ export function setupChatsStorySwipeGesture(): void {
     if (dx > Math.abs(dy)) return;
 
     if (!appState.isStoriesExpanded && wasAtTop && dy > 0 && shouldCommitStorySwipe('down', dy)) {
+      triggerHaptic('medium');
       toggleStoriesExpand(true);
     } else if (appState.isStoriesExpanded && dy < 0 && shouldCommitStorySwipe('up', Math.abs(dy))) {
+      triggerHaptic('medium');
       toggleStoriesExpand(false);
     }
   };
@@ -1315,6 +1328,7 @@ function updateStoryMuteButtonUI(_hasSound: boolean): void {
 }
 
 export function toggleStoryMute(): void {
+  triggerHaptic('selection');
   const domForcedMuted =
     !isStoryMuted &&
     Boolean((activeStoryVideoEl && activeStoryVideoEl.muted) || (storyAudioPlayer && storyAudioPlayer.muted));
@@ -1561,8 +1575,20 @@ export function playActiveStoryChainIndex(): void {
       ? `${timeText} • <i class="fas fa-music text-[9px] mr-1 opacity-85"></i>${escapeHtml(story.musicTitle)}`
       : timeText;
   }
+  const captionText = story.textOverlay?.text ? '' : story.caption || '';
+  const revealStoryCaption = () => {
+    if (slideToken !== storySlideToken) return;
+    if (capEl && captionText) {
+      capEl.classList.remove('opacity-0');
+    }
+  };
   if (capEl) {
-    capEl.textContent = story.textOverlay?.text ? '' : story.caption || '';
+    capEl.textContent = captionText;
+    if (captionText) {
+      capEl.classList.add('opacity-0');
+    } else {
+      capEl.classList.remove('opacity-0');
+    }
   }
 
   if (profileTrigger) {
@@ -1592,7 +1618,10 @@ export function playActiveStoryChainIndex(): void {
         </div>`;
       const vid = mediaContainer.querySelector('video');
       const spinner = mediaContainer.querySelector<HTMLElement>('#story-video-spinner');
-      const hideSpinner = () => spinner?.classList.add('hidden');
+      const hideSpinner = () => {
+        spinner?.classList.add('hidden');
+        revealStoryCaption();
+      };
       const showSpinner = () => spinner?.classList.remove('hidden');
       if (vid) {
         vid.volume = 1;
@@ -1671,6 +1700,19 @@ export function playActiveStoryChainIndex(): void {
 
     if (mediaContainer) {
       mediaContainer.innerHTML = `<img src="${escapeHtml(safeMedia)}" alt="" decoding="async" class="relative z-10 w-full h-full object-cover" style="filter:${escapeHtml(effectCss)}">`;
+      const img = mediaContainer.querySelector('img');
+      if (img) {
+        if (img.complete && img.naturalWidth > 0) {
+          revealStoryCaption();
+        } else {
+          img.addEventListener('load', revealStoryCaption, { once: true });
+          img.addEventListener('error', revealStoryCaption, { once: true });
+        }
+      } else {
+        revealStoryCaption();
+      }
+    } else {
+      revealStoryCaption();
     }
 
     if (safeMusic) {
@@ -1933,8 +1975,10 @@ export function handleStoryTap(event: MouseEvent): void {
   const rect = el.getBoundingClientRect();
   const x = event.clientX - rect.left;
   if (x < rect.width * 0.35) {
+    triggerHaptic('selection');
     prevStorySlide();
   } else {
+    triggerHaptic('selection');
     nextStorySlide();
   }
 }
@@ -1968,6 +2012,7 @@ export async function reactToStory(emoji: string): Promise<void> {
   const isRapidSameTap = Boolean(prev && prev.emoji === emoji && now - prev.at < 350);
   if (isRapidSameTap) return;
 
+  triggerHaptic('light');
   toggleStoryReactionTray(false);
 
   if (!rtdb) {
@@ -2199,11 +2244,40 @@ export function setupStoryViewerHandlers(): void {
     replySendBtn?.classList.toggle('hidden', !hasText);
   });
 
-  mediaContainer?.addEventListener('pointerdown', () => {
+  let viewerSwipeStartY = 0;
+  let viewerSwipeStartX = 0;
+  let viewerSwipeTracking = false;
+  mediaContainer?.addEventListener('pointerdown', (ev) => {
     holdStartedAt = Date.now();
+    viewerSwipeStartY = ev.clientY;
+    viewerSwipeStartX = ev.clientX;
+    viewerSwipeTracking = true;
     pauseStoryPlayback();
   });
-  mediaContainer?.addEventListener('pointerup', () => {
+  mediaContainer?.addEventListener('pointerup', (ev) => {
+    const dy = viewerSwipeTracking ? ev.clientY - viewerSwipeStartY : 0;
+    const dx = viewerSwipeTracking ? Math.abs(ev.clientX - viewerSwipeStartX) : 0;
+    viewerSwipeTracking = false;
+
+    if (Math.abs(dy) >= 56 && Math.abs(dy) > dx * 1.2) {
+      suppressNextStoryTap = true;
+      holdStartedAt = 0;
+      triggerHaptic('medium');
+      if (dy > 0) {
+        // Swipe down closes the story viewer
+        closeStoryView();
+        return;
+      }
+      // Swipe up opens activity sheet (owner) or focuses reply input (viewer)
+      const isOwner = Boolean(appState.myData?.uid && appState.activeStoryUserId === appState.myData.uid);
+      if (isOwner) {
+        void openStoryInsightsSheet();
+      } else {
+        replyInput?.focus();
+      }
+      return;
+    }
+
     if (holdStartedAt > 0 && Date.now() - holdStartedAt > 180) {
       suppressNextStoryTap = true;
     }
@@ -2214,6 +2288,7 @@ export function setupStoryViewerHandlers(): void {
     }
   });
   mediaContainer?.addEventListener('pointercancel', () => {
+    viewerSwipeTracking = false;
     holdStartedAt = 0;
     resumeStoryPlayback();
   });
@@ -2242,13 +2317,7 @@ export function setupStoryViewerHandlers(): void {
       loveHoldTimer = setTimeout(() => {
         loveHoldTimer = null;
         loveLongPressTriggered = true;
-        if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-          try {
-            navigator.vibrate(10);
-          } catch {
-            // ignore vibration errors
-          }
-        }
+        triggerHaptic('selection');
         toggleStoryReactionTray(true);
       }, STORY_LOVE_LONG_PRESS_MS);
     });

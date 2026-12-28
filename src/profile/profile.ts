@@ -405,6 +405,7 @@ async function loadProfilePosts(
           type: (p.type || 'text') as PostRecord['type'],
           url: p.url || '',
           mediaUrls: p.mediaUrls,
+          photoLayout: p.photoLayout,
           thumbnail: p.thumbnail,
           caption: p.caption || '',
           time: Number(p.time || 0),

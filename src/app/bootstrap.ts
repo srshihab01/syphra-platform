@@ -194,6 +194,7 @@ import {
 } from '../pages/publicViewer';
 import { loadAppConfig } from '../services/appConfig';
 import { applyAppFontSize } from '../utils/preferences';
+import { areHapticsEnabled, setHapticsEnabled, triggerHaptic } from '../utils/haptics';
 import { parseShareRoute } from '../utils/shareLinks';
 import { get, ref } from 'firebase/database';
 import { rtdb } from '../firebase/client';
@@ -593,6 +594,9 @@ function exposeWindowBridge(): void {
     openCustomSelectSheet,
     selectCustomOption,
     dismissGlobalToast,
+    triggerHaptic,
+    setHapticsEnabled,
+    areHapticsEnabled,
     promptStoragePermission,
     // Navigation & drawer subpages
     switchTab,

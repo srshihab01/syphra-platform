@@ -619,35 +619,6 @@ export function selectAppFontSize(size: AppFontSize): void {
 }
 
 export function syncSecurityHealthCheckup(): void {
-  const user = appState.myData;
-  const emailVerified = Boolean(
-    auth?.currentUser?.emailVerified ||
-      (user?.emailVerified && getPublicEmail(user?.verifiedEmail || user?.email)),
-  );
-  const twoFaOn = Boolean(user?.twoFactorEnabled || user?.two_factor_pass);
-  const chatLockOn = isChatLockCurrentlyEnabled();
-
-  const score = [emailVerified, twoFaOn, chatLockOn].filter(Boolean).length;
-  const scoreEl = document.getElementById('security-health-score');
-  if (scoreEl) {
-    scoreEl.textContent = `${score}/3 Protected`;
-    scoreEl.className =
-      score === 3
-        ? 'text-[11px] font-extrabold px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-500 shrink-0'
-        : score >= 1
-          ? 'text-[11px] font-extrabold px-2.5 py-1 rounded-full bg-amber-500/15 text-amber-500 shrink-0'
-          : 'text-[11px] font-extrabold px-2.5 py-1 rounded-full bg-rose-500/15 text-rose-500 shrink-0';
-  }
-
-  const paintRow = (id: string, ok: boolean, yesLabel: string, noLabel: string) => {
-    const el = document.getElementById(id);
-    if (!el) return;
-    el.textContent = ok ? yesLabel : noLabel;
-    el.className = ok ? 'text-[11px] font-bold text-emerald-500' : 'text-[11px] font-bold text-amber-500';
-  };
-  paintRow('sec-check-email', emailVerified, 'Verified', 'Not Verified');
-  paintRow('sec-check-2fa', twoFaOn, 'Active', 'Off');
-  paintRow('sec-check-chatlock', chatLockOn, 'Active', 'Off');
   syncConvLockPrivacyPill();
 }
 

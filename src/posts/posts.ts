@@ -2,6 +2,7 @@ import { get, onValue, push, ref, remove, set, update } from 'firebase/database'
 import { addDoc, collection, serverTimestamp } from 'firebase/firestore';
 import { appState } from '../app/state';
 import { shouldAutoPreloadMedia } from '../utils/preferences';
+import { triggerHaptic } from '../utils/haptics';
 import { buildPostShareUrl, resolvePostShareKind } from '../utils/shareLinks';
 import { isFeatureAllowed } from '../auth/auth';
 import {
@@ -399,6 +400,70 @@ function getMultiPhotoLayoutClass(layout: PostPhotoLayout): string {
     default:
       return 'sy-photo-layout-grid';
   }
+}
+
+function buildMultiPhotoLayoutHtml(
+  urls: string[],
+  layout: PostPhotoLayout,
+  options: { previewMode?: boolean } = {},
+): string {
+  const preview = Boolean(options.previewMode);
+  const isCarousel = layout === 'carousel';
+  const maxVisible = isCarousel ? urls.length : preview ? Math.min(urls.length, 4) : 4;
+  const visible = urls.slice(0, maxVisible);
+  const extraCount = preview ? 0 : Math.max(0, urls.length - visible.length);
+  const layoutCls = getMultiPhotoLayoutClass(layout);
+
+  const renderTile = (u: string, idx: number, extraCls = '') => {
+    const isLastMore = !isCarousel && idx === visible.length - 1 && extraCount > 0;
+    const roundedCls = preview ? 'rounded-xl border border-[var(--sy-border)]' : '';
+    const imgAttrs = preview
+      ? `data-post-preview-idx="${idx}"`
+      : `loading="lazy"`;
+    const wrapAttrs = preview
+      ? ''
+      : `data-feed-grid-photo="${escapeHtml(u)}" data-feed-grid-index="${idx}"`;
+    const removeBtn = preview
+      ? `<button type="button" onclick="removeCreatePostPhotoAt(${idx})" aria-label="Remove photo" class="sy-keep-white absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-black/70 text-white text-[10px] flex items-center justify-center shadow hover:bg-red-600 transition"><i class="sy-keep-white fas fa-times"></i></button>`
+      : '';
+    const carouselBadge =
+      isCarousel && urls.length > 1
+        ? `<span class="sy-keep-white absolute bottom-2 left-2 px-2 py-0.5 rounded-full bg-black/65 text-white text-[10px] font-bold tabular-nums pointer-events-none">${idx + 1}/${urls.length}</span>`
+        : '';
+    const moreOverlay = isLastMore
+      ? `<div class="sy-keep-white absolute inset-0 bg-black/60 flex items-center justify-center text-white text-lg font-black">+${extraCount}</div>`
+      : '';
+    return `
+      <div class="relative overflow-hidden cursor-pointer bg-zinc-900 ${roundedCls} ${extraCls}" ${wrapAttrs}>
+        <img src="${escapeHtml(u)}" alt="" ${imgAttrs} class="w-full h-full object-cover block">
+        ${removeBtn}
+        ${carouselBadge}
+        ${moreOverlay}
+      </div>`;
+  };
+
+  if (layout === 'hero-top' && visible.length >= 2) {
+    const main = renderTile(visible[0], 0, 'sy-photo-hero-main');
+    const rest = visible.slice(1).map((u, i) => renderTile(u, i + 1)).join('');
+    return `<div ${preview ? 'id="create-post-photo-grid"' : ''} class="${layoutCls} w-full">${main}<div class="sy-photo-hero-row">${rest}</div></div>`;
+  }
+
+  if (layout === 'mosaic' && visible.length >= 2) {
+    const main = renderTile(visible[0], 0, 'sy-photo-mosaic-main');
+    const side = visible.slice(1).map((u, i) => renderTile(u, i + 1)).join('');
+    return `<div ${preview ? 'id="create-post-photo-grid"' : ''} class="${layoutCls} w-full">${main}<div class="sy-photo-mosaic-side">${side}</div></div>`;
+  }
+
+  const tileCls =
+    layout === 'grid'
+      ? visible.length === 2
+        ? 'aspect-[4/5]'
+        : 'aspect-square'
+      : '';
+
+  return `<div ${preview ? 'id="create-post-photo-grid"' : ''} class="${layoutCls} w-full">${visible
+    .map((u, idx) => renderTile(u, idx, tileCls))
+    .join('')}</div>`;
 }
 
 export function setCreatePostPhotoLayout(layout: PostPhotoLayout): void {
@@ -1511,7 +1576,10 @@ function buildFeedCardElement(item: EnrichedFeedPost, myUid: string): HTMLElemen
         : '';
     mediaMarkup = `
       <div data-post-media-wrap data-feed-video-host class="relative w-full overflow-hidden bg-black select-none min-h-[210px] cursor-pointer">
-        <video data-feed-post-id="${escapeHtml(item.postId)}" data-feed-author-uid="${escapeHtml(item.authorUid)}" class="sy-feed-video w-full max-h-[500px] object-cover block bg-black" src="${escapeHtml(safeMediaUrl)}" ${resolvedPoster ? `poster="${escapeHtml(resolvedPoster)}"` : ''} playsinline loop preload="${shouldAutoPreloadMedia() ? 'metadata' : 'none'}"></video>
+        <video data-feed-post-id="${escapeHtml(item.postId)}" data-feed-author-uid="${escapeHtml(item.authorUid)}" class="sy-feed-video w-full max-h-[500px] object-cover block bg-black" src="${escapeHtml(safeMediaUrl)}" ${resolvedPoster ? `poster="${escapeHtml(resolvedPoster)}"` : ''} playsinline loop preload="${shouldAutoPreloadMedia() ? 'auto' : 'metadata'}"></video>
+        <div data-feed-video-spinner class="hidden pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-black/25">
+          <div class="w-9 h-9 rounded-full border-2 border-white/85 border-t-transparent animate-spin shadow"></div>
+        </div>
         ${item.isReel ? '<span class="sy-keep-white absolute top-3 left-3 z-20 px-2.5 py-1 rounded-full bg-black/65 backdrop-blur-md border border-white/20 text-white text-[10px] font-extrabold tracking-wide pointer-events-none"><i class="sy-keep-white fas fa-clapperboard mr-1 text-blue-400"></i>Reel</span>' : ''}
         ${audioBadge}
         <div data-feed-seek-flash class="pointer-events-none opacity-0 transition-opacity duration-200 absolute inset-0 flex items-center justify-center z-20">
@@ -1526,45 +1594,11 @@ function buildFeedCardElement(item: EnrichedFeedPost, myUid: string): HTMLElemen
       </div>`;
   } else if (item.type === 'image' && cleanMediaUrls.length > 1) {
     const layout = resolvePostPhotoLayout(item.photoLayout);
-    const isCarousel = layout === 'carousel';
-    const maxVisible = isCarousel ? cleanMediaUrls.length : layout === 'hero-top' ? 4 : layout === 'mosaic' ? 5 : 4;
-    const visibleUrls = cleanMediaUrls.slice(0, maxVisible);
-    const extraCount = cleanMediaUrls.length - visibleUrls.length;
-    const layoutCls = getMultiPhotoLayoutClass(layout);
     const countPill = `<span class="sy-keep-white absolute top-2.5 right-2.5 z-10 px-2 py-0.5 rounded-full bg-black/70 border border-white/20 text-white text-[10.5px] font-extrabold tabular-nums pointer-events-none shadow"><i class="sy-keep-white fas fa-images mr-1 text-[9.5px]"></i>${cleanMediaUrls.length}</span>`;
     mediaMarkup = `
       <div data-post-media-wrap class="relative w-full overflow-hidden bg-[var(--sy-surface-muted)] select-none">
         ${countPill}
-        <div class="${layoutCls}">
-          ${visibleUrls
-            .map((u, idx) => {
-              const isLastMore = !isCarousel && idx === visibleUrls.length - 1 && extraCount > 0;
-              const tileAspect =
-                layout === 'split-v'
-                  ? 'aspect-[3/4]'
-                  : layout === 'split-h'
-                    ? 'aspect-[16/9]'
-                    : layout === 'hero-top'
-                      ? idx === 0
-                        ? 'aspect-[16/10]'
-                        : 'col-span-2 aspect-square'
-                      : layout === 'carousel'
-                        ? 'aspect-[4/5]'
-                        : layout === 'mosaic'
-                          ? idx === 0
-                            ? 'h-full min-h-[226px]'
-                            : 'aspect-square'
-                          : cleanMediaUrls.length === 2
-                            ? 'aspect-[4/5]'
-                            : 'aspect-square';
-              return `
-                <div class="relative ${tileAspect} overflow-hidden cursor-pointer bg-zinc-900" data-feed-grid-photo="${escapeHtml(u)}" data-feed-grid-index="${idx}">
-                  <img src="${escapeHtml(u)}" alt="" loading="lazy" class="w-full h-full object-cover block">
-                  ${isLastMore ? `<div class="sy-keep-white absolute inset-0 bg-black/60 flex items-center justify-center text-white text-lg font-black">+${extraCount}</div>` : ''}
-                </div>`;
-            })
-            .join('')}
-        </div>
+        ${buildMultiPhotoLayoutHtml(cleanMediaUrls, layout)}
       </div>`;
   } else if (item.type === 'image' && safeMediaUrl) {
     mediaMarkup = `
@@ -1723,6 +1757,7 @@ function buildFeedCardElement(item: EnrichedFeedPost, myUid: string): HTMLElemen
       suppressNextLikeClick = false;
       pressTimer = setTimeout(() => {
         suppressNextLikeClick = true;
+        triggerHaptic('selection');
         closeAllPostReactionPickers();
         reactionTray?.classList.remove('hidden');
       }, 320);
@@ -1770,7 +1805,21 @@ function buildFeedCardElement(item: EnrichedFeedPost, myUid: string): HTMLElemen
     if ((item.type === 'video' || item.type === 'reel') && safeMediaUrl) {
       const videoEl = mediaWrap.querySelector<HTMLVideoElement>('video.sy-feed-video');
       const muteBtn = mediaWrap.querySelector<HTMLButtonElement>('[data-feed-mute-btn]');
+      const spinnerEl = mediaWrap.querySelector<HTMLElement>('[data-feed-video-spinner]');
       const resolvedPoster = safeThumb || deriveCloudinaryVideoThumb(safeMediaUrl);
+
+      if (videoEl && spinnerEl) {
+        const showLoader = () => spinnerEl.classList.remove('hidden');
+        const hideLoader = () => spinnerEl.classList.add('hidden');
+        videoEl.addEventListener('loadstart', showLoader);
+        videoEl.addEventListener('waiting', showLoader);
+        videoEl.addEventListener('stalled', showLoader);
+        videoEl.addEventListener('canplay', hideLoader);
+        videoEl.addEventListener('canplaythrough', hideLoader);
+        videoEl.addEventListener('playing', hideLoader);
+        videoEl.addEventListener('error', hideLoader);
+        videoEl.addEventListener('pause', hideLoader);
+      }
 
       if (muteBtn && videoEl) {
         muteBtn.addEventListener('click', (ev) => {
@@ -2227,7 +2276,10 @@ export async function togglePostReaction(
     document.getElementById(`reel-like-btn-${postId}`);
   const currentLocal = targetBtn?.dataset.myReaction || '';
   if (onlyAdd || currentLocal !== emoji) {
+    triggerHaptic('light');
     spawnFloatingReactionBurst(targetBtn, emoji);
+  } else {
+    triggerHaptic('selection');
   }
 
   if (!rtdb) {
@@ -2615,36 +2667,27 @@ function renderCreatePostMediaPreview(): void {
     }
   }
 
-  const layoutCls = isSingle ? 'grid grid-cols-1 w-full' : `${getMultiPhotoLayoutClass(selectedPostPhotoLayout)} w-full`;
-  preview.innerHTML = `
-    <div id="create-post-photo-grid" class="${layoutCls}">
-      ${selectedPostFiles
-        .map((f, idx) => {
-          const objUrl = URL.createObjectURL(f);
-          selectedPostObjectUrls.push(objUrl);
-          const tileCls = isSingle
-            ? 'max-h-[260px]'
-            : selectedPostPhotoLayout === 'split-h'
-              ? 'aspect-[16/9]'
-              : selectedPostPhotoLayout === 'hero-top'
-                ? idx === 0
-                  ? 'aspect-[16/10]'
-                  : 'col-span-2 aspect-square'
-                : selectedPostPhotoLayout === 'mosaic'
-                  ? idx === 0
-                    ? 'h-full min-h-[226px]'
-                    : 'aspect-square'
-                  : 'aspect-square';
-          return `
-            <div class="relative rounded-xl overflow-hidden border border-[var(--sy-border)] ${tileCls}">
-              <img src="${escapeHtml(objUrl)}" alt="" data-post-preview-idx="${idx}" class="w-full h-full ${isSingle ? 'max-h-[260px] object-contain' : 'object-cover'} block cursor-pointer">
-              <button type="button" onclick="removeCreatePostPhotoAt(${idx})" aria-label="Remove photo" class="sy-keep-white absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-black/70 text-white text-[10px] flex items-center justify-center shadow hover:bg-red-600 transition">
-                <i class="sy-keep-white fas fa-times"></i>
-              </button>
-            </div>`;
-        })
-        .join('')}
-    </div>`;
+  const previewUrls = selectedPostFiles.map((f) => {
+    const objUrl = URL.createObjectURL(f);
+    selectedPostObjectUrls.push(objUrl);
+    return objUrl;
+  });
+
+  if (isSingle) {
+    preview.innerHTML = `
+      <div id="create-post-photo-grid" class="grid grid-cols-1 w-full">
+        <div class="relative rounded-xl overflow-hidden border border-[var(--sy-border)] max-h-[260px]">
+          <img src="${escapeHtml(previewUrls[0])}" alt="" data-post-preview-idx="0" class="w-full h-full max-h-[260px] object-contain block cursor-pointer">
+          <button type="button" onclick="removeCreatePostPhotoAt(0)" aria-label="Remove photo" class="sy-keep-white absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-black/70 text-white text-[10px] flex items-center justify-center shadow hover:bg-red-600 transition">
+            <i class="sy-keep-white fas fa-times"></i>
+          </button>
+        </div>
+      </div>`;
+  } else {
+    preview.innerHTML = buildMultiPhotoLayoutHtml(previewUrls, selectedPostPhotoLayout, {
+      previewMode: true,
+    });
+  }
 
   preview.querySelectorAll<HTMLImageElement>('img[data-post-preview-idx]').forEach((img) => {
     img.addEventListener('click', () => {
@@ -3032,6 +3075,7 @@ export async function submitUnifiedPost(): Promise<void> {
   const snapMode = activeCreateMode;
   const snapFiles = [...selectedPostFiles];
   const snapKind = selectedPostMediaKind === 'video' ? 'video' : 'image';
+  const snapPhotoLayout = resolvePostPhotoLayout(selectedPostPhotoLayout);
   const snapThumb = selectedPostVideoThumb || '';
   const snapFeeling = selectedPostFeeling;
   const snapLocation = selectedPostLocation;
@@ -3119,7 +3163,7 @@ export async function submitUnifiedPost(): Promise<void> {
       };
       if (mediaUrls.length > 1) {
         payload.mediaUrls = mediaUrls;
-        payload.photoLayout = selectedPostPhotoLayout;
+        payload.photoLayout = snapPhotoLayout;
       }
       if (snapFeeling) payload.feeling = snapFeeling;
       if (snapLocation) payload.location = snapLocation;
@@ -3156,7 +3200,7 @@ export async function submitUnifiedPost(): Promise<void> {
         type: postType,
         url: mediaUrl,
         mediaUrls: mediaUrls.length > 1 ? mediaUrls : undefined,
-        photoLayout: mediaUrls.length > 1 ? selectedPostPhotoLayout : undefined,
+        photoLayout: mediaUrls.length > 1 ? snapPhotoLayout : undefined,
         thumbnail: safeSnapThumb,
         time: now,
         isReel: snapMode === 'reel',

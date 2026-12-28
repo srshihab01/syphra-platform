@@ -5,6 +5,7 @@ import { showToast } from '../components/toast';
 import { SETTINGS_SUBPAGE_IDS } from '../settings/settings';
 import type { MainTab, SubPage } from '../types/models';
 import { buildAvatarFallback, getVerifiedBadgeMarkup, sanitizeUrl } from '../utils/sanitize';
+import { triggerHaptic } from '../utils/haptics';
 import { getElementCenter, toggleAppTheme } from '../styles/theme';
 
 function hideVisibleDropdowns(): void {
@@ -182,6 +183,9 @@ export function closeAllSubPages(): void {
 export async function switchTab(tab: MainTab): Promise<void> {
   // Immediately halt active media before any async unlock dialog or animation
   const prevTabForMedia = appState.currentTab;
+  if (tab !== prevTabForMedia) {
+    triggerHaptic('selection');
+  }
   if (tab !== prevTabForMedia || (tab !== 'home' && tab !== 'reels')) {
     navHooks.onPauseVideos?.();
   }

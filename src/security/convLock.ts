@@ -215,9 +215,21 @@ export async function verifyConvLockAccountGate(): Promise<void> {
     convLockGateToken = check.gateToken || '';
     if (input) input.value = '';
     closeBottomSheet('sheet-convlock-gate');
-    await refreshConversationLockStatus(true);
+    const uid = appState.myData?.uid || '';
+    const hasCachedStatus = Boolean(uid && convLockOwnerUid === uid && statusLoadedForUid === uid);
     syncConvLockSetupMode(convLockEnabled ? 'manage' : 'create');
     document.getElementById('screen-convlock-setup')?.classList.remove('hidden');
+    void refreshConversationLockStatus(true).then(() => {
+      if (document.getElementById('screen-convlock-setup')?.classList.contains('hidden')) return;
+      if (!hasCachedStatus) {
+        syncConvLockSetupMode(convLockEnabled ? 'manage' : 'create');
+      } else if (convLockEnabled) {
+        const countEl = document.getElementById('convlock-manage-count');
+        const subEl = document.getElementById('convlock-setup-sub');
+        if (countEl) countEl.textContent = `${convLockedIds.length}/${MAX_LOCKED_CONVERSATIONS}`;
+        if (subEl) subEl.textContent = `Active • ${convLockedIds.length} of ${MAX_LOCKED_CONVERSATIONS} chats locked`;
+      }
+    });
   });
 }
 
@@ -364,7 +376,11 @@ export async function openConvLockPickerSheet(): Promise<void> {
   if (!myUid || !listEl || !rtdb) return;
 
   if (searchEl) searchEl.value = '';
-  listEl.innerHTML = `<div class="py-10 flex justify-center"><span class="w-5 h-5 border-2 border-blue-500 border-t-transparent rounded-full animate-spin"></span></div>`;
+  if (pickerRows.length > 0) {
+    renderConvLockPickerRows();
+  } else {
+    listEl.innerHTML = `<div class="py-10 flex justify-center"><span class="w-5 h-5 border-2 border-blue-500 border-t-transparent rounded-full animate-spin"></span></div>`;
+  }
   openBottomSheet('sheet-convlock-picker');
 
   try {
@@ -382,7 +398,9 @@ export async function openConvLockPickerSheet(): Promise<void> {
       }));
     renderConvLockPickerRows();
   } catch {
-    listEl.innerHTML = `<div class="py-10 text-center text-xs text-rose-400">Unable to load conversations.</div>`;
+    if (pickerRows.length === 0) {
+      listEl.innerHTML = `<div class="py-10 text-center text-xs text-rose-400">Unable to load conversations.</div>`;
+    }
   }
 }
 

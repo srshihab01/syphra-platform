@@ -377,7 +377,11 @@ export async function verifyCurrentUserPassword(
     if (res.reached) {
       if (res.status >= 200 && res.status < 300 && res.data.ok === true) {
         const gateToken = typeof res.data.gateToken === 'string' ? res.data.gateToken : undefined;
-        await user.getIdToken(true).catch(() => undefined);
+        if (gateToken) {
+          void user.getIdToken(true).catch(() => undefined);
+        } else {
+          await user.getIdToken(true).catch(() => undefined);
+        }
         return { ok: true, gateToken };
       }
       return {

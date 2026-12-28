@@ -14,6 +14,7 @@ import {
   writeCachedChatMessages,
 } from '../utils/appCache';
 import { openSafeFilePicker, uploadMediaFile } from '../utils/media';
+import { triggerHaptic } from '../utils/haptics';
 import { requireOnline, runLockedAction } from '../utils/network';
 import { isEnterSendsEnabled, isReadReceiptsEnabled } from '../utils/preferences';
 import {
@@ -460,11 +461,7 @@ function bindChatListLongPress(listEl: HTMLElement): void {
         suppressClickResetTimer = setTimeout(() => {
           suppressNextChatRowClickId = null;
         }, 900);
-        try {
-          navigator.vibrate?.(12);
-        } catch {
-          // ignore vibrate unsupported
-        }
+        triggerHaptic('medium');
         openChatConversationOptions(heldId);
       }, 420);
     },
@@ -1277,8 +1274,69 @@ export async function openChat(partnerUid: string, partnerName: string, partnerP
   loadMessages(sessionToken);
 }
 
+let chatPinSessionId = 0;
+let chatPinCleanup: (() => void) | null = null;
+
+function pinChatToBottom(container: HTMLElement, windowMs = 1500): void {
+  chatPinCleanup?.();
+  const pinId = ++chatPinSessionId;
+  const deadline = Date.now() + windowMs;
+  let userScrolledUp = false;
+
+  const snap = () => {
+    if (pinId !== chatPinSessionId || userScrolledUp) return;
+    container.scrollTop = container.scrollHeight;
+  };
+
+  const onScroll = () => {
+    if (pinId !== chatPinSessionId) return;
+    const distFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
+    if (distFromBottom > 120) {
+      userScrolledUp = true;
+    }
+  };
+
+  container.addEventListener('scroll', onScroll, { passive: true });
+  snap();
+
+  const timers: Array<ReturnType<typeof setTimeout>> = [];
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(() => snap());
+  }
+  [60, 180, 420, 850, 1300].forEach((ms) => {
+    timers.push(setTimeout(snap, ms));
+  });
+
+  const mediaListeners: Array<() => void> = [];
+  container.querySelectorAll<HTMLImageElement | HTMLVideoElement>('img, video').forEach((el) => {
+    const handler = () => {
+      if (Date.now() <= deadline) snap();
+    };
+    const evName = el.tagName === 'VIDEO' ? 'loadedmetadata' : 'load';
+    el.addEventListener(evName, handler, { once: true });
+    mediaListeners.push(() => el.removeEventListener(evName, handler));
+  });
+
+  const stopTimer = setTimeout(() => {
+    if (pinId === chatPinSessionId) {
+      container.removeEventListener('scroll', onScroll);
+      mediaListeners.forEach((fn) => fn());
+      chatPinCleanup = null;
+    }
+  }, windowMs + 100);
+
+  chatPinCleanup = () => {
+    clearTimeout(stopTimer);
+    timers.forEach((t) => clearTimeout(t));
+    container.removeEventListener('scroll', onScroll);
+    mediaListeners.forEach((fn) => fn());
+  };
+}
+
 export function closeChat(): void {
   activeChatSessionToken += 1;
+  chatPinCleanup?.();
+  chatPinCleanup = null;
   cancelActiveVoiceRecording();
   stopAllVoiceNotePlayback();
   closeChatEmojiDrawer();
@@ -1412,7 +1470,7 @@ function renderChatMessageEntries(
   bindChatVoicePlayers(container);
   bindChatMessageLongPress(container);
   filterActiveChatMessages();
-  container.scrollTop = container.scrollHeight;
+  pinChatToBottom(container, 1400);
 }
 
 async function runPendingChatMediaUpload(item: PendingChatMediaItem): Promise<void> {
@@ -1640,11 +1698,7 @@ function bindChatMessageLongPress(container: HTMLElement): void {
         timer = null;
         if (!heldKey) return;
         suppressNextMsgClickKey = heldKey;
-        try {
-          navigator.vibrate?.(18);
-        } catch {
-          // ignore
-        }
+        triggerHaptic('medium');
         openMessageReactionPanel(heldKey, sender);
         heldKey = '';
       }, 380);
@@ -2682,6 +2736,7 @@ export async function sendMessage(overrideMedia?: { url: string; type: 'image' |
   const text = overrideMedia ? overrideMedia.caption || '' : input?.value.trim() || '';
   if (!text && !overrideMedia) return;
 
+  triggerHaptic('light');
   await runLockedAction(`chat:send:${activeId}`, async () => {
     const isGroup = partnerId.startsWith('-');
     const isBroadcast = partnerId === 'nexgen_broadcast';

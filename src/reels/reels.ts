@@ -1,6 +1,7 @@
 import { get, onValue, ref, set } from 'firebase/database';
 import { appState } from '../app/state';
 import { shouldAutoPreloadMedia } from '../utils/preferences';
+import { triggerHaptic } from '../utils/haptics';
 import { buildShareUrl } from '../utils/shareLinks';
 import { closeBottomSheet, openBottomSheet } from '../components/bottomSheet';
 import { showToast } from '../components/toast';
@@ -840,6 +841,7 @@ function createReelCard(reel: EnrichedFeedPost, index: number, myUid: string): H
           singleTapTimer = null;
         }
         lastTapAt = 0;
+        triggerHaptic('light');
         spawnReelDoubleTapHeart(card, ev.clientX, ev.clientY);
         void togglePostReaction(reel.postId, reel.authorUid, '❤️', undefined, true);
         return;
@@ -983,6 +985,7 @@ function createReelCard(reel: EnrichedFeedPost, index: number, myUid: string): H
       suppressNextClick = false;
       pressTimer = setTimeout(() => {
         suppressNextClick = true;
+        triggerHaptic('selection');
         closeAllReelReactionTrays();
         reactionTray?.classList.remove('hidden');
       }, 320);
