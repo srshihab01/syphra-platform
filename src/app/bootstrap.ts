@@ -226,6 +226,7 @@ import {
   selectCreatePostLocation,
   selectCreatePostPrivacy,
   selectCreatePostReelAudio,
+  setCreatePostPhotoLayout,
   selectPostReportReason,
   setupPostMediaHelpers,
   submitPostComment,
@@ -391,6 +392,7 @@ import {
 } from '../security/security';
 import {
   cancelUnlockConversation,
+  closeConvLockSetupPage,
   disableConvLockFromSheet,
   filterConvLockPicker,
   openConversationLockFlow,
@@ -615,6 +617,7 @@ function exposeWindowBridge(): void {
     selectCreatePostLocation,
     clearCreatePostLocation,
     selectCreatePostReelAudio,
+    setCreatePostPhotoLayout,
     submitUnifiedPost,
     openPostDetail,
     openPostOptionsSheet,
@@ -870,6 +873,7 @@ function exposeWindowBridge(): void {
     submitChatUnlockVerify,
     cancelChatUnlockVerify,
     openConversationLockFlow,
+    closeConvLockSetupPage,
     verifyConvLockAccountGate,
     switchConvLockToChangePassword,
     submitConvLockPassword,

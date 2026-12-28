@@ -108,7 +108,8 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
     const drawer = document.getElementById('syphra-drawer-panel');
     expect(drawer).not.toBeNull();
     expect(SOCIAL_LINKS).toHaveLength(3);
-    expect(SOCIAL_LINKS.map((item) => item.label)).toEqual(['Telegram', 'YouTube', 'TikTok']);
+    expect(SOCIAL_LINKS.map((item) => item.label)).toEqual(['WhatsApp', 'TikTok', 'Instagram']);
+    expect(document.getElementById('drawer-telegram-section')).not.toBeNull();
     expect(document.getElementById('drawer-social-section')).not.toBeNull();
     expect(document.getElementById('drawer-social-links-grid')).not.toBeNull();
     SOCIAL_LINKS.forEach((item) => {
@@ -3762,13 +3763,23 @@ describe('Single-Toast Manager & Shell UI Architecture', () => {
     // Separate per-conversation lock system (max 3 conversations, min 6-char password, Settings -> Privacy)
     expect(html).toContain('id="privacy-sub-convlock-status"');
     expect(html).toContain('id="sheet-convlock-gate"');
-    expect(html).toContain('id="sheet-convlock-setup"');
+    expect(html).toContain('id="screen-convlock-setup"');
     expect(html).toContain('id="sheet-convlock-disable"');
     expect(html).toContain('id="sheet-convlock-picker"');
     expect(html).toContain('id="sheet-convlock-unlock"');
     expect(convLockFnSrc).toContain('MAX_LOCKED_CONVERSATIONS = 3');
     expect(convLockFnSrc).toContain("z.string().min(6, 'Conversation lock password must be at least 6 characters.')");
+    expect(convLockFnSrc).toContain('verifyGateToken');
     expect(convLockUiSrc).toContain('isConversationLockedAndNeedsUnlock');
+    expect(convLockUiSrc).toContain('convLockGateToken');
+    expect(html).toContain('id="chat-file-input" accept="image/*,video/*" multiple');
+    expect(html).toContain('id="create-post-layout-picker"');
+    expect(html).toContain('id="drawer-telegram-section"');
+    expect(html).toContain('Follow Us');
+    expect(chatSrc).toContain('isDefaultMediaPlaceholder');
+    expect(readFileSync('src/pages/subpages.ts', 'utf8')).toContain('fas fa-headset');
+    expect(readFileSync('netlify/functions/app-config.ts', 'utf8')).toContain('WHATSAPP_URL');
+    expect(readFileSync('netlify/functions/app-config.ts', 'utf8')).toContain('INSTAGRAM_URL');
     const pickerStart = html.indexOf('id="sheet-convlock-picker"');
     const pickerEnd = html.indexOf('id="sheet-convlock-unlock"');
     expect(pickerStart).toBeGreaterThan(-1);

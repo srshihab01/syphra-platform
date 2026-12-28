@@ -4,6 +4,7 @@ import { firebaseConfig } from './firebase-config.ts';
 import { getAdminAuth, getAdminRtdb, isAdminConfigured } from './shared/firebaseAdmin.ts';
 import {
   HttpError,
+  createGateToken,
   enforceRateLimit,
   getClientIp,
   handleFunctionError,
@@ -480,7 +481,8 @@ export default async function handler(req: Request): Promise<Response> {
           error: 'Account password is incorrect. Please try again.',
         });
       }
-      return jsonResponse(200, { ok: true, verified: true });
+      const gateToken = createGateToken(caller.uid, 'account_gate', 900);
+      return jsonResponse(200, { ok: true, verified: true, gateToken });
     }
 
     // 4. AUTHENTICATED: Change password (updates scrypt hash + Auth password if email exists)

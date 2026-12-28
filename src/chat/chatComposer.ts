@@ -367,6 +367,7 @@ export function triggerAttachGalleryPicker(accept = 'image/*,video/*', capture?:
   const input = document.getElementById('chat-file-input') as HTMLInputElement | null;
   if (!input) return;
   input.accept = accept;
+  input.multiple = !capture;
   if (capture) input.setAttribute('capture', capture);
   else input.removeAttribute('capture');
   closeChatAttachSheet();
@@ -436,7 +437,7 @@ export async function sendGalleryQuickItem(url: string, type: 'image' | 'video')
   if (!safe) return;
   closeChatAttachSheet();
   await sendRichChatMessage({
-    text: type === 'video' ? 'Video' : 'Photo',
+    text: '',
     mediaUrl: safe,
     mediaType: type,
   });

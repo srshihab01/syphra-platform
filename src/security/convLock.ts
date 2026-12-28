@@ -22,6 +22,7 @@ type ConvLockPickerRow = {
 let convLockOwnerUid = '';
 let convLockEnabled = false;
 let convLockedIds: string[] = [];
+let convLockGateToken = '';
 const sessionUnlockedConvIds = new Set<string>();
 let pickerRows: ConvLockPickerRow[] = [];
 let pendingUnlockCallback: (() => void) | null = null;
@@ -44,6 +45,7 @@ export function resetConversationLockState(): void {
   convLockOwnerUid = '';
   convLockEnabled = false;
   convLockedIds = [];
+  convLockGateToken = '';
   sessionUnlockedConvIds.clear();
   pickerRows = [];
   pendingUnlockCallback = null;
@@ -189,6 +191,11 @@ export function openConversationLockFlow(): void {
   setTimeout(() => passEl?.focus(), 60);
 }
 
+export function closeConvLockSetupPage(): void {
+  document.getElementById('screen-convlock-setup')?.classList.add('hidden');
+  setInlineErr('convlock-setup-error', null);
+}
+
 export async function verifyConvLockAccountGate(): Promise<void> {
   if (!requireOnline()) return;
   const input = document.getElementById('convlock-gate-pass') as HTMLInputElement | null;
@@ -205,11 +212,12 @@ export async function verifyConvLockAccountGate(): Promise<void> {
       setInlineErr('convlock-gate-error', check.error || 'Account password is incorrect.');
       return;
     }
+    convLockGateToken = check.gateToken || '';
     if (input) input.value = '';
     closeBottomSheet('sheet-convlock-gate');
     await refreshConversationLockStatus(true);
     syncConvLockSetupMode(convLockEnabled ? 'manage' : 'create');
-    openBottomSheet('sheet-convlock-setup');
+    document.getElementById('screen-convlock-setup')?.classList.remove('hidden');
   });
 }
 
@@ -236,7 +244,11 @@ export async function submitConvLockPassword(): Promise<void> {
     try {
       const res = await apiFetch<{ enabled: boolean; lockedIds?: string[] }>('/api/security-convlock', {
         method: 'POST',
-        body: JSON.stringify({ action: 'set', password: p1 }),
+        body: JSON.stringify({
+          action: 'set',
+          password: p1,
+          gateToken: convLockGateToken || undefined,
+        }),
       });
       convLockOwnerUid = appState.myData?.uid || '';
       convLockEnabled = Boolean(res.enabled);
@@ -245,7 +257,7 @@ export async function submitConvLockPassword(): Promise<void> {
         : convLockedIds;
       syncConvLockPrivacyPill();
       markConversationLockedUiRefresh();
-      closeBottomSheet('sheet-convlock-setup');
+      syncConvLockSetupMode('manage');
       showToast('Conversation Lock password saved!', 'success');
       await openConvLockPickerSheet();
     } catch (err) {
@@ -276,7 +288,7 @@ export async function disableConvLockFromSheet(): Promise<void> {
       syncConvLockPrivacyPill();
       markConversationLockedUiRefresh();
       closeBottomSheet('sheet-convlock-disable');
-      closeBottomSheet('sheet-convlock-setup');
+      closeConvLockSetupPage();
       showToast('Conversation Lock turned off', 'info');
     } catch (err) {
       setInlineErr('convlock-disable-error', formatFriendlyError(err, 'Incorrect Conversation Lock password.'));
@@ -346,7 +358,6 @@ export function filterConvLockPicker(): void {
 }
 
 export async function openConvLockPickerSheet(): Promise<void> {
-  closeBottomSheet('sheet-convlock-setup');
   const myUid = appState.myData?.uid;
   const listEl = document.getElementById('convlock-picker-list');
   const searchEl = document.getElementById('convlock-picker-search') as HTMLInputElement | null;
@@ -389,7 +400,12 @@ export async function toggleConversationLockItem(partnerId: string): Promise<voi
     try {
       const res = await apiFetch<{ lockedIds?: string[] }>('/api/security-convlock', {
         method: 'POST',
-        body: JSON.stringify({ action: 'toggle', partnerId, locked: nextLocked }),
+        body: JSON.stringify({
+          action: 'toggle',
+          partnerId,
+          locked: nextLocked,
+          gateToken: convLockGateToken || undefined,
+        }),
       });
       convLockedIds = Array.isArray(res.lockedIds)
         ? res.lockedIds.slice(0, MAX_LOCKED_CONVERSATIONS)

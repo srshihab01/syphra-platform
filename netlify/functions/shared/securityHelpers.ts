@@ -140,6 +140,30 @@ export function verifyUnlockToken(uid: string, token: string): boolean {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
+export function createGateToken(uid: string, purpose = 'account_gate', ttlSeconds = 900): string {
+  const exp = Math.floor(Date.now() / 1000) + ttlSeconds;
+  const payload = `${purpose}.${uid}.${exp}`;
+  const sig = crypto.createHmac('sha256', getSessionSecret()).update(payload).digest('hex');
+  return `${payload}.${sig}`;
+}
+
+export function verifyGateToken(uid: string, token: string, purpose = 'account_gate'): boolean {
+  if (!token || typeof token !== 'string') return false;
+  const parts = token.split('.');
+  if (parts.length !== 4) return false;
+  const [tokPurpose, tokenUid, expStr, sig] = parts;
+  if (tokPurpose !== purpose || tokenUid !== uid) return false;
+  const exp = Number(expStr);
+  if (!exp || exp < Math.floor(Date.now() / 1000)) return false;
+  const expectedSig = crypto
+    .createHmac('sha256', getSessionSecret())
+    .update(`${tokPurpose}.${tokenUid}.${expStr}`)
+    .digest('hex');
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expectedSig);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
 export async function enforceRateLimit(bucketKey: string, maxRequests: number, windowMs: number): Promise<void> {
   if (!isAdminConfigured()) return;
   const safeId = bucketKey.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);

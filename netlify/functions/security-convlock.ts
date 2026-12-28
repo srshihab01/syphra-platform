@@ -10,6 +10,7 @@ import {
   logSecurityEvent,
   parseJsonBody,
   verifyCaller,
+  verifyGateToken,
   verifySecretPassword,
   withServerTimeout,
 } from './shared/securityHelpers.ts';
@@ -22,6 +23,7 @@ const ConvLockSchema = z.discriminatedUnion('action', [
     action: z.literal('set'),
     // Separate lock password: minimum 6 characters, NO maximum length or character restrictions
     password: z.string().min(6, 'Conversation lock password must be at least 6 characters.'),
+    gateToken: z.string().optional(),
   }),
   z.object({
     action: z.literal('verify'),
@@ -31,6 +33,7 @@ const ConvLockSchema = z.discriminatedUnion('action', [
     action: z.literal('toggle'),
     partnerId: z.string().trim().min(1, 'Invalid conversation ID.').max(160),
     locked: z.boolean(),
+    gateToken: z.string().optional(),
   }),
   z.object({
     action: z.literal('disable'),
@@ -107,7 +110,10 @@ export default async function handler(req: Request): Promise<Response> {
     if (body.action === 'set') {
       const authTimeSec = Number(caller.decoded.auth_time || 0);
       const nowSec = Math.floor(Date.now() / 1000);
-      if (!authTimeSec || nowSec - authTimeSec > 600) {
+      const gateOk =
+        (body.gateToken && verifyGateToken(caller.uid, body.gateToken, 'account_gate')) ||
+        (authTimeSec > 0 && nowSec - authTimeSec <= 900);
+      if (!gateOk) {
         return jsonResponse(403, { error: 'Please verify your account password first.' });
       }
       const existingSnap = await withServerTimeout(secretRef.get(), 4500);
@@ -142,7 +148,10 @@ export default async function handler(req: Request): Promise<Response> {
     if (body.action === 'toggle') {
       const authTimeSec = Number(caller.decoded.auth_time || 0);
       const nowSec = Math.floor(Date.now() / 1000);
-      if (!authTimeSec || nowSec - authTimeSec > 900) {
+      const gateOk =
+        (body.gateToken && verifyGateToken(caller.uid, body.gateToken, 'account_gate')) ||
+        (authTimeSec > 0 && nowSec - authTimeSec <= 900);
+      if (!gateOk) {
         return jsonResponse(403, { error: 'Please verify your account password first.' });
       }
       const cleanId = body.partnerId.trim();

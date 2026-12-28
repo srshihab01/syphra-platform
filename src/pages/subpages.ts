@@ -270,7 +270,7 @@ function renderContactPageBody(bodyEl: HTMLElement): void {
     {
       label: 'Telegram Help Center',
       url: cfg.telegramHelpCenterUrl || DEFAULT_TELEGRAM_URL,
-      iconClass: 'fas fa-life-ring',
+      iconClass: 'fas fa-headset',
       iconBg: 'bg-blue-600',
     },
     {

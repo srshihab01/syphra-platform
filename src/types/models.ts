@@ -81,6 +81,8 @@ export interface PostReelAudio {
   url?: string;
 }
 
+export type PostPhotoLayout = 'grid' | 'split-v' | 'split-h' | 'hero-top' | 'mosaic' | 'carousel';
+
 export interface PostRecord {
   postId: string;
   authorUid: string;
@@ -88,6 +90,7 @@ export interface PostRecord {
   type: 'text' | 'image' | 'video' | 'reel';
   url?: string;
   mediaUrls?: string[];
+  photoLayout?: PostPhotoLayout;
   thumbnail?: string;
   time: number;
   likesCount?: number;

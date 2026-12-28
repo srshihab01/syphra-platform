@@ -61,6 +61,8 @@ export default async function handler(req: Request): Promise<Response> {
     telegramHelpCenterUrl: sanitizePublicHttpsUrl(process.env.TELEGRAM_HELP_CENTER_URL) || DEFAULT_TELEGRAM_URL,
     telegramCommunityUrl: sanitizePublicHttpsUrl(process.env.TELEGRAM_COMMUNITY_URL) || DEFAULT_TELEGRAM_URL,
     supportEmail: sanitizeEmail(process.env.SUPPORT_EMAIL),
+    whatsappUrl: sanitizePublicHttpsUrl(process.env.WHATSAPP_URL),
+    instagramUrl: sanitizePublicHttpsUrl(process.env.INSTAGRAM_URL),
     youtubeUrl: sanitizePublicHttpsUrl(process.env.YOUTUBE_URL),
     tiktokUrl: sanitizePublicHttpsUrl(process.env.TIKTOK_URL),
     websiteUrl: sanitizePublicHttpsUrl(process.env.WEBSITE_URL) || resolvePublicOrigin(req),

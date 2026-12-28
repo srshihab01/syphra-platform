@@ -89,7 +89,7 @@ export function renderAppShellHtml(): string {
   <input type="file" id="post-file-input" accept="image/*,video/*" class="sr-only" tabindex="-1">
   <input type="file" id="story-file-input" accept="image/*,video/*" class="sr-only" tabindex="-1">
   <input type="file" id="story-music-input" accept="audio/*" class="sr-only" tabindex="-1">
-  <input type="file" id="chat-file-input" accept="image/*,video/*" class="sr-only" tabindex="-1">
+  <input type="file" id="chat-file-input" accept="image/*,video/*" multiple class="sr-only" tabindex="-1">
   <input type="file" id="chat-generic-file-input" accept="*/*" class="sr-only" tabindex="-1">
   <input type="file" id="theme-gallery-input" accept="image/*" class="sr-only" tabindex="-1">
   <input type="file" id="thumbnail-file-input" accept="image/*" class="sr-only" tabindex="-1">
@@ -735,9 +735,9 @@ export function renderAppShellHtml(): string {
   <!-- LEFT SLIDE-OUT NAVIGATION DRAWER (60% Width) -->
   <div id="syphra-drawer-backdrop" class="fixed inset-0 z-[95] bg-black/60 backdrop-blur-[2px] hidden">
     <aside id="syphra-drawer-panel" class="sy-drawer-panel h-full w-[60%] max-w-[270px] bg-[var(--sy-surface-elevated)] border-r border-[var(--sy-border)] flex flex-col justify-between text-[var(--sy-text)] shadow-2xl">
-      <div class="px-3.5 py-3 pt-safe border-b border-[var(--sy-border)] flex items-center justify-between gap-2">
+      <div class="px-3.5 py-2.5 border-b border-[var(--sy-border)] flex items-center justify-between gap-2 shrink-0">
         <div class="flex items-center gap-2.5 min-w-0">
-          <img src="${BRAND_FALLBACK_ICON}" alt="Syphra" class="w-9 h-9 rounded-xl object-cover border border-[var(--sy-border)] shrink-0">
+          <img src="${BRAND_FALLBACK_ICON}" alt="Syphra" class="w-8 h-8 rounded-xl object-cover border border-[var(--sy-border)] shrink-0">
           <div class="min-w-0">
             <p class="text-sm font-black leading-none name-font truncate">Syphra</p>
           </div>
@@ -747,7 +747,7 @@ export function renderAppShellHtml(): string {
         </button>
       </div>
 
-      <div class="flex-1 overflow-y-auto px-2.5 py-2.5 space-y-3 hide-scrollbar">
+      <div class="flex-1 overflow-y-auto px-2.5 py-2 space-y-2.5 hide-scrollbar">
         <div class="space-y-0.5">
           <p class="px-2.5 text-[9.5px] font-black uppercase tracking-widest text-[var(--sy-text-muted)]">Platform</p>
           <button data-drawer-nav="home" class="sy-drawer-item w-full px-2 py-2 rounded-xl flex items-center gap-2.5 text-[12px] font-bold hover:bg-[var(--sy-surface-muted)] transition">
@@ -857,11 +857,20 @@ export function renderAppShellHtml(): string {
           </button>
         </div>
 
-        <div id="drawer-social-section" class="hidden space-y-1.5 pt-1">
-          <p class="px-2 text-[9.5px] font-black uppercase tracking-widest text-[var(--sy-text-muted)]">Official Channels</p>
+        <div id="drawer-telegram-section" class="space-y-1.5 pt-1 border-t border-[var(--sy-border)]/70">
+          <p class="px-2 pt-1.5 text-[9.5px] font-black uppercase tracking-widest text-[var(--sy-text-muted)]">Official Telegram</p>
+          <div id="drawer-telegram-channels-grid" class="px-2 grid grid-cols-3 gap-2">
+            <a href="https://t.me/synva_bot" target="_blank" rel="noopener noreferrer" aria-label="Telegram Support" title="Telegram Support" class="sy-social-btn flex items-center justify-center h-9 rounded-xl border border-[var(--sy-border)] bg-[var(--sy-surface-muted)] hover:scale-[1.03] active:scale-95 transition" style="color:#229ED9"><i class="fab fa-telegram-plane text-[15px]"></i></a>
+            <a href="https://t.me/synva_bot" target="_blank" rel="noopener noreferrer" aria-label="Telegram Help Center" title="Telegram Help Center" class="sy-social-btn flex items-center justify-center h-9 rounded-xl border border-[var(--sy-border)] bg-[var(--sy-surface-muted)] hover:scale-[1.03] active:scale-95 transition" style="color:#2563eb"><i class="fas fa-headset text-[14px]"></i></a>
+            <a href="https://t.me/synva_bot" target="_blank" rel="noopener noreferrer" aria-label="Telegram Community" title="Telegram Community" class="sy-social-btn flex items-center justify-center h-9 rounded-xl border border-[var(--sy-border)] bg-[var(--sy-surface-muted)] hover:scale-[1.03] active:scale-95 transition" style="color:#10b981"><i class="fas fa-users text-[13px]"></i></a>
+          </div>
+        </div>
+
+        <div id="drawer-social-section" class="hidden space-y-1.5 pt-0.5">
+          <p class="px-2 text-[9.5px] font-black uppercase tracking-widest text-[var(--sy-text-muted)]">Follow Us</p>
           <div id="drawer-social-links-grid" class="px-2 grid grid-cols-3 gap-2">${renderSocialIcons()}</div>
         </div>
-        <p class="px-2.5 pt-1 text-[10px] font-semibold text-[var(--sy-text-muted)]">Syphra <span data-syphra-version>v1.0.0</span></p>
+        <p class="px-2.5 pt-0.5 pb-1 text-[10px] font-semibold text-[var(--sy-text-muted)]">Syphra <span data-syphra-version>v1.0.0</span></p>
       </div>
 
       <!-- Pinned User Profile Card -->
@@ -2390,6 +2399,7 @@ export function renderAppShellHtml(): string {
       <!-- Media Panels (Photo Grid / Video / 9:16 Reel) -->
       <div id="create-post-media-box" class="hidden space-y-2.5">
         <div id="create-post-media-preview" class="hidden w-full max-w-full mx-auto rounded-2xl bg-[var(--sy-surface)] border border-[var(--sy-border)] p-1.5 overflow-hidden"></div>
+        <div id="create-post-layout-picker" class="hidden space-y-1.5"></div>
         <div class="flex items-center gap-2">
           <button type="button" onclick="triggerPostMediaPicker(false)" class="flex-1 py-3 rounded-2xl bg-[var(--sy-surface)] border border-[var(--sy-border)] text-xs font-extrabold hover:border-blue-500 transition flex items-center justify-center gap-2">
             <i id="create-post-choose-icon" class="fas fa-images text-blue-500"></i><span id="create-post-choose-label">Select Photos</span>
@@ -4635,49 +4645,64 @@ export function renderAppShellHtml(): string {
     </div>
   </div>
 
-  <!-- CONVERSATION LOCK — STEP 2: SETUP / MANAGE LOCK PASSWORD (min 6 chars, no limits) -->
-  <div id="sheet-convlock-setup" data-bottom-sheet class="fixed inset-0 z-[262] bg-black/75 hidden flex items-end justify-center">
-    <div class="sy-sheet-panel w-full max-w-md bg-[var(--sy-surface)] text-[var(--sy-text)] rounded-t-3xl border-t border-[var(--sy-border)] p-5 pb-safe space-y-4">
-      <div data-sheet-handle class="w-12 h-1.5 rounded-full bg-[var(--sy-border)] mx-auto cursor-grab"></div>
-      <div class="text-center space-y-1">
-        <div class="w-12 h-12 mx-auto rounded-2xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center text-lg">
-          <i class="fas fa-lock"></i>
+  <!-- CONVERSATION LOCK — STEP 2: FULL SUB-PAGE SETUP / MANAGE PASSWORD -->
+  <div id="screen-convlock-setup" class="fixed inset-0 z-[262] bg-[var(--sy-bg)] text-[var(--sy-text)] hidden flex flex-col">
+    <header class="px-4 py-3 border-b border-[var(--sy-border)] bg-[var(--sy-surface)] flex items-center gap-3 shrink-0">
+      <button type="button" onclick="closeConvLockSetupPage()" aria-label="Back" class="w-9 h-9 rounded-full hover:bg-[var(--sy-surface-muted)] text-[var(--sy-text)] flex items-center justify-center transition active:scale-95 shrink-0">
+        <i class="fas fa-arrow-left text-sm"></i>
+      </button>
+      <div class="min-w-0 flex-1">
+        <h3 id="convlock-setup-title" class="text-[15px] font-black name-font truncate">Set Conversation Lock</h3>
+        <p id="convlock-setup-sub" class="text-[11px] text-[var(--sy-text-muted)] truncate">Minimum 6 characters. Any letters, numbers, or symbols allowed.</p>
+      </div>
+    </header>
+
+    <div class="flex-1 overflow-y-auto px-5 py-6 pb-safe">
+      <div class="max-w-md mx-auto space-y-5">
+        <div class="flex flex-col items-center text-center space-y-2 pt-2">
+          <div class="w-16 h-16 rounded-3xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center text-2xl border border-emerald-500/20">
+            <i class="fas fa-lock"></i>
+          </div>
+          <p class="text-xs font-semibold text-[var(--sy-text-secondary)] max-w-[290px]">Lock up to 3 specific chats or groups with their own separate password.</p>
         </div>
-        <h3 id="convlock-setup-title" class="text-base font-black name-font">Set Conversation Lock</h3>
-        <p id="convlock-setup-sub" class="text-[11.5px] text-[var(--sy-text-secondary)]">Minimum 6 characters. Any letters, numbers, or symbols allowed.</p>
-      </div>
 
-      <div id="convlock-manage-view" class="hidden space-y-2.5">
-        <button type="button" onclick="openConvLockPickerSheet()" class="w-full py-3.5 px-4 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-extrabold flex items-center justify-between active:scale-[0.98] transition">
-          <span class="flex items-center gap-2"><i class="fas fa-comments"></i> Select Locked Chats</span>
-          <span id="convlock-manage-count" class="text-xs px-2 py-0.5 rounded-full bg-white/20">0/3</span>
-        </button>
-        <button type="button" onclick="switchConvLockToChangePassword()" class="w-full py-3 rounded-2xl bg-[var(--sy-bg)] border border-[var(--sy-border)] text-xs font-extrabold hover:bg-[var(--sy-surface-muted)] transition">
-          <i class="fas fa-key mr-1.5 text-blue-500"></i> Change Lock Password
-        </button>
-        <button type="button" onclick="openDisableConvLockConfirmSheet()" class="w-full py-3 rounded-2xl bg-red-500/10 border border-red-500/25 text-xs font-extrabold text-red-500 hover:bg-red-500/20 transition">
-          <i class="fas fa-unlock mr-1.5"></i> Turn Off Conversation Lock
-        </button>
-      </div>
-
-      <div id="convlock-form-view" class="space-y-3">
-        <div class="relative">
-          <input id="convlock-setup-pass" type="password" autocomplete="new-password" placeholder="Lock password (6+ characters)" class="w-full p-3.5 pr-11 bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-xl outline-none focus:border-blue-500 text-sm font-semibold">
-          <button type="button" data-toggle-pass="convlock-setup-pass" onclick="togglePasswordVisibility('convlock-setup-pass', this)" aria-label="Show password" aria-pressed="false" class="absolute right-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] transition">
-            <i class="far fa-eye text-xs"></i>
+        <div id="convlock-manage-view" class="hidden space-y-3">
+          <button type="button" onclick="openConvLockPickerSheet()" class="w-full py-3.5 px-4 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-extrabold flex items-center justify-between active:scale-[0.98] transition shadow-lg shadow-blue-600/20">
+            <span class="flex items-center gap-2.5"><i class="fas fa-comments"></i> Select Locked Chats</span>
+            <span id="convlock-manage-count" class="text-xs px-2.5 py-0.5 rounded-full bg-white/20 tabular-nums">0/3</span>
+          </button>
+          <button type="button" onclick="switchConvLockToChangePassword()" class="w-full py-3.5 px-4 rounded-2xl bg-[var(--sy-surface)] border border-[var(--sy-border)] text-sm font-bold flex items-center justify-between hover:bg-[var(--sy-surface-muted)] transition">
+            <span class="flex items-center gap-2.5"><i class="fas fa-key text-blue-500"></i> Change Lock Password</span>
+            <i class="fas fa-chevron-right text-xs text-[var(--sy-text-muted)]"></i>
+          </button>
+          <button type="button" onclick="openDisableConvLockConfirmSheet()" class="w-full py-3.5 px-4 rounded-2xl bg-red-500/10 border border-red-500/25 text-sm font-bold text-red-500 flex items-center justify-center gap-2 hover:bg-red-500/20 transition">
+            <i class="fas fa-unlock"></i> Turn Off Conversation Lock
           </button>
         </div>
-        <div class="relative">
-          <input id="convlock-setup-conf" type="password" autocomplete="new-password" placeholder="Confirm lock password" onkeydown="if(event.key==='Enter')submitConvLockPassword()" class="w-full p-3.5 pr-11 bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-xl outline-none focus:border-blue-500 text-sm font-semibold">
-          <button type="button" data-toggle-pass="convlock-setup-conf" onclick="togglePasswordVisibility('convlock-setup-conf', this)" aria-label="Show password" aria-pressed="false" class="absolute right-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] transition">
-            <i class="far fa-eye text-xs"></i>
-          </button>
-        </div>
-        <p id="convlock-setup-error" class="hidden text-[11px] font-semibold text-rose-500 text-center"></p>
-        <button id="btn-convlock-save" type="button" onclick="submitConvLockPassword()" class="w-full py-3.5 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-extrabold active:scale-[0.98] transition">Confirm &amp; Choose Chats</button>
-      </div>
 
-      <button type="button" onclick="closeBottomSheet('sheet-convlock-setup')" class="w-full py-2.5 rounded-xl bg-[var(--sy-surface-muted)] text-xs font-bold">Close</button>
+        <div id="convlock-form-view" class="p-4 rounded-3xl bg-[var(--sy-surface)] border border-[var(--sy-border)] space-y-3.5 shadow-sm">
+          <div class="space-y-1.5">
+            <label for="convlock-setup-pass" class="text-[11px] font-extrabold uppercase tracking-wider text-[var(--sy-text-muted)] px-1">New Lock Password</label>
+            <div class="relative">
+              <input id="convlock-setup-pass" type="password" autocomplete="new-password" placeholder="Enter lock password" class="w-full p-3.5 pr-11 bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-2xl outline-none focus:border-blue-500 text-sm font-semibold">
+              <button type="button" data-toggle-pass="convlock-setup-pass" onclick="togglePasswordVisibility('convlock-setup-pass', this)" aria-label="Show password" aria-pressed="false" class="absolute right-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] transition">
+                <i class="far fa-eye text-xs"></i>
+              </button>
+            </div>
+          </div>
+          <div class="space-y-1.5">
+            <label for="convlock-setup-conf" class="text-[11px] font-extrabold uppercase tracking-wider text-[var(--sy-text-muted)] px-1">Confirm Lock Password</label>
+            <div class="relative">
+              <input id="convlock-setup-conf" type="password" autocomplete="new-password" placeholder="Re-enter lock password" onkeydown="if(event.key==='Enter')submitConvLockPassword()" class="w-full p-3.5 pr-11 bg-[var(--sy-bg)] border border-[var(--sy-border)] rounded-2xl outline-none focus:border-blue-500 text-sm font-semibold">
+              <button type="button" data-toggle-pass="convlock-setup-conf" onclick="togglePasswordVisibility('convlock-setup-conf', this)" aria-label="Show password" aria-pressed="false" class="absolute right-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[var(--sy-text-muted)] hover:text-[var(--sy-text)] transition">
+                <i class="far fa-eye text-xs"></i>
+              </button>
+            </div>
+          </div>
+          <p id="convlock-setup-error" class="hidden text-xs font-semibold text-rose-500 text-center"></p>
+          <button id="btn-convlock-save" type="button" onclick="submitConvLockPassword()" class="w-full py-3.5 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-extrabold active:scale-[0.98] transition shadow-lg shadow-blue-600/20">Confirm &amp; Choose Chats</button>
+        </div>
+      </div>
     </div>
   </div>
 

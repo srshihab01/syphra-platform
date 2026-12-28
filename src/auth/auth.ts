@@ -364,7 +364,9 @@ export async function signInWithServerAccount(
   return { status: 'error', code, message };
 }
 
-export async function verifyCurrentUserPassword(password: string): Promise<{ ok: boolean; error?: string }> {
+export async function verifyCurrentUserPassword(
+  password: string,
+): Promise<{ ok: boolean; error?: string; gateToken?: string }> {
   const user = auth.currentUser;
   if (!user) return { ok: false, error: 'Please sign in again to continue.' };
   if (!password) return { ok: false, error: 'Please enter your account password.' };
@@ -374,8 +376,9 @@ export async function verifyCurrentUserPassword(password: string): Promise<{ ok:
     const res = await postAuthAccount({ action: 'verify_password', password }, token);
     if (res.reached) {
       if (res.status >= 200 && res.status < 300 && res.data.ok === true) {
+        const gateToken = typeof res.data.gateToken === 'string' ? res.data.gateToken : undefined;
         await user.getIdToken(true).catch(() => undefined);
-        return { ok: true };
+        return { ok: true, gateToken };
       }
       return {
         ok: false,

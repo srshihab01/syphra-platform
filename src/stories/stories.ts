@@ -1315,12 +1315,27 @@ function updateStoryMuteButtonUI(_hasSound: boolean): void {
 }
 
 export function toggleStoryMute(): void {
-  isStoryMuted = !isStoryMuted;
+  const domForcedMuted =
+    !isStoryMuted &&
+    Boolean((activeStoryVideoEl && activeStoryVideoEl.muted) || (storyAudioPlayer && storyAudioPlayer.muted));
+  if (domForcedMuted) {
+    isStoryMuted = false;
+  } else {
+    isStoryMuted = !isStoryMuted;
+  }
   if (activeStoryVideoEl) {
     activeStoryVideoEl.muted = isStoryMuted;
+    if (!isStoryMuted) {
+      activeStoryVideoEl.volume = 1;
+      void activeStoryVideoEl.play().catch(() => undefined);
+    }
   }
   if (storyAudioPlayer) {
     storyAudioPlayer.muted = isStoryMuted;
+    if (!isStoryMuted) {
+      storyAudioPlayer.volume = 1;
+      void storyAudioPlayer.play().catch(() => undefined);
+    }
   }
   updateStoryMuteButtonUI(true);
 }
@@ -1596,6 +1611,9 @@ export function playActiveStoryChainIndex(): void {
         vid.addEventListener('waiting', showSpinner);
         vid.addEventListener('playing', () => {
           hideSpinner();
+          if (activeStoryVideoEl === vid && !isStoryMuted && vid.muted === false) {
+            vid.volume = 1;
+          }
           if (storyProgressRafId === null && !isStoryPaused) {
             startStoryProgressClock();
           }
@@ -1611,20 +1629,36 @@ export function playActiveStoryChainIndex(): void {
           }, 1200);
         });
         vid.addEventListener('ended', () => nextStorySlide());
-        void vid.play().catch(() => {
-          // If browser blocks unmuted autoplay before gesture, play muted immediately and unmute on next tap
-          vid.muted = true;
-          void vid.play().catch(() => hideSpinner());
-          if (!isStoryMuted) {
-            const unmuteOnce = () => {
-              if (activeStoryVideoEl === vid && !isStoryMuted) {
-                vid.muted = false;
-                vid.volume = 1;
-              }
-            };
-            document.addEventListener('pointerdown', unmuteOnce, { once: true, capture: true });
-          }
-        });
+        const tryPlayVideoWithSound = () => {
+          vid.volume = 1;
+          vid.muted = isStoryMuted;
+          void vid.play().then(() => {
+            if (activeStoryVideoEl === vid) {
+              updateStoryMuteButtonUI(true);
+            }
+          }).catch(() => {
+            // Browser blocked unmuted autoplay; start muted right away and sync icon truthfully,
+            // then unmute cleanly on the very next gesture inside the story viewer.
+            vid.muted = true;
+            const muteBtn = document.getElementById('story-mute-btn');
+            const muteIcon = document.getElementById('story-mute-icon');
+            if (muteBtn) muteBtn.setAttribute('aria-label', 'Tap to unmute story');
+            if (muteIcon && !isStoryMuted) muteIcon.className = 'fas fa-volume-mute';
+            void vid.play().catch(() => hideSpinner());
+            if (!isStoryMuted) {
+              const unmuteOnce = () => {
+                if (activeStoryVideoEl === vid && !isStoryMuted) {
+                  vid.muted = false;
+                  vid.volume = 1;
+                  void vid.play().catch(() => undefined);
+                  updateStoryMuteButtonUI(true);
+                }
+              };
+              document.addEventListener('pointerdown', unmuteOnce, { once: true, capture: true });
+            }
+          });
+        };
+        tryPlayVideoWithSound();
         startStoryProgressClock();
       }
     }
@@ -1653,13 +1687,22 @@ export function playActiveStoryChainIndex(): void {
           }) * 1000;
         }
       });
-      void storyAudioPlayer.play().catch(() => {
+      void storyAudioPlayer.play().then(() => {
+        if (storyAudioPlayer && !isStoryMuted) {
+          storyAudioPlayer.muted = false;
+          storyAudioPlayer.volume = 1;
+          updateStoryMuteButtonUI(true);
+        }
+      }).catch(() => {
         const player = storyAudioPlayer;
         if (!player) return;
+        const muteIcon = document.getElementById('story-mute-icon');
+        if (muteIcon && !isStoryMuted) muteIcon.className = 'fas fa-volume-mute';
         const resumeAudio = () => {
           if (storyAudioPlayer === player && !isStoryMuted && !isStoryPaused) {
             player.muted = false;
-            void player.play().catch(() => undefined);
+            player.volume = 1;
+            void player.play().then(() => updateStoryMuteButtonUI(true)).catch(() => undefined);
           }
         };
         document.addEventListener('pointerdown', resumeAudio, { once: true, capture: true });

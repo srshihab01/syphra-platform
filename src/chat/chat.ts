@@ -2143,8 +2143,12 @@ function renderMessageBubble(
     }
   }
 
-  const cleanText =
-    hideDefaultText || (msg.mediaType === 'audio' && msg.text?.trim() === 'Voice note') ? '' : msg.text;
+  const rawTrimmedText = (msg.text || '').trim();
+  const isDefaultMediaPlaceholder =
+    (msg.mediaType === 'audio' && rawTrimmedText === 'Voice note') ||
+    ((msg.mediaType === 'image' || msg.mediaType === 'video') &&
+      /^(photo|video|image|media|1\s*photo|1\s*video)$/i.test(rawTrimmedText));
+  const cleanText = hideDefaultText || isDefaultMediaPlaceholder ? '' : msg.text;
   const linkClass = isMe
     ? 'underline underline-offset-2 text-blue-100 hover:text-white break-all'
     : 'text-blue-500 underline underline-offset-2 hover:text-blue-400 break-all';
@@ -2610,7 +2614,11 @@ export async function sendRichChatMessage(
                   ? `Article: ${extra.articleTitle || extra.text || 'Note'}`
                   : extra.mediaType === 'contact'
                     ? `Contact: ${extra.contactName || extra.text || 'User'}`
-                    : extra.text || 'Message';
+                    : extra.mediaType === 'video'
+                      ? extra.text || 'Video'
+                      : extra.mediaType === 'image'
+                        ? extra.text || 'Photo'
+                        : extra.text || 'Message';
 
       if (!isBroadcast && !isGroup) {
         await Promise.all([
@@ -3237,13 +3245,15 @@ export function setupChatInputAndMediaHandlers(): void {
   });
   msgInput?.addEventListener('blur', () => clearMyTypingStatus());
 
-  // Chat photo/video picker
+  // Chat photo/video picker (supports selecting multiple photos and/or videos)
   const chatFileInput = document.getElementById('chat-file-input') as HTMLInputElement | null;
   chatFileInput?.addEventListener('change', (ev) => {
-    const file = (ev.target as HTMLInputElement).files?.[0];
+    const picked = Array.from((ev.target as HTMLInputElement).files || []).slice(0, 10);
     chatFileInput.value = '';
-    if (!file) return;
-    pendingChatMediaFile = file;
+    if (picked.length === 0) return;
+
+    let selectedFiles: File[] = [...picked];
+    pendingChatMediaFile = selectedFiles[0] || null;
 
     const preview = document.getElementById('captured-preview-media-container');
     const titleEl = document.getElementById('preview-modal-title');
@@ -3255,7 +3265,6 @@ export function setupChatInputAndMediaHandlers(): void {
     syncViewOnceToggleUi();
     document.getElementById('btn-toggle-view-once')?.classList.remove('hidden');
 
-    if (titleEl) titleEl.textContent = 'Send Media in Chat';
     musicSec?.classList.add('hidden');
     document.getElementById('story-duration-badge')?.classList.add('hidden');
     if (capInput) {
@@ -3263,77 +3272,146 @@ export function setupChatInputAndMediaHandlers(): void {
       autoGrowTextarea(capInput, 96);
     }
 
-    let currentObjUrl = '';
-    if (preview) {
-      currentObjUrl = URL.createObjectURL(file);
-      clearSyphraVideoContainer(preview);
-      if (file.type.startsWith('video/')) {
-        mountSyphraVideoPlayer(preview, {
-          src: currentObjUrl,
-          videoClass: 'block w-auto max-w-full max-h-[300px] object-contain',
-          wrapperClass: 'w-fit max-w-full mx-auto rounded-2xl',
-          muted: false,
-          preload: 'metadata',
-        });
-      } else {
-        preview.innerHTML = `<img src="${escapeHtml(currentObjUrl)}" alt="" class="block w-auto max-w-full max-h-[300px] object-contain rounded-2xl cursor-pointer">`;
-        preview.querySelector('img')?.addEventListener('click', () => {
-          openAppMediaModal('image', currentObjUrl, 'Preview');
-        });
+    let objectUrls: string[] = [];
+    const revokeAllPreviewUrls = () => {
+      objectUrls.forEach((u) => {
+        try {
+          URL.revokeObjectURL(u);
+        } catch {
+          // ignore
+        }
+      });
+      objectUrls = [];
+    };
+
+    const renderSelectedPreview = () => {
+      pendingChatMediaFile = selectedFiles[0] || null;
+      if (titleEl) {
+        titleEl.textContent =
+          selectedFiles.length > 1 ? `Send ${selectedFiles.length} Media Items` : 'Send Media in Chat';
       }
-    }
+      if (!preview) return;
+      revokeAllPreviewUrls();
+      clearSyphraVideoContainer(preview);
+
+      if (selectedFiles.length === 0) {
+        closeBottomSheet('sheet-captured-preview');
+        return;
+      }
+
+      if (selectedFiles.length === 1) {
+        const file = selectedFiles[0];
+        const objUrl = URL.createObjectURL(file);
+        objectUrls.push(objUrl);
+        if (file.type.startsWith('video/')) {
+          mountSyphraVideoPlayer(preview, {
+            src: objUrl,
+            videoClass: 'block w-auto max-w-full max-h-[300px] object-contain',
+            wrapperClass: 'w-fit max-w-full mx-auto rounded-2xl',
+            muted: false,
+            preload: 'metadata',
+          });
+        } else {
+          preview.innerHTML = `<img src="${escapeHtml(objUrl)}" alt="" class="block w-auto max-w-full max-h-[300px] object-contain rounded-2xl cursor-pointer">`;
+          preview.querySelector('img')?.addEventListener('click', () => {
+            openAppMediaModal('image', objUrl, 'Preview');
+          });
+        }
+        return;
+      }
+
+      const tiles = selectedFiles
+        .map((file, idx) => {
+          const objUrl = URL.createObjectURL(file);
+          objectUrls.push(objUrl);
+          const isVid = file.type.startsWith('video/');
+          return `
+            <div class="relative aspect-square rounded-xl overflow-hidden bg-zinc-900 border border-[var(--sy-border)]">
+              ${
+                isVid
+                  ? `<video src="${escapeHtml(objUrl)}" muted preload="metadata" playsinline class="w-full h-full object-cover"></video><span class="sy-keep-white absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-black/70 text-white text-[9px] font-bold"><i class="fas fa-play mr-0.5"></i>Video</span>`
+                  : `<img src="${escapeHtml(objUrl)}" alt="" class="w-full h-full object-cover">`
+              }
+              <button type="button" data-remove-chat-media-idx="${idx}" aria-label="Remove item" class="sy-keep-white absolute top-1 right-1 w-6 h-6 rounded-full bg-black/75 text-white text-[10px] flex items-center justify-center hover:bg-rose-600 transition">
+                <i class="fas fa-times"></i>
+              </button>
+            </div>`;
+        })
+        .join('');
+      preview.innerHTML = `<div class="grid grid-cols-3 gap-1.5 w-full max-h-[280px] overflow-y-auto">${tiles}</div>`;
+      preview.querySelectorAll<HTMLButtonElement>('[data-remove-chat-media-idx]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const idx = Number(btn.dataset.removeChatMediaIdx);
+          if (Number.isInteger(idx) && idx >= 0 && idx < selectedFiles.length) {
+            selectedFiles.splice(idx, 1);
+            renderSelectedPreview();
+          }
+        });
+      });
+    };
+
+    renderSelectedPreview();
 
     registerSheetCloseHandler('sheet-captured-preview', () => {
       pendingChatMediaFile = null;
+      selectedFiles = [];
       pendingChatViewOnce = false;
       syncViewOnceToggleUi();
       clearSyphraVideoContainer(preview);
-      if (currentObjUrl) {
-        URL.revokeObjectURL(currentObjUrl);
-        currentObjUrl = '';
-      }
+      revokeAllPreviewUrls();
     });
 
     if (submitBtn) {
       submitBtn.onclick = () => {
-        if (!pendingChatMediaFile || !requireOnline()) return;
+        if (selectedFiles.length === 0 || !requireOnline()) return;
         const activeId = appState.activeChatId;
         const partnerId = appState.currentChatWithId;
         const myUid = appState.myData?.uid;
         if (!activeId || !partnerId || !myUid) return;
 
-        const fileToSend = pendingChatMediaFile;
-        const kind: 'image' | 'video' = fileToSend.type.startsWith('video/') ? 'video' : 'image';
+        const batch = [...selectedFiles];
         const captionText = capInput?.value.trim() || '';
         const viewOnceFlag = pendingChatViewOnce;
 
+        selectedFiles = [];
         pendingChatMediaFile = null;
         pendingChatViewOnce = false;
         syncViewOnceToggleUi();
         closeBottomSheet('sheet-captured-preview');
 
-        const localUrl = URL.createObjectURL(fileToSend);
-        const pendingItem: PendingChatMediaItem = {
-          key: `pending_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-          chatId: activeId,
-          partnerId,
-          file: fileToSend,
-          kind,
-          caption: captionText,
-          viewOnce: viewOnceFlag,
-          localUrl,
-          time: Date.now(),
-          status: 'sending',
-        };
+        const baseTime = Date.now();
+        const itemsToUpload: PendingChatMediaItem[] = batch.map((fileToSend, idx) => {
+          const kind: 'image' | 'video' = fileToSend.type.startsWith('video/') ? 'video' : 'image';
+          const localUrl = URL.createObjectURL(fileToSend);
+          return {
+            key: `pending_${baseTime}_${idx}_${Math.random().toString(36).slice(2, 7)}`,
+            chatId: activeId,
+            partnerId,
+            file: fileToSend,
+            kind,
+            // Attach caption only to the final media item in a multi-send batch
+            caption: idx === batch.length - 1 ? captionText : '',
+            viewOnce: viewOnceFlag,
+            localUrl,
+            time: baseTime + idx,
+            status: 'sending',
+          };
+        });
+
         const list = pendingLocalMediaByChat.get(activeId) || [];
-        list.push(pendingItem);
+        list.push(...itemsToUpload);
         pendingLocalMediaByChat.set(activeId, list);
         const msgContainer = document.getElementById('messages-container');
         if (msgContainer && appState.activeChatId === activeId) {
           renderChatMessageEntries(msgContainer, lastLoadedChatEntries, myUid);
         }
 
-        void runPendingChatMediaUpload(pendingItem);
+        // Upload sequentially so message order in the chat matches the selection order
+        void (async () => {
+          for (const pendingItem of itemsToUpload) {
+            await runPendingChatMediaUpload(pendingItem);
+          }
+        })();
       };
     }
 
